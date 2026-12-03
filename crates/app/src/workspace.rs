@@ -993,7 +993,7 @@ impl Workspace {
     /// against the committed layout, never the preview, so a preview can't
     /// move the target out from under the pointer.
     fn committed_rects(&self, main: Rect) -> (Vec<(DockSide, Rect)>, Rect) {
-        let (gap, l) = (metrics::GAP, &self.layout);
+        let (gap, l) = (metrics::PANEL_GAP, &self.layout);
         let inner = Rect { x: main.x + gap, y: main.y, w: main.w - 2. * gap, h: main.h - gap };
         let mut center = inner;
         let mut docks = Vec::new();
@@ -1135,7 +1135,7 @@ impl Workspace {
 
     /// Where the ghost goes for a target, in window pixels.
     fn ghost_rect(&self, target: Target, window: &Window) -> Option<Rect> {
-        let (gap, half) = (metrics::GAP, metrics::GAP / 2.);
+        let (gap, half) = (metrics::PANEL_GAP, metrics::PANEL_GAP / 2.);
         let main = self.main_px;
         let (_, center) = self.committed_rects(main);
         // A pane's island, without the gaps around it.
@@ -1196,7 +1196,7 @@ impl Workspace {
         let side = event.drag(cx).0;
         let b = event.bounds;
         let p = event.event.position;
-        let (gap, half) = (metrics::GAP, metrics::GAP / 2.);
+        let (gap, half) = (metrics::PANEL_GAP, metrics::PANEL_GAP / 2.);
         let (size, max) = match side {
             DockSide::Left => ((p.x - b.left()).as_f32() - gap - half, b.size.width.as_f32() * 0.6),
             DockSide::Right => ((b.right() - p.x).as_f32() - gap - half, b.size.width.as_f32() * 0.6),
@@ -1875,7 +1875,7 @@ impl Workspace {
     /// under them, resize handles between them.
     fn render_region(&self, shown: &Layout, region: Region, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let half = metrics::GAP / 2.;
+        let half = metrics::PANEL_GAP / 2.;
         // Gaps sit between panes, not at the area's outer edges.
         let place = |d: Div, r: Rect| {
             let edge = 1e-3;
@@ -1958,9 +1958,9 @@ impl Workspace {
             .justify_center()
             .map(|d| {
                 if vertical_bar {
-                    d.w(px(metrics::GAP)).h_full().cursor(CursorStyle::ResizeLeftRight)
+                    d.w(px(metrics::PANEL_GAP)).h_full().cursor(CursorStyle::ResizeLeftRight)
                 } else {
-                    d.h(px(metrics::GAP)).w_full().cursor(CursorStyle::ResizeUpDown)
+                    d.h(px(metrics::PANEL_GAP)).w_full().cursor(CursorStyle::ResizeUpDown)
                 }
             })
             .child(
@@ -1986,7 +1986,7 @@ impl Workspace {
         }
         let dock = shown.dock(side);
         let size = dock.size;
-        let slot = size + metrics::GAP;
+        let slot = size + metrics::PANEL_GAP;
         let open = anim.visible;
         let (decel, accel) = (motion::emph_decel(), motion::emph_accel());
         let bottom = side == DockSide::Bottom;
@@ -2033,7 +2033,7 @@ impl Workspace {
     /// window edge: bring the tab there to open it.
     fn render_edge_hints(&self, shown: &Layout) -> Vec<AnyElement> {
         let t = self.theme;
-        let gap = metrics::GAP;
+        let gap = metrics::PANEL_GAP;
         DockSide::ALL
             .into_iter()
             .filter(|s| !shown.dock_visible(*s) && !self.layout.dock_visible(*s))
@@ -2172,8 +2172,8 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .px(px(metrics::GAP))
-                    .pb(px(metrics::GAP))
+                    .px(px(metrics::PANEL_GAP))
+                    .pb(px(metrics::PANEL_GAP))
                     .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DockResize>, _, cx| {
                         this.resize_dock(event, cx)
                     }))

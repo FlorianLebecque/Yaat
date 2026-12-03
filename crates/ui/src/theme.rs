@@ -256,6 +256,9 @@ impl gpui::Global for Theme {}
 /// Spacing grid and concentric radii: outer radius = inner radius + inset.
 pub mod metrics {
     pub const GAP: f32 = 10.;
+    /// Between panels, and between panels and the window edge: tighter than
+    /// `GAP` (padding inside a panel), still wide enough to grab a resize handle.
+    pub const PANEL_GAP: f32 = 6.;
     pub const PANEL_RADIUS: f32 = 14.;
     pub const ROW_INSET: f32 = 4.;
     pub const ROW_RADIUS: f32 = PANEL_RADIUS - ROW_INSET;
