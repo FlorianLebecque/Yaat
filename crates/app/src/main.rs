@@ -7,8 +7,8 @@ mod file_tree;
 mod layout;
 mod registry;
 mod settings;
-#[allow(dead_code)] // Used by the preview tab and agent replies, next.
 mod markdown;
+mod markdown_view;
 mod viewers;
 mod workspace;
 
@@ -19,6 +19,7 @@ use gpui::{
 
 use appearance::AppearanceModule;
 use c4_view::C4Module;
+use markdown_view::MarkdownModule;
 use editor::EditorModule;
 use file_tree::FileTreeModule;
 use registry::Registry;
@@ -28,7 +29,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule],
             settings::user_path().as_deref(),
             cx,
         );
