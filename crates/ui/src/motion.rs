@@ -39,11 +39,16 @@ pub const CLOSE: Duration = Duration::from_millis(150);
 pub const FADE_IN: Duration = Duration::from_millis(140);
 pub const FADE_OUT: Duration = Duration::from_millis(100);
 pub const RESIZE: Duration = Duration::from_millis(220);
+/// New text (typed, pasted, streamed, written by an agent) fading in.
+pub const TEXT_IN: Duration = Duration::from_millis(240);
 
 /// How long layout moves take to settle: the remaining distance shrinks by
 /// `e` every `GLIDE_TAU` seconds, so a move is visually done in about 3 TAU.
 /// Exponential approach decelerates and never overshoots, like emphDecel.
 pub const GLIDE_TAU: f32 = 0.06;
+
+/// The caret's glide: quicker than layout, so typing never trails.
+pub const CARET_TAU: f32 = 0.03;
 
 /// A value that eases toward a target, frame by frame. For things whose
 /// target can change mid-flight (pane rects, tab slots), where a fixed-length
@@ -79,9 +84,110 @@ impl Glide {
     }
 }
 
+/// Text that arrives in bursts (a streamed reply) shown at an even pace:
+/// how much is shown chases how much has arrived, and the last stretch
+/// before the edge fades, so words surface instead of popping in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reveal {
+    /// Where the fading edge is, in bytes, fractional between frames. It
+    /// runs `REVEAL_EDGE` past the text so the tail settles to solid.
+    pub shown: f32,
+}
+
+/// The shown part closes its gap to the arrived text by `e` every this many seconds...
+const REVEAL_TAU: f32 = 0.18;
+/// ...but never slower than this many bytes a second, so the end does not crawl.
+const REVEAL_MIN_RATE: f32 = 240.;
+/// Bytes over which the leading edge fades from transparent to solid.
+pub const REVEAL_EDGE: usize = 40;
+
+impl Reveal {
+    /// Advances `dt` seconds toward `len` bytes. Returns true while catching up.
+    pub fn advance(&mut self, len: usize, dt: f32) -> bool {
+        let len = (len + REVEAL_EDGE) as f32;
+        if self.shown >= len {
+            self.shown = len;
+            return false;
+        }
+        let gap = len - self.shown;
+        let step = (gap * (1. - (-dt / REVEAL_TAU).exp())).max(REVEAL_MIN_RATE * dt);
+        self.shown = (self.shown + step).min(len);
+        self.shown < len
+    }
+
+    pub fn finish(&mut self, len: usize) {
+        self.shown = (len + REVEAL_EDGE) as f32;
+    }
+
+    /// How faded each part of `text` is (0: solid, 1: hidden), as byte
+    /// ranges on char boundaries, for the parts that are not solid.
+    pub fn fades(&self, text: &str) -> Vec<(std::ops::Range<usize>, f32)> {
+        let start = (self.shown as usize).saturating_sub(REVEAL_EDGE);
+        let edge = (self.shown as usize).min(text.len());
+        let mut out = Vec::new();
+        // Steps through the edge a few bytes at a time.
+        let mut at = floor_char(text, start);
+        while at < edge {
+            let next = floor_char(text, (at + 4).min(edge)).max(ceil_char(text, at + 1)).min(text.len());
+            let mid = (at + next) as f32 / 2.;
+            let fade = ((mid - start as f32) / REVEAL_EDGE as f32).clamp(0., 1.);
+            if fade > 0.02 {
+                out.push((at..next, fade));
+            }
+            at = next;
+        }
+        let edge = ceil_char(text, edge.max(at));
+        if edge < text.len() {
+            out.push((edge..text.len(), 1.));
+        }
+        out
+    }
+}
+
+fn floor_char(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_char(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_catches_up_and_fades_its_edge() {
+        let mut r = Reveal::default();
+        let mut frames = 0;
+        while r.advance(1000, 1. / 60.) {
+            frames += 1;
+            assert!(frames < 120, "a long block shows within two seconds");
+        }
+        assert_eq!(r.shown, (1000 + REVEAL_EDGE) as f32);
+
+        // A short burst shows at once-ish, but not in one frame.
+        let mut r = Reveal::default();
+        assert!(r.advance(30, 1. / 60.));
+
+        let text = "héllo wörld, this is a reply that streams in";
+        let r = Reveal { shown: 20. };
+        let fades = r.fades(text);
+        assert!(fades.iter().all(|(range, _)| text.is_char_boundary(range.start) && text.is_char_boundary(range.end)));
+        let (last, hidden) = fades.last().unwrap().clone();
+        assert_eq!((last.end, hidden), (text.len(), 1.), "the unrevealed rest is hidden");
+        let edge: Vec<f32> = fades.iter().map(|(_, f)| *f).collect();
+        assert!(edge.windows(2).all(|w| w[0] <= w[1]), "fades deepen toward the edge: {edge:?}");
+        assert!(Reveal { shown: 100. }.fades(text).is_empty(), "all shown: nothing fades");
+    }
 
     #[test]
     fn glide_settles_without_overshoot() {

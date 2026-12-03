@@ -29,6 +29,8 @@ fn main() -> anyhow::Result<()> {
     while let Ok(e) = pollster::block_on(events.recv()) {
         match e {
             AgentEvent::SessionInfo(i) => println!("· session {} · {} · {}", i.session_id, i.model, i.permission_mode),
+            // Printed whole when the block completes.
+            AgentEvent::TextDelta { .. } => {}
             AgentEvent::Text { text, parent } => println!("{}{}", text, sub(&parent)),
             AgentEvent::Thinking { .. } => {}
             AgentEvent::ToolCall { name, input, parent, .. } => {

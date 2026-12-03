@@ -19,11 +19,13 @@ use gpui::{
 use scroll_core::{
     buffer::Author,
     editing::{Delete, EditState, Motion, Selection},
+    fresh::Fresh,
     review::Hunk,
     syntax::{self, Kind, Language, LineSpans},
 };
 use scroll_ui::{
     Theme,
+    motion::{self, Glide},
     scroll::{self, SmoothScroll},
     theme::{Syntax, fonts, metrics},
 };
@@ -160,7 +162,16 @@ pub fn focused(window: &Window, cx: &mut App) -> Option<Entity<Editor>> {
 }
 
 /// Selected spans of a line (start, end, runs past its end) and its caret.
-type LineMarks = (Vec<(usize, usize, bool)>, Option<usize>);
+/// What a visible line draws over its text.
+#[derive(Default)]
+struct LineMarks {
+    /// Selected byte spans, whether the selection runs past the line's end,
+    /// and, while a caret glides along this line, its x and which edge it
+    /// moves (true: the end), so the selection grows with it.
+    selections: Vec<(usize, usize, bool, Option<(bool, f32)>)>,
+    /// Text inserted a moment ago, by byte span, with how far faded in (0 to 1).
+    fades: Vec<(std::ops::Range<usize>, f32)>,
+}
 
 fn to_utf16(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].encode_utf16().count()
@@ -196,6 +207,13 @@ pub struct Editor {
     /// The row each line is drawn on.
     line_rows: Vec<usize>,
     edit: EditState,
+    /// Text inserted a moment ago; it fades in.
+    fresh: Fresh,
+    /// One per selection head while focused: x within its line's text and
+    /// y from the first row, gliding to where the head is.
+    carets: Vec<[Glide; 2]>,
+    /// The last frame a caret moved on; None once they all rest.
+    caret_frame: Option<Instant>,
     focus: FocusHandle,
     /// The lines area's bounds at the last paint, for mouse hit tests.
     area: Rc<Cell<Bounds<Pixels>>>,
@@ -267,6 +285,7 @@ impl Editor {
     pub fn new(buffer: Entity<FileBuffer>, theme: Theme, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&buffer, |this, _, cx| this.refresh(cx));
         let edit = EditState::new(&buffer.read(cx).buffer);
+        let fresh = Fresh::new(&buffer.read(cx).buffer);
         let defaults = EditorSettings::default();
         let mut editor = Self {
             mode: Mode::File,
@@ -275,6 +294,9 @@ impl Editor {
             rows: Vec::new(),
             line_rows: Vec::new(),
             edit,
+            fresh,
+            carets: Vec::new(),
+            caret_frame: None,
             focus: cx.focus_handle(),
             area: Rc::new(Cell::new(Bounds::default())),
             dragging: false,
@@ -428,6 +450,7 @@ impl Editor {
         let version = b.version();
         // Selections follow changes made by others (agents, other views).
         self.edit.sync(b);
+        self.fresh.sync(b, Instant::now(), motion::TEXT_IN);
         self.lines = (0..b.line_count()).map(|i| SharedString::from(b.slice(b.line_start(i)..b.line_end(i)))).collect();
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
@@ -699,6 +722,14 @@ impl Render for Editor {
                 window.request_animation_frame();
             }
         }
+        // New text fades in, whoever wrote it.
+        let now = Instant::now();
+        self.fresh.expire(now, motion::TEXT_IN);
+        let fading = !self.fresh.is_empty() && !cx.reduce_motion();
+        if fading {
+            window.request_animation_frame();
+        }
+        let fade_curve = motion::emph_decel();
         let t = self.theme;
         let gutter_w = px(self.gutter_w());
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
@@ -712,25 +743,74 @@ impl Render for Editor {
         let focused = self.focus.is_focused(window);
         let selection_bg = if focused { t.accent_fill_strong } else { t.accent_fill };
         let b = &self.buffer.read(cx).buffer;
+
+        // Carets glide to their heads. A jump farther than the view snaps:
+        // the scroll glide carries it.
+        let targets: Vec<(f32, f32)> = if focused {
+            self.edit
+                .selections()
+                .iter()
+                .map(|s| {
+                    let line = b.line_of(s.head).min(self.lines.len().saturating_sub(1));
+                    let col = s.head - b.line_start(line);
+                    let x = self.shape(&self.lines[line], window).x_for_index(col).as_f32();
+                    (x, self.line_rows.get(line).copied().unwrap_or(0) as f32 * line_h)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.carets.len() != targets.len() {
+            self.carets = targets.iter().map(|&(x, y)| [Glide::new(x), Glide::new(y)]).collect();
+        }
+        let dt = self.caret_frame.map_or(0., |t| (now - t).as_secs_f32().min(0.05));
+        let far = self.area.get().size.height.as_f32().max(line_h * 4.);
+        let snap = cx.reduce_motion();
+        let mut moving = false;
+        for (g, &(x, y)) in self.carets.iter_mut().zip(&targets) {
+            if snap || (g[1].value - y).abs() > far {
+                *g = [Glide::new(x), Glide::new(y)];
+            }
+            g[0].target = x;
+            g[1].target = y;
+            moving |= g[0].tick(dt, motion::CARET_TAU) | g[1].tick(dt, motion::CARET_TAU);
+        }
+        if moving {
+            self.caret_frame = Some(now);
+            window.request_animation_frame();
+        } else {
+            self.caret_frame = None;
+        }
+        let carets = &self.carets;
+
         // Per visible line: selected byte spans (and whether the selection
-        // runs past the line's end) and the caret's byte, if on it.
+        // runs past the line's end) and text fading in.
         let decorate = |ix: usize| -> LineMarks {
             let (ls, le) = (b.line_start(ix), b.line_end(ix));
-            let mut spans = Vec::new();
-            let mut caret = None;
-            for s in self.edit.selections() {
+            let mut marks = LineMarks::default();
+            if fading {
+                for (r, age) in self.fresh.spans(now) {
+                    if r.start < le && r.end > ls {
+                        let shown = fade_curve(age.as_secs_f32() / motion::TEXT_IN.as_secs_f32());
+                        marks.fades.push((r.start.max(ls) - ls..r.end.min(le) - ls, shown));
+                    }
+                }
+            }
+            for (i, s) in self.edit.selections().iter().enumerate() {
                 let r = s.range();
                 if !s.is_empty() && r.start <= le && r.end > ls {
                     let (start, end, past) = (r.start.max(ls) - ls, r.end.min(le) - ls, r.end > le);
+                    // The edge at the head follows its caret once the caret is on this line.
+                    let glide = carets
+                        .get(i)
+                        .filter(|g| (ls..=le).contains(&s.head) && (g[1].value - g[1].target).abs() < 0.5)
+                        .map(|g| (s.head == r.end, g[0].value));
                     if start < end || past {
-                        spans.push((start, end, past));
+                        marks.selections.push((start, end, past, glide));
                     }
                 }
-                if focused && (ls..=le).contains(&s.head) {
-                    caret = Some(s.head - ls);
-                }
             }
-            (spans, caret)
+            marks
         };
         let mut decorations: std::collections::HashMap<usize, LineMarks> = (first..last)
             .filter_map(|r| match self.rows[r] {
@@ -768,8 +848,12 @@ impl Render for Editor {
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default();
-                        let (spans, caret) = decorations.remove(ix).unwrap_or_default();
-                        let shaped = (!spans.is_empty() || caret.is_some()).then(|| self.shape(&text, window));
+                        let LineMarks { selections: spans, fades } = decorations.remove(ix).unwrap_or_default();
+                        let fades = fades.into_iter().filter(|(r, _)| r.end <= text.len()).map(|(r, shown)| {
+                            (r, HighlightStyle { fade_out: Some(1. - shown), ..Default::default() })
+                        });
+                        let highlights: Vec<_> = gpui::combine_highlights(highlights, fades).collect();
+                        let shaped = (!spans.is_empty()).then(|| self.shape(&text, window));
                         let x = |i: usize| shaped.as_ref().map_or(0., |l| l.x_for_index(i).as_f32());
                         // A selection that takes the line break shows half a space past the end.
                         let past_w = self.font_size * 0.3;
@@ -783,26 +867,17 @@ impl Render for Editor {
                                     .items_center()
                                     .text_color(t.text)
                                     .whitespace_nowrap()
-                                    .children(spans.iter().map(|&(start, end, past)| {
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .bottom_0()
-                                            .left(px(x(start)))
-                                            .w(px(x(end) - x(start) + if past { past_w } else { 0. }))
-                                            .bg(selection_bg)
+                                    .children(spans.iter().map(|&(start, end, past, glide)| {
+                                        let (mut left, mut right) = (x(start), x(end));
+                                        match glide {
+                                            Some((true, gx)) => right = gx,
+                                            Some((false, gx)) => left = gx,
+                                            None => {}
+                                        }
+                                        let right = right.max(left) + if past { past_w } else { 0. };
+                                        div().absolute().top_0().bottom_0().left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
-                                    .child(StyledText::new(text).with_highlights(highlights))
-                                    // A static caret: the design has no looping motion.
-                                    .children(caret.map(|c| {
-                                        div()
-                                            .absolute()
-                                            .top(px(line_h * 0.15))
-                                            .bottom(px(line_h * 0.15))
-                                            .left(px(x(c) - 0.75))
-                                            .w(px(1.5))
-                                            .bg(t.accent)
-                                    })),
+                                    .child(StyledText::new(text).with_highlights(highlights)),
                             )
                     }
                     Row::Removed(text) => row
@@ -868,6 +943,18 @@ impl Render for Editor {
                             .flex_col()
                             .children(rows),
                     )
+                    // Carets, over the text. Static between moves: the design has no looping motion.
+                    .children(self.carets.iter().map(|g| {
+                        let row = (g[1].target / line_h) as usize;
+                        let border = if matches!(self.rows.get(row), Some(Row::Line { changed: true, .. })) { 2. } else { 0. };
+                        div()
+                            .absolute()
+                            .top(px(pad + g[1].value - offset + line_h * 0.15))
+                            .h(px(line_h * 0.7))
+                            .left(gutter_w + px(border + g[0].value - 0.75))
+                            .w(px(1.5))
+                            .bg(t.accent)
+                    }))
                     .when(self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty()) && !focused, |d| {
                         d.child(
                             div()

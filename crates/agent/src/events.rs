@@ -12,6 +12,9 @@ pub enum AgentEvent {
     /// Assistant text. `parent` is the tool-use id of the subagent that wrote
     /// it, `None` on the main thread.
     Text { text: String, parent: Option<String> },
+    /// A piece of assistant text as it streams. The pieces of one block come
+    /// in order, then a `Text` with the whole block.
+    TextDelta { text: String, parent: Option<String> },
     /// The model is thinking (content is not shown).
     Thinking { parent: Option<String> },
     ToolCall { id: String, name: String, input: Value, parent: Option<String> },

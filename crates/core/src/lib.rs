@@ -2,6 +2,7 @@
 
 pub mod buffer;
 pub mod editing;
+pub mod fresh;
 pub mod project;
 pub mod review;
 pub mod settings;

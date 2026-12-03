@@ -98,7 +98,17 @@ pub(crate) fn to_events(m: &Value) -> Vec<AgentEvent> {
                 seven_day: window(&w["seven_day"]),
             })]
         }
-        ("stream_event", _) => vec![],
+        // Partial messages: only text is shown as it streams; tool calls and
+        // thinking wait for their full block.
+        ("stream_event", _) => {
+            let e = &m["event"];
+            match (e["type"].as_str(), e["delta"]["type"].as_str()) {
+                (Some("content_block_delta"), Some("text_delta")) => {
+                    vec![AgentEvent::TextDelta { text: s(&e["delta"]["text"]), parent }]
+                }
+                _ => vec![],
+            }
+        }
         _ => vec![AgentEvent::Other(m.clone())],
     }
 }
@@ -188,6 +198,25 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnFinished(r) if r.subtype == "success")));
         // Subagent output is attributed to its Agent tool call.
         assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolCall { parent: Some(_), .. })));
+    }
+
+    #[test]
+    fn partial_text_streams_as_deltas() {
+        let lines = [
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}}),
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"one"}}}),
+            json!({"type":"stream_event","parent_tool_use_id":"t9","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" two"}}}),
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"x"}}}),
+            json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}}),
+        ];
+        let events: Vec<_> = lines.iter().flat_map(to_events).collect();
+        assert_eq!(
+            events,
+            vec![
+                AgentEvent::TextDelta { text: "one".into(), parent: None },
+                AgentEvent::TextDelta { text: " two".into(), parent: Some("t9".into()) },
+            ]
+        );
     }
 
     #[test]
