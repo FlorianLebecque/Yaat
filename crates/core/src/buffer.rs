@@ -60,6 +60,8 @@ pub struct Transaction {
     pub reverts: Option<TxId>,
     /// Set once this transaction has been undone.
     pub reverted_by: Option<TxId>,
+    /// Transactions sharing a group undo and redo together (a typed word).
+    pub group: u64,
     /// Sorted, non-overlapping, against the text before the transaction.
     changes: Vec<Applied>,
 }
@@ -117,6 +119,7 @@ pub struct Buffer {
     rope: Rope,
     history: Vec<Transaction>,
     next_id: u64,
+    next_group: u64,
     version: u64,
     saved_version: u64,
     /// Open reviews, one per agent session that changed this buffer.
@@ -131,6 +134,7 @@ impl Buffer {
             rope: Rope::from_str(text),
             history: Vec::new(),
             next_id: 1,
+            next_group: 1,
             version: 0,
             saved_version: 0,
             reviews: BTreeMap::new(),
@@ -156,6 +160,64 @@ impl Buffer {
 
     pub fn slice(&self, range: Range<usize>) -> String {
         self.rope.byte_slice(range).to_string()
+    }
+
+    /// The line holding `offset` (0-based). An offset right after a newline
+    /// is on the next line.
+    pub fn line_of(&self, offset: usize) -> usize {
+        self.rope.byte_to_line(offset.min(self.len()))
+    }
+
+    /// Byte offset where `line` starts; the text length past the last line.
+    pub fn line_start(&self, line: usize) -> usize {
+        if line >= self.rope.len_lines() { self.len() } else { self.rope.line_to_byte(line) }
+    }
+
+    /// Byte offset where `line` ends, before its line break.
+    pub fn line_end(&self, line: usize) -> usize {
+        let start = self.line_start(line);
+        let slice = self.rope.line(line.min(self.rope.len_lines() - 1));
+        // Drop a trailing "\n" or "\r\n".
+        let total = slice.len_chars();
+        let mut n = total;
+        while n > 0 && total - n < 2 && matches!(slice.char(n - 1), '\n' | '\r') {
+            n -= 1;
+        }
+        start + slice.char_to_byte(n)
+    }
+
+    /// The character starting at `offset`, if any.
+    pub fn char_at(&self, offset: usize) -> Option<char> {
+        (offset < self.len()).then(|| self.rope.char(self.rope.byte_to_char(offset)))
+    }
+
+    /// The character ending at `offset`, if any.
+    pub fn char_before(&self, offset: usize) -> Option<char> {
+        let ci = self.rope.byte_to_char(offset.min(self.len()));
+        (ci > 0).then(|| self.rope.char(ci - 1))
+    }
+
+    /// The offset one character after `offset` (clamped to the end).
+    pub fn next_char(&self, offset: usize) -> usize {
+        self.char_at(offset).map_or(self.len(), |c| offset + c.len_utf8())
+    }
+
+    /// The offset one character before `offset` (clamped to 0).
+    pub fn prev_char(&self, offset: usize) -> usize {
+        self.char_before(offset).map_or(0, |c| offset - c.len_utf8())
+    }
+
+    /// Characters from the start of the line to `offset`.
+    pub fn column(&self, offset: usize) -> usize {
+        let line = self.line_of(offset);
+        self.rope.byte_to_char(offset.min(self.len())) - self.rope.byte_to_char(self.line_start(line))
+    }
+
+    /// The offset `column` characters into `line`, clamped to the line's end.
+    pub fn offset_at(&self, line: usize, column: usize) -> usize {
+        let start_char = self.rope.byte_to_char(self.line_start(line));
+        let end_char = self.rope.byte_to_char(self.line_end(line));
+        self.rope.char_to_byte((start_char + column).min(end_char))
     }
 
     /// Bumped by every change.
@@ -210,10 +272,26 @@ impl Buffer {
         let mut changes: Vec<Change> = changes.into_iter().filter(|c| !(c.range.is_empty() && c.text.is_empty())).collect();
         changes.sort_by_key(|c| (c.range.start, c.range.end));
         self.check(&changes)?;
-        Ok(self.apply(author, None, changes))
+        let group = self.new_group();
+        Ok(self.apply(author, None, changes, group))
     }
 
-    fn apply(&mut self, author: Author, reverts: Option<TxId>, changes: Vec<Change>) -> TxId {
+    /// A fresh undo group, for `edit_in_group`.
+    pub fn new_group(&mut self) -> u64 {
+        self.next_group += 1;
+        self.next_group
+    }
+
+    /// Like `edit`, but in an existing undo group: undo reverts the whole
+    /// group at once (consecutive typing).
+    pub fn edit_in_group(&mut self, author: Author, changes: impl IntoIterator<Item = Change>, group: u64) -> Result<TxId, EditError> {
+        let mut changes: Vec<Change> = changes.into_iter().filter(|c| !(c.range.is_empty() && c.text.is_empty())).collect();
+        changes.sort_by_key(|c| (c.range.start, c.range.end));
+        self.check(&changes)?;
+        Ok(self.apply(author, None, changes, group))
+    }
+
+    fn apply(&mut self, author: Author, reverts: Option<TxId>, changes: Vec<Change>, group: u64) -> TxId {
         let before = self.text();
         // Apply back to front so earlier offsets stay valid.
         let mut applied: Vec<Applied> = Vec::with_capacity(changes.len());
@@ -229,7 +307,7 @@ impl Buffer {
         let id = TxId(self.next_id);
         self.next_id += 1;
         self.version += 1;
-        let tx = Transaction { id, author: author.clone(), reverts, reverted_by: None, changes: applied };
+        let tx = Transaction { id, author: author.clone(), reverts, reverted_by: None, group, changes: applied };
         crate::review::on_transaction(self, &before, &tx);
         self.history.push(tx);
         id
@@ -258,8 +336,9 @@ impl Buffer {
         Ok(id)
     }
 
-    /// Undoes `author`'s latest change that is not undone yet. Fails with
-    /// `Conflict` when someone else has since changed the same text.
+    /// Undoes `author`'s latest change (its whole group) that is not undone
+    /// yet. Fails with `Conflict` when someone else has since changed the
+    /// same text.
     pub fn undo(&mut self, author: &Author) -> Result<Option<TxId>, EditError> {
         // An original change, or a redo (which re-applies one), not undone since.
         let Some(ix) = self
@@ -269,7 +348,25 @@ impl Buffer {
         else {
             return Ok(None);
         };
-        self.revert(ix).map(Some)
+        let group = self.history[ix].group;
+        let members: Vec<usize> = (0..=ix)
+            .rev()
+            .filter(|&j| {
+                let t = &self.history[j];
+                &t.author == author && t.group == group && t.reverted_by.is_none() && !self.is_undo(t)
+            })
+            .collect();
+        self.revert_group(members).map(Some)
+    }
+
+    /// Reverts transactions `ixs` (latest first) as one new group.
+    fn revert_group(&mut self, ixs: Vec<usize>) -> Result<TxId, EditError> {
+        let group = self.new_group();
+        let mut last = None;
+        for ix in ixs {
+            last = Some(self.revert(ix, group)?);
+        }
+        Ok(last.expect("at least one"))
     }
 
     /// Redoes `author`'s latest undo, if they made no new change since.
@@ -289,10 +386,16 @@ impl Buffer {
                 Some(_) => {}
             }
         }
-        match found {
-            Some(ix) => self.revert(ix).map(Some),
-            None => Ok(None),
-        }
+        let Some(ix) = found else { return Ok(None) };
+        let group = self.history[ix].group;
+        let members: Vec<usize> = (0..=ix)
+            .rev()
+            .filter(|&j| {
+                let t = &self.history[j];
+                &t.author == author && t.group == group && t.reverted_by.is_none() && t.reverts.is_some() && self.is_undo(t)
+            })
+            .collect();
+        self.revert_group(members).map(Some)
     }
 
     /// An undo, as opposed to an original change or a redo (which reverts an undo).
@@ -307,7 +410,7 @@ impl Buffer {
     }
 
     /// Applies the inverse of transaction `ix`, mapped through everything after it.
-    fn revert(&mut self, ix: usize) -> Result<TxId, EditError> {
+    fn revert(&mut self, ix: usize, group: u64) -> Result<TxId, EditError> {
         let tx = &self.history[ix];
         // Inverse changes, against the text right after `tx`.
         let mut shift: isize = 0;
@@ -338,7 +441,7 @@ impl Buffer {
         }
         let author = tx.author.clone();
         let target = tx.id;
-        let id = self.apply(author, Some(target), inverse);
+        let id = self.apply(author, Some(target), inverse, group);
         self.history[ix].reverted_by = Some(id);
         Ok(id)
     }

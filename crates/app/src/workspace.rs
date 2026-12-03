@@ -353,6 +353,8 @@ pub struct Workspace {
     buffers: HashMap<PathBuf, Entity<FileBuffer>>,
     /// Focus the prompt of the right dock's active agent on the next frame.
     focus_agent: bool,
+    /// Focus this tab's text field on the next frame (a file just opened).
+    focus_tab: Option<TabId>,
     subscriptions: HashMap<TabId, Subscription>,
     docks: HashMap<DockSide, DockAnim>,
     /// Set when a drag starts, read while `cx.has_active_drag()`.
@@ -416,6 +418,7 @@ impl Workspace {
             agent_titles: HashMap::new(),
             buffers: HashMap::new(),
             focus_agent: false,
+            focus_tab: None,
             subscriptions: HashMap::new(),
             docks,
             drag: Rc::new(Cell::new(None)),
@@ -589,7 +592,8 @@ impl Workspace {
 
     fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) {
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
-        self.layout.open_file(relative);
+        let tab = self.layout.open_file(relative);
+        self.focus_tab = Some(tab);
         self.changed(cx);
     }
 
@@ -1877,11 +1881,17 @@ impl Render for Workspace {
                 self.ensure_item(tab, &shown.tabs[&tab], cx);
             }
         }
+        if let Some(tab) = self.focus_tab.take()
+            && let Some(Item::Editor(editor)) = self.items.get(&tab)
+        {
+            let focus = editor.read(cx).focus_handle();
+            window.focus(&focus, cx);
+        }
         if std::mem::take(&mut self.focus_agent)
             && let Some(tab) = shown.panes[&shown.dock_pane(DockSide::Right)].active_tab()
             && let Some(Item::Agent(view)) = self.items.get(&tab)
         {
-            let focus = view.read(cx).input_focus();
+            let focus = view.read(cx).input_focus(cx);
             window.focus(&focus, cx);
         }
         let active_file = self.active_file();

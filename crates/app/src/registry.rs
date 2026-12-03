@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
 };
 
-use gpui::{Action, App, Context, Global, KeyBinding, SharedString, Window};
+use gpui::{Action, App, Context, Global, KeyBinding, KeyBindingContextPredicate, SharedString, Window};
 use scroll_core::{
     settings::{Settings, SettingsStore, Source},
     when::{self, When},
@@ -43,6 +43,10 @@ pub struct Command {
     /// says so.
     pub agent_callable: bool,
     pub keys: Vec<SharedString>,
+    /// GPUI key context the keybindings apply in (`TextEdit`): they act only
+    /// while focus is inside an element with that context, so they never
+    /// take keys from elsewhere.
+    pub key_context: Option<SharedString>,
     pub handler: Handler,
 }
 
@@ -151,6 +155,12 @@ impl CommandBuilder<'_> {
         self.command().agent_callable = true;
         self
     }
+
+    /// Binds the keys only inside this GPUI key context (see `Command::key_context`).
+    pub fn key_context(mut self, context: &str) -> Self {
+        self.command().key_context = Some(context.to_string().into());
+        self
+    }
 }
 
 /// Builder returned by [`Registry::menu_command`] and [`Registry::submenu`].
@@ -234,6 +244,7 @@ impl Registry {
                 when: None,
                 agent_callable: false,
                 keys: Vec::new(),
+                key_context: None,
                 handler: Rc::new(handler),
             },
         );
@@ -366,9 +377,17 @@ impl Registry {
         }
         let mut bindings = Vec::new();
         for c in registry.commands.values() {
+            let predicate = match c.key_context.as_deref().map(KeyBindingContextPredicate::parse) {
+                None => None,
+                Some(Ok(p)) => Some(Rc::new(p)),
+                Some(Err(e)) => {
+                    registry.problems.push(format!("command {}: key context: {e}", c.id));
+                    continue;
+                }
+            };
             for k in &c.keys {
                 let action = Box::new(RunCommand { id: c.id.clone() });
-                match KeyBinding::load(k, action, None, false, None, cx) {
+                match KeyBinding::load(k, action, predicate.clone(), false, None, cx) {
                     Ok(binding) => bindings.push(binding),
                     Err(e) => registry.problems.push(format!("command {}: key \"{k}\": {e}", c.id)),
                 }

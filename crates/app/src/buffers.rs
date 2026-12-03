@@ -11,6 +11,11 @@ pub struct FileBuffer {
 }
 
 impl FileBuffer {
+    /// A buffer with no file behind it: the agent prompt.
+    pub fn scratch() -> Self {
+        Self { path: PathBuf::new(), buffer: Buffer::new("") }
+    }
+
     pub fn load(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         Self { path: path.to_path_buf(), buffer: Buffer::new(&text) }
@@ -28,6 +33,9 @@ impl FileBuffer {
     }
 
     pub fn save(&mut self) -> std::io::Result<()> {
+        if self.path.as_os_str().is_empty() {
+            return Ok(());
+        }
         std::fs::write(&self.path, self.buffer.text())?;
         self.buffer.mark_saved();
         Ok(())
