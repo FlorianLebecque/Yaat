@@ -1098,9 +1098,22 @@ struct Gap {
     alpha: f32,
 }
 
-/// Deleted text inside a line: its column, text, how much is left (1 to 0)
-/// and its full width.
-type InlineGhost = (usize, SharedString, f32, f32);
+/// Text changing inside a line, drawn in a box whose width eases.
+enum Inline {
+    /// Deleted text at a column: `left` of its width still open (1 to 0).
+    Closing { col: usize, text: SharedString, left: f32, w: f32 },
+    /// Inserted text, a byte range of the line: `open` of its width shown (0 to 1).
+    Opening { start: usize, end: usize, open: f32, w: f32 },
+}
+
+impl Inline {
+    fn col(&self) -> usize {
+        match self {
+            Inline::Closing { col, .. } => *col,
+            Inline::Opening { start, .. } => *start,
+        }
+    }
+}
 
 /// How text that changed a moment ago is drawn this frame (Stele:
 /// project/scroll/architecture/text-never-pops-in).
@@ -1110,8 +1123,8 @@ struct TextMotion {
     /// Rows of new lines, fading in.
     fading_rows: Vec<(std::ops::Range<usize>, f32)>,
     gaps: Vec<Gap>,
-    /// Per line, its deleted text closing up, sorted by column.
-    inline: std::collections::HashMap<usize, Vec<InlineGhost>>,
+    /// Per line, text opening or closing inside it, sorted by column.
+    inline: std::collections::HashMap<usize, Vec<Inline>>,
 }
 
 impl TextMotion {
@@ -1123,10 +1136,21 @@ impl TextMotion {
         self.fading_rows.iter().filter(|(r, _)| r.contains(&row)).map(|(_, a)| *a).fold(1., f32::min)
     }
 
-    /// How far a column of a line sits right of where it will rest: the
-    /// deleted text before it that has not closed yet.
+    /// How far a column of a line sits from where it will rest: right by
+    /// deleted text before it not closed yet, left by inserted text not open yet.
     fn shift_x(&self, line: usize, col: usize) -> f32 {
-        self.inline.get(&line).map_or(0., |g| g.iter().filter(|(c, ..)| *c < col).map(|(_, _, left, w)| left * w).sum())
+        let Some(items) = self.inline.get(&line) else { return 0. };
+        items
+            .iter()
+            .map(|i| match *i {
+                Inline::Closing { col: c, left, w, .. } if c < col => left * w,
+                Inline::Opening { start, end, open, w } if col > start => {
+                    let part = if col >= end { 1. } else { (col - start) as f32 / (end - start) as f32 };
+                    -(1. - open) * w * part
+                }
+                _ => 0.,
+            })
+            .sum()
     }
 }
 
@@ -1142,11 +1166,21 @@ impl Editor {
         let row_of = |line: usize| self.line_rows.get(line).copied();
         for (r, age) in self.fresh.spans(now) {
             let k = b.slice(r.clone()).matches('\n').count();
-            if k == 0 || k > MAX_SLIDE_LINES {
-                continue;
-            }
             let p = curve(age.as_secs_f32() / motion::TEXT_IN.as_secs_f32());
             let line = b.line_of(r.start);
+            if k == 0 {
+                // Within a line: the text after it moves aside as it opens.
+                let (ls, text) = (b.line_start(line), &self.lines[line.min(self.lines.len().saturating_sub(1))]);
+                let (start, end) = (r.start - ls, r.end - ls);
+                if end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
+                    let w = self.shape(&SharedString::from(text[start..end].to_string()), window).width.as_f32();
+                    fx.inline.entry(line).or_default().push(Inline::Opening { start, end, open: p, w });
+                }
+                continue;
+            }
+            if k > MAX_SLIDE_LINES {
+                continue;
+            }
             let Some(row) = row_of(line) else { continue };
             // Lines below start where they were and move down; the new ones grow out of the line above.
             fx.slides.push(Slide { row, inclusive: false, dy: -(k as f32) * h * (1. - p) });
@@ -1177,7 +1211,7 @@ impl Editor {
             if !head.is_empty() {
                 let text = SharedString::from(head.to_string());
                 let w = self.shape(&text, window).width.as_f32();
-                fx.inline.entry(line).or_default().push((g.at - b.line_start(line), text, left, w));
+                fx.inline.entry(line).or_default().push(Inline::Closing { col: g.at - b.line_start(line), text, left, w });
             }
             if !rest.is_empty() {
                 let height = rest.len() as f32 * h * left;
@@ -1186,23 +1220,30 @@ impl Editor {
                 fx.gaps.push(Gap { row, above: false, lines, height, alpha: left });
             }
         }
-        for ghosts in fx.inline.values_mut() {
-            // Stable: at one column, newest (leftmost) first, as `ghosts()` gives them.
-            ghosts.sort_by_key(|g| g.0);
+        for items in fx.inline.values_mut() {
+            // Stable: at one column, newest (leftmost) ghost first, as `ghosts()` gives them.
+            items.sort_by_key(Inline::col);
         }
         fx
     }
 }
 
-/// A line's text, with deleted text still closing up inside it.
+/// A line's text, with inserted text opening and deleted text closing inside it.
 fn line_text(
     text: SharedString,
     highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
-    ghosts: &[InlineGhost],
+    items: &[Inline],
     ghost_color: Hsla,
 ) -> gpui::AnyElement {
-    let ghosts: Vec<&InlineGhost> = ghosts.iter().filter(|g| g.0 <= text.len() && text.is_char_boundary(g.0)).collect();
-    if ghosts.is_empty() {
+    let fits = |i: usize| i <= text.len() && text.is_char_boundary(i);
+    let items: Vec<&Inline> = items
+        .iter()
+        .filter(|i| match i {
+            Inline::Closing { col, .. } => fits(*col),
+            Inline::Opening { start, end, .. } => fits(*start) && fits(*end) && start < end,
+        })
+        .collect();
+    if items.is_empty() {
         return StyledText::new(text).with_highlights(highlights).into_any_element();
     }
     let piece = |a: usize, z: usize| {
@@ -1213,22 +1254,27 @@ fn line_text(
             .collect();
         StyledText::new(SharedString::from(text[a..z].to_string())).with_highlights(hl)
     };
+    let boxed = |w: f32| div().flex_none().w(px(w)).overflow_hidden().whitespace_nowrap();
     let mut out = div().flex().items_center().whitespace_nowrap();
     let mut at = 0;
-    for (col, ghost, left, w) in ghosts {
-        if *col > at {
-            out = out.child(piece(at, *col));
+    for item in items {
+        // Overlapping changes (rare, mid-flight): the later one waits.
+        if item.col() < at {
+            continue;
         }
-        at = *col;
-        out = out.child(
-            div()
-                .flex_none()
-                .w(px(w * left))
-                .overflow_hidden()
-                .opacity(*left)
-                .text_color(ghost_color)
-                .child(div().whitespace_nowrap().child(ghost.clone())),
-        );
+        if item.col() > at {
+            out = out.child(piece(at, item.col()));
+        }
+        at = item.col();
+        match item {
+            Inline::Closing { text: ghost, left, w, .. } => {
+                out = out.child(boxed(w * left).opacity(*left).text_color(ghost_color).child(ghost.clone()));
+            }
+            Inline::Opening { start, end, open, w } => {
+                out = out.child(boxed(w * open).child(piece(*start, *end)));
+                at = *end;
+            }
+        }
     }
     if at < text.len() {
         out = out.child(piece(at, text.len()));
