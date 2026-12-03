@@ -37,28 +37,7 @@ pub struct ParseError {
     pub message: String,
 }
 
-/// In points, origin top left, y down.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl Rect {
-    pub fn contains(&self, x: f32, y: f32) -> bool {
-        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
-    }
-
-    pub fn right(&self) -> f32 {
-        self.x + self.w
-    }
-
-    pub fn bottom(&self) -> f32 {
-        self.y + self.h
-    }
-}
+pub use scroll_graph::Rect;
 
 /// Measures a label: its (width, height) in points, `\n` breaking lines.
 pub type Measure<'a> = &'a dyn Fn(&str) -> (f32, f32);

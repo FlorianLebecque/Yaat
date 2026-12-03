@@ -15,7 +15,7 @@ use scroll_core::{
 use scroll_ui::{
     Theme,
     motion::Reveal,
-    theme::{fonts, metrics},
+    theme::{fonts, metrics, space},
 };
 
 use crate::editor::highlight_style;
@@ -79,11 +79,11 @@ impl Renderer<'_, '_> {
             Block::List { start, items } => div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(space::S4))
                 .children(items.iter().enumerate().map(|(i, item)| self.item(*start, i, item, cx)))
                 .into_any_element(),
             Block::Quote(blocks) => div()
-                .pl(px(12.))
+                .pl(px(space::S12))
                 .border_l_2()
                 .border_color(t.hairline)
                 .text_color(t.text_muted)
@@ -98,16 +98,16 @@ impl Renderer<'_, '_> {
         let t = self.md.theme;
         let marker: AnyElement = match (item.task, start) {
             (Some(done), _) => div()
-                .mt(px(3.))
-                .size(px(13.))
-                .rounded(px(3.))
+                .mt(px(space::S4))
+                .size(px(space::S12))
+                .rounded(px(metrics::SMALL_RADIUS))
                 .border_1()
                 .border_color(if done { t.accent } else { t.text_faint })
                 .when(done, |d| d.bg(t.accent))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(10.))
+                .text_size(px(fonts::MICRO))
                 .text_color(t.editor)
                 .when(done, |d| d.child("✓"))
                 .into_any_element(),
@@ -116,8 +116,8 @@ impl Renderer<'_, '_> {
         };
         div()
             .flex()
-            .gap(px(8.))
-            .child(div().flex_none().min_w(px(14.)).flex().justify_end().child(marker))
+            .gap(px(space::S8))
+            .child(div().flex_none().min_w(px(space::S16)).flex().justify_end().child(marker))
             .child(
                 div()
                     .flex_1()
@@ -251,7 +251,7 @@ impl Renderer<'_, '_> {
         let t = self.md.theme;
         let row = |cells: &[Inline], header: bool| {
             div().flex().border_b_1().border_color(t.hairline).children(cells.iter().enumerate().map(|(i, cell)| {
-                let d = div().flex_1().min_w_0().px(px(8.)).py(px(5.)).flex();
+                let d = div().flex_1().min_w_0().px(px(space::S8)).py(px(space::S6)).flex();
                 let d = match align.get(i) {
                     Some(Align::Right) => d.justify_end(),
                     Some(Align::Center) => d.justify_center(),

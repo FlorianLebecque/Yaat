@@ -32,7 +32,7 @@ use scroll_ui::{
     Theme,
     motion::{self, Glide},
     scroll::SmoothScroll,
-    theme::{Syntax, fonts, metrics},
+    theme::{Syntax, fonts, metrics, space},
 };
 
 use serde::{Deserialize, Serialize};
@@ -182,6 +182,10 @@ pub enum Mode {
 const PROMPT_MAX_ROWS: usize = 8;
 /// Room kept right of a prompt's wrapped text for the caret.
 const CARET_ROOM: f32 = 4.;
+/// Width of the beam caret, shared with the terminal so both draw the same.
+pub(crate) const CARET_W: f32 = 1.5;
+/// Height of a hunk bar's Keep/Revert buttons, sized to sit inside a text line.
+const HUNK_BUTTON_H: f32 = 18.;
 
 /// What a prompt asks of whoever holds it.
 pub enum EditorEvent {
@@ -870,11 +874,11 @@ impl Editor {
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id((id, hi))
-                .px(px(8.))
-                .h(px(18.))
+                .px(px(space::S8))
+                .h(px(HUNK_BUTTON_H))
                 .flex()
                 .items_center()
-                .rounded(px(5.))
+                .rounded(px(metrics::SMALL_RADIUS))
                 .cursor_pointer()
                 .bg(t.card)
                 .hover(|d| d.bg(t.card_hover))
@@ -886,11 +890,11 @@ impl Editor {
         div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(space::S6))
             .font_family(fonts::UI)
-            .text_size(px(12.))
+            .text_size(px(fonts::CAPTION))
             // Buttons first: a narrow pane clips the end of the row.
-            .child(div().w(px(3.)).h(px(14.)).rounded_full().bg(t.origin.agent))
+            .child(div().w(px(space::S4)).h(px(metrics::ICON)).rounded_full().bg(t.origin.agent))
             .child(button("keep", "Keep").on_click(cx.listener(move |this, _, _, cx| this.keep(hi, cx))))
             .child(button("revert", "Revert").on_click(cx.listener(move |this, _, _, cx| this.revert(hi, cx))))
             .child(div().whitespace_nowrap().text_color(t.text_muted).child(format!("Agent change  +{added} −{removed}")))
@@ -1033,7 +1037,7 @@ impl Render for Editor {
                     div()
                         .w(gutter_w)
                         .flex_none()
-                        .when(gutter_w > px(0.), |d| d.pr(px(16.)))
+                        .when(gutter_w > px(0.), |d| d.pr(px(space::S16)))
                         .flex()
                         .justify_end()
                         .text_color(t.text_faint)
@@ -1106,7 +1110,7 @@ impl Render for Editor {
                                             None => {}
                                         }
                                         let right = right.max(left) + if past { past_w } else { 0. };
-                                        div().absolute().top_0().bottom_0().left(px(left)).w(px(right - left)).bg(selection_bg)
+                                        div().absolute().top(px(0.)).bottom(px(0.)).left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
                                     .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
                             )
@@ -1167,8 +1171,8 @@ impl Render for Editor {
                     .child(
                         div()
                             .absolute()
-                            .left_0()
-                            .right_0()
+                            .left(px(0.))
+                            .right(px(0.))
                             .top(px(pad + first as f32 * line_h - offset))
                             .flex()
                             .flex_col()
@@ -1180,7 +1184,7 @@ impl Render for Editor {
                                 div()
                                     .absolute()
                                     .left(gutter_w)
-                                    .right_0()
+                                    .right(px(0.))
                                     .top(px(top))
                                     .h(px(g.height))
                                     .overflow_hidden()
@@ -1203,7 +1207,7 @@ impl Render for Editor {
                         d.child(
                             div()
                                 .absolute()
-                                .left_0()
+                                .left(px(0.))
                                 .top(px(pad))
                                 .h(px(line_h))
                                 .flex()
@@ -1227,7 +1231,7 @@ impl Render for Editor {
                             .h(px(line_h * 0.7))
                             // Never past the clipped left edge: a caret at column 0 of a prompt stays whole.
                             .left(gutter_w + px((border + g[0].value - 0.75).max(0.)))
-                            .w(px(1.5))
+                            .w(px(CARET_W))
                             .bg(t.accent)
                     })),
             )
@@ -1235,8 +1239,8 @@ impl Render for Editor {
                 let button = |id: &'static str, label: &'static str| {
                     div()
                         .id(id)
-                        .px(px(10.))
-                        .py(px(3.))
+                        .px(px(space::S10))
+                        .py(px(space::S4))
                         .rounded(px(metrics::ROW_RADIUS - 2.))
                         .cursor_pointer()
                         .bg(t.card)
@@ -1249,14 +1253,14 @@ impl Render for Editor {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(space::S8))
                         .px(px(metrics::GAP * 1.5))
-                        .py(px(6.))
+                        .py(px(space::S6))
                         .border_t_1()
                         .border_color(t.hairline)
                         .font_family(fonts::UI)
                         .text_size(px(fonts::SECONDARY))
-                        .child(div().size(px(7.)).rounded_full().bg(t.origin.agent))
+                        .child(div().size(px(metrics::DOT)).rounded_full().bg(t.origin.agent))
                         .child(div().flex_1().text_color(t.text_muted).child(format!(
                             "{} agent change{} to review",
                             self.hunks.len(),
@@ -1694,7 +1698,7 @@ impl EntityInputHandler for Editor {
         let y = self.pad() + row as f32 * self.line_h - self.scroll.offset();
         Some(Bounds::new(
             area.origin + point(px(self.gutter_w() + x), px(y)),
-            size(px(2.), px(self.line_h)),
+            size(px(CARET_W), px(self.line_h)),
         ))
     }
 

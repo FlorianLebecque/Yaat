@@ -6,10 +6,22 @@
 use gpui::{BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, Window, point, px, quad, size};
 use scroll_c4::{layout::Rect, parse::Style};
 
+use crate::graph_paint::{self, Stroke};
+
 pub const MIN_ZOOM: f32 = 0.08;
 pub const MAX_ZOOM: f32 = 3.;
 /// The outline of a ghost's zone card.
 const ZONE: f32 = 0.42;
+/// Corner radius of a compound (boundary) box, at zoom 1.
+const COMPOUND_RADIUS: f32 = 14.;
+/// Dash and gap of a dashed edge, at zoom 1.
+const DASH: [f32; 2] = [6., 5.];
+/// Dot and gap of a dotted edge, at zoom 1.
+const DOTS: [f32; 2] = [2., 4.];
+/// Corner radius of a component's two tabs, at zoom 1.
+const TAB_RADIUS: f32 = 2.;
+/// Corner radius of a mobile's home bar, not zoomed.
+const HOME_BAR_RADIUS: f32 = 2.;
 
 /// Screen = diagram × zoom + (x, y), in the canvas's own pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -259,7 +271,7 @@ pub fn paint(
     for n in nodes.iter().filter(|n| n.compound) {
         window.paint_quad(quad(
             bounds(n.rect),
-            px(14. * zoom),
+            px(COMPOUND_RADIUS * zoom),
             fill_of(n.color, n.compound_alpha),
             px(1.),
             if look.ghost && n.zone { self::with_alpha(n.color, ZONE) } else { with_alpha(n.color, 0.28) },
@@ -272,42 +284,17 @@ pub fn paint(
             continue;
         }
         let color = with_alpha(e.color, 0.8);
-        let mut path = PathBuilder::stroke(px(line_w));
-        path = match e.line {
-            Line::Solid => path,
-            Line::Dashed => path.dash_array(&[px(6. * zoom.max(0.4)), px(5. * zoom.max(0.4))]),
-            Line::Dotted => path.dash_array(&[px(2. * zoom.max(0.5)), px(4. * zoom.max(0.5))]),
+        let dash = match e.line {
+            Line::Solid => None,
+            Line::Dashed => Some(DASH.map(|d| d * zoom.max(0.4))),
+            Line::Dotted => Some(DOTS.map(|d| d * zoom.max(0.5))),
         };
-        path.move_to(at(e.points[0].0, e.points[0].1));
-        for c in e.points[1..].chunks_exact(3) {
-            path.cubic_bezier_to(at(c[2].0, c[2].1), at(c[0].0, c[0].1), at(c[1].0, c[1].1));
-        }
-        let last = *e.points.last().unwrap();
-        if let Some(tip) = e.tip {
-            // The spline stops short of the node; the arrowhead covers the
-            // rest, or a straight piece does when there is no head.
-            if !e.head {
-                path.line_to(at(tip.0, tip.1));
-            }
-        }
-        if let Ok(p) = path.build() {
-            window.paint_path(p, color);
-        }
+        // The spline stops short of the node; the arrowhead covers the
+        // rest, or a straight piece does when there is no head.
+        let to = e.tip.filter(|_| !e.head);
+        graph_paint::spline(&e.points, to, &Stroke { width: line_w, color, dash }, &at, window);
         if let (true, false, Some(tip)) = (e.head, look.ghost, e.tip) {
-            let (dx, dy) = (tip.0 - last.0, tip.1 - last.1);
-            let len = (dx * dx + dy * dy).sqrt().max(0.01);
-            let (ux, uy) = (dx / len, dy / len);
-            let head = (10. * zoom).max(5.);
-            let (bx, by) = (tip.0 - ux * head, tip.1 - uy * head);
-            let (wx, wy) = (-uy * head * 0.42, ux * head * 0.42);
-            let mut tri = PathBuilder::fill();
-            tri.move_to(at(tip.0, tip.1));
-            tri.line_to(at(bx + wx, by + wy));
-            tri.line_to(at(bx - wx, by - wy));
-            tri.close();
-            if let Ok(p) = tri.build() {
-                window.paint_path(p, color);
-            }
+            graph_paint::arrowhead(*e.points.last().unwrap(), tip, (10. * zoom).max(5.), 0.42, color, &at, window);
         }
     }
 
@@ -350,14 +337,14 @@ pub fn paint(
                     Shape::Component => {
                         for f in [0.28, 0.52] {
                             let tab = Rect { x: r.x - 9. * zoom, y: r.y + r.h * f, w: 18. * zoom, h: 11. * zoom };
-                            window.paint_quad(quad(bounds(tab), px(2. * zoom), backing, px(0.), backing, BorderStyle::Solid));
-                            window.paint_quad(quad(bounds(tab), px(2. * zoom), fill, px(1.), edge, BorderStyle::Solid));
+                            window.paint_quad(quad(bounds(tab), px(TAB_RADIUS * zoom), backing, px(0.), backing, BorderStyle::Solid));
+                            window.paint_quad(quad(bounds(tab), px(TAB_RADIUS * zoom), fill, px(1.), edge, BorderStyle::Solid));
                         }
                     }
                     Shape::Mobile => {
                         let w = 36. * zoom;
                         let bar = Rect { x: r.x + r.w / 2. - w / 2., y: r.y + r.h - 12. * zoom, w, h: (3. * zoom).max(1.) };
-                        window.paint_quad(quad(bounds(bar), px(2.), edge, px(0.), edge, BorderStyle::Solid));
+                        window.paint_quad(quad(bounds(bar), px(HOME_BAR_RADIUS), edge, px(0.), edge, BorderStyle::Solid));
                     }
                     _ => {}
                 }

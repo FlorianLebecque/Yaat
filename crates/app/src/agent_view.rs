@@ -27,7 +27,7 @@ use scroll_ui::{
     Theme,
     components::ScrollArea,
     motion::{self, Reveal},
-    theme::{fonts, metrics},
+    theme::{fonts, metrics, space},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -215,14 +215,19 @@ fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla) -> gpui::Stat
     div()
         .id(id)
         .flex_none()
-        .size(px(26.))
+        .size(px(metrics::ROW_H))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
         .cursor_pointer()
-        .child(gpui::svg().data(icon).size(px(15.)).text_color(color))
+        .child(gpui::svg().data(icon).size(px((metrics::ROW_H * metrics::ICON_SCALE).round())).text_color(color))
 }
+
+/// A gauge's bar width.
+const GAUGE_W: f32 = 30.;
+/// A gauge's bar height.
+const GAUGE_H: f32 = 4.;
 
 /// A labelled bar for a percentage; "–" while unknown.
 pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
@@ -231,15 +236,15 @@ pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
     div()
         .flex()
         .items_center()
-        .gap(px(5.))
+        .gap(px(space::S4))
         .child(div().text_color(t.text_faint).child(label))
         .child(
             div()
-                .w(px(30.))
-                .h(px(4.))
+                .w(px(GAUGE_W))
+                .h(px(GAUGE_H))
                 .rounded_full()
                 .bg(t.card)
-                .child(div().h_full().rounded_full().w(px(30. * v as f32 / 100.)).bg(color)),
+                .child(div().h_full().rounded_full().w(px(GAUGE_W * v as f32 / 100.)).bg(color)),
         )
         .child(div().text_color(t.text_muted).child(match value {
             Some(v) => format!("{v:.0}\u{202f}%"),
@@ -373,6 +378,22 @@ impl Question {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Modal {
+    /// The main agent and its subagents.
+    Graph,
+    /// Background commands.
+    Commands,
+}
+
+/// The agent graph's shape (each node's parent) and its layout, or why there is none.
+type GraphLayout = (Vec<Option<usize>>, Result<agent_graph::Layout, SharedString>);
+
+/// A background command, not a subagent.
+fn is_command(task: &Task) -> bool {
+    task.info.task_type != "local_agent"
+}
+
 struct Entry {
     id: u64,
     /// Tool-use id of the subagent that produced it.
@@ -400,11 +421,16 @@ pub struct AgentView {
     background: Vec<TaskInfo>,
     /// Every task of the session (subagents, background commands), in start order, kept after they end.
     tasks: Vec<Task>,
-    /// The agent graph modal, while open: the picked node, if any.
-    graph: Option<Option<usize>>,
-    /// The graph is playing out; it goes when that ends.
-    graph_closing: bool,
-    graph_focus: FocusHandle,
+    /// The open modal and what is picked in it, if anything: a graph node, or
+    /// a command's task index.
+    modal: Option<(Modal, Option<usize>)>,
+    /// The modal is playing out; it goes when that ends.
+    modal_closing: bool,
+    modal_focus: FocusHandle,
+    /// The agent graph's last layout, with the shape (each node's parent) it is for.
+    graph_layout: Option<GraphLayout>,
+    /// The shape being laid out now.
+    graph_pending: Option<Vec<Option<usize>>>,
     busy: bool,
     /// What the main thread is doing while busy: "Thinking", "Writing", "Running Bash"…
     activity: SharedString,
@@ -514,9 +540,11 @@ impl AgentView {
             permissions: HashMap::new(),
             background: Vec::new(),
             tasks: Vec::new(),
-            graph: None,
-            graph_closing: false,
-            graph_focus: cx.focus_handle(),
+            modal: None,
+            modal_closing: false,
+            modal_focus: cx.focus_handle(),
+            graph_layout: None,
+            graph_pending: None,
             busy: false,
             activity: THINKING.into(),
             busy_since: None,
@@ -840,17 +868,23 @@ impl AgentView {
         }
     }
 
-    fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.graph = Some(None);
-        self.graph_closing = false;
-        // Escape closes the graph, not the turn: take focus from the prompt.
-        window.focus(&self.graph_focus, cx);
+    fn open_modal(&mut self, modal: Modal, picked: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = Some((modal, picked));
+        self.modal_closing = false;
+        // Escape closes the modal, not the turn: take focus from the prompt.
+        window.focus(&self.modal_focus, cx);
         cx.notify();
     }
 
-    fn open_graph_at(&mut self, node: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_graph(window, cx);
-        self.graph = Some(Some(node));
+    /// Each subagent's task index, in start order: graph node `n` is
+    /// `agent_tasks()[n - 1]`; node 0 is the main agent.
+    fn agent_tasks(&self) -> Vec<usize> {
+        (0..self.tasks.len()).filter(|&i| !is_command(&self.tasks[i])).collect()
+    }
+
+    /// The graph node of subagent task `task`.
+    fn node_of(&self, task: usize) -> Option<usize> {
+        self.agent_tasks().iter().position(|&i| i == task).map(|n| n + 1)
     }
 
     /// The task a tool-call entry started, when it is a subagent.
@@ -867,20 +901,20 @@ impl AgentView {
         e.parent.is_none() || matches!(e.kind, EntryKind::Permission { .. } | EntryKind::Questions { .. })
     }
 
-    /// Plays the graph out, then drops it (unless it was reopened meanwhile).
-    fn close_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.graph.is_none() || self.graph_closing {
+    /// Plays the modal out, then drops it (unless it was reopened meanwhile).
+    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_none() || self.modal_closing {
             return;
         }
-        self.graph_closing = true;
+        self.modal_closing = true;
         window.focus(&self.prompt.read(cx).focus_handle(), cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(motion::CLOSE).await;
             this.update(cx, |this, cx| {
-                if this.graph_closing {
-                    this.graph_closing = false;
-                    this.graph = None;
+                if this.modal_closing {
+                    this.modal_closing = false;
+                    this.modal = None;
                     cx.notify();
                 }
             })
@@ -889,47 +923,52 @@ impl AgentView {
         .detach();
     }
 
-    fn pick_node(&mut self, node: usize, cx: &mut Context<Self>) {
-        if let Some(picked) = &mut self.graph {
-            *picked = Some(node);
+    fn pick_in_modal(&mut self, picked: usize, cx: &mut Context<Self>) {
+        if let Some((_, p)) = &mut self.modal {
+            *p = Some(picked);
         }
         cx.notify();
     }
 
-    /// What a graph node did, shown beside the graph: the main agent's or a
-    /// subagent's transcript, or a background command's output.
-    fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The side of a modal: what was picked, scrolling.
+    fn side(&self, id: ElementId, body: Vec<AnyElement>) -> AnyElement {
         let t = self.theme;
-        let task = node.checked_sub(1).and_then(|i| self.tasks.get(i));
-        let body: Vec<AnyElement> = match task {
-            Some(task) if task.info.task_type != "local_agent" => {
-                let text = match &task.output {
-                    Some(text) => text.clone(),
-                    None if task.status == TaskStatus::Running => "The output shows when the command ends.".into(),
-                    None => "No output.".into(),
-                };
-                vec![div().font_family(fonts::CODE).text_size(px(12.)).text_color(t.text_muted).child(text).into_any_element()]
-            }
-            _ => {
-                let parent = task.and_then(|t| t.tool_use_id.clone());
-                let shown = (0..self.entries.len()).filter(|&ix| self.entries[ix].parent == parent).collect();
-                self.render_transcript(shown, cx)
-            }
-        };
         div()
-            .id(ElementId::NamedInteger("graph-transcript".into(), node as u64))
+            .id(id)
             .size_full()
             .overflow_y_scroll()
             .p(px(metrics::GAP * 1.5))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(space::S10))
             .when(body.is_empty(), |d| d.child(div().text_color(t.text_faint).child("Nothing yet.")))
             .children(body)
             .into_any_element()
     }
 
-    /// The main agent (node 0), then every task in start order. A task's parent is
+    /// What a graph node did, shown beside the graph: the main agent's or a
+    /// subagent's transcript.
+    fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
+        let task = node.checked_sub(1).and_then(|n| self.agent_tasks().get(n).map(|&i| &self.tasks[i]));
+        let parent = task.and_then(|t| t.tool_use_id.clone());
+        let shown = (0..self.entries.len()).filter(|&ix| self.entries[ix].parent == parent).collect();
+        let body = self.render_transcript(shown, cx);
+        self.side(ElementId::NamedInteger("graph-transcript".into(), node as u64), body)
+    }
+
+    /// A background command's output, shown beside the list.
+    fn render_command_output(&self, ti: usize) -> AnyElement {
+        let t = self.theme;
+        let text = match self.tasks.get(ti) {
+            Some(Task { output: Some(text), .. }) => text.clone(),
+            Some(task) if task.status == TaskStatus::Running => "The output shows when the command ends.".into(),
+            _ => "No output.".into(),
+        };
+        let body = div().font_family(fonts::CODE).text_size(px(fonts::CAPTION)).text_color(t.text_muted).child(text);
+        self.side(ElementId::NamedInteger("command-output".into(), ti as u64), vec![body.into_any_element()])
+    }
+
+    /// The main agent (node 0), then every subagent in start order. A subagent's parent is
     /// the subagent whose transcript holds the tool call that started it, else the main agent.
     fn graph_nodes(&self) -> Vec<agent_graph::Node> {
         use agent_graph::{Node, NodeState};
@@ -945,42 +984,173 @@ impl AgentView {
             state: if self.busy { NodeState::Running } else { NodeState::Idle },
             parent: None,
         }];
-        for task in &self.tasks {
+        let agents = self.agent_tasks();
+        for &ti in &agents {
+            let task = &self.tasks[ti];
             let parent = task
                 .tool_use_id
                 .as_ref()
                 .and_then(|id| self.tools.get(id))
                 .and_then(|&ix| self.entries[ix].parent.as_ref())
-                .and_then(|p| self.tasks.iter().position(|t| t.tool_use_id.as_ref() == Some(p)))
-                .map_or(0, |i| i + 1);
-            let kind = match (task.info.task_type.as_str(), &task.info.subagent_type) {
-                ("local_agent", Some(s)) => format!("Subagent · {s}"),
-                ("local_agent", None) => "Subagent".into(),
-                ("local_bash", _) => "Background command".into(),
-                (other, _) => other.to_string(),
-            };
-            let (state, detail) = match task.status {
-                TaskStatus::Running => (NodeState::Running, task.activity.clone()),
-                TaskStatus::Completed => (NodeState::Done, task.summary.clone().or(Some("Done".into()))),
-                TaskStatus::Stopped => (NodeState::Done, Some("Stopped".into())),
-                TaskStatus::Failed => (NodeState::Failed, task.summary.clone().or(Some("Failed".into()))),
-            };
-            let stats = match (task.tool_uses, task.tokens) {
-                (Some(u), Some(n)) => Some(format!("{u} tools · {:.1}k", n as f64 / 1000.)),
-                (None, Some(n)) => Some(format!("{:.1}k tok", n as f64 / 1000.)),
-                (Some(u), None) => Some(format!("{u} tools")),
-                (None, None) => None,
-            };
-            nodes.push(Node {
-                title: task.info.description.clone().into(),
-                kind: kind.into(),
-                detail: detail.map(Into::into),
-                stats: stats.map(Into::into),
-                state,
-                parent: Some(parent),
-            });
+                .and_then(|p| agents.iter().position(|&a| self.tasks[a].tool_use_id.as_ref() == Some(p)))
+                .map_or(0, |n| n + 1);
+            nodes.push(Node { parent: Some(parent), ..self.task_node(task) });
         }
         nodes
+    }
+
+    /// A task as a node, without its parent.
+    fn task_node(&self, task: &Task) -> agent_graph::Node {
+        use agent_graph::NodeState;
+        let kind = match (task.info.task_type.as_str(), &task.info.subagent_type) {
+            ("local_agent", Some(s)) => format!("Subagent · {s}"),
+            ("local_agent", None) => "Subagent".into(),
+            ("local_bash", _) => "Background command".into(),
+            (other, _) => other.to_string(),
+        };
+        let (state, detail) = match task.status {
+            TaskStatus::Running => (NodeState::Running, task.activity.clone()),
+            TaskStatus::Completed => (NodeState::Done, task.summary.clone().or(Some("Done".into()))),
+            TaskStatus::Stopped => (NodeState::Done, Some("Stopped".into())),
+            TaskStatus::Failed => (NodeState::Failed, task.summary.clone().or(Some("Failed".into()))),
+        };
+        let stats = match (task.tool_uses, task.tokens) {
+            (Some(u), Some(n)) => Some(format!("{u} tools · {:.1}k", n as f64 / 1000.)),
+            (None, Some(n)) => Some(format!("{:.1}k tok", n as f64 / 1000.)),
+            (Some(u), None) => Some(format!("{u} tools")),
+            (None, None) => None,
+        };
+        agent_graph::Node {
+            title: task.info.description.clone().into(),
+            kind: kind.into(),
+            detail: detail.map(Into::into),
+            stats: stats.map(Into::into),
+            state,
+            parent: None,
+        }
+    }
+
+    /// Lays the graph of shape `parents` out in the background, unless it
+    /// is laid out already or being laid out: `dot` runs once per shape.
+    fn lay_out_graph(&mut self, parents: Vec<Option<usize>>, cx: &mut Context<Self>) {
+        if self.graph_layout.as_ref().is_some_and(|(p, _)| *p == parents) || self.graph_pending.as_ref() == Some(&parents) {
+            return;
+        }
+        self.graph_pending = Some(parents.clone());
+        let task = cx.background_executor().spawn({
+            let parents = parents.clone();
+            async move { agent_graph::layout(&parents) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.map_err(|e| SharedString::from(format!("The agent graph could not be laid out: {e}")));
+            this.update(cx, |this, cx| {
+                if this.graph_pending.as_ref() == Some(&parents) {
+                    this.graph_pending = None;
+                    this.graph_layout = Some((parents, result));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The background commands, newest last: state, Stop while running; a
+    /// click shows its output beside the list.
+    fn render_commands(&self, picked: Option<usize>, pick: agent_graph::OnPick, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let rows = (0..self.tasks.len()).filter(|&i| is_command(&self.tasks[i])).map(|ti| {
+            let task = &self.tasks[ti];
+            let running = task.status == TaskStatus::Running;
+            let state = match task.status {
+                TaskStatus::Running => "Running",
+                TaskStatus::Completed => "Done",
+                TaskStatus::Stopped => "Stopped",
+                TaskStatus::Failed => "Failed",
+            };
+            let pick = pick.clone();
+            let id = task.info.task_id.clone();
+            div()
+                .id(ElementId::NamedInteger("command-row".into(), ti as u64))
+                .flex()
+                .items_center()
+                .gap(px(space::S6))
+                .px(px(space::S10))
+                .py(px(space::S8))
+                .rounded(px(metrics::ROW_RADIUS))
+                .bg(t.card)
+                .border_1()
+                .border_color(if picked == Some(ti) { t.accent_fill_strong } else { t.hairline })
+                .cursor_pointer()
+                .hover(|d| d.bg(t.card_hover))
+                .on_click(move |_, window, cx| pick(ti, window, cx))
+                .child(agent_graph::status_dot(self.task_node(task).state.color(t), running, ti as u64))
+                .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(task.info.description.clone()))
+                .child(div().flex_none().text_color(t.text_faint).child(state))
+                .when(running, |d| {
+                    d.child(
+                        div()
+                            .id(ElementId::NamedInteger("stop-command".into(), ti as u64))
+                            .px(px(space::S6))
+                            .rounded(px(metrics::SMALL_RADIUS))
+                            .text_color(t.text_faint)
+                            .hover(|d| d.bg(t.card_hover).text_color(t.text))
+                            .child("Stop")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.stop_task(id.clone(), cx);
+                            })),
+                    )
+                })
+        });
+        div()
+            .id("commands")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .p(px(metrics::GAP * 1.5))
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .text_size(px(fonts::CAPTION))
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// The open modal: the agent graph or the commands.
+    fn render_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (which, picked) = self.modal?;
+        let t = self.theme;
+        let this = cx.entity().downgrade();
+        let close: agent_graph::OnClose = Rc::new({
+            let this = this.clone();
+            move |window, cx| {
+                let _ = this.update(cx, |v, cx| v.close_modal(window, cx));
+            }
+        });
+        let pick: agent_graph::OnPick = Rc::new(move |picked, _, cx| {
+            let _ = this.update(cx, |v, cx| v.pick_in_modal(picked, cx));
+        });
+        let (id, title, body, side) = match which {
+            Modal::Graph => {
+                let nodes = self.graph_nodes();
+                self.lay_out_graph(nodes.iter().map(|n| n.parent).collect(), cx);
+                let (layout, note) = match &self.graph_layout {
+                    Some((_, Ok(l))) => (Some(l), None),
+                    Some((_, Err(e))) => (None, Some(e.as_ref())),
+                    None => (None, None),
+                };
+                let body = agent_graph::graph(&nodes, layout, note, picked, t, pick);
+                ("agent-graph", "Agents", body, picked.map(|node| self.render_node_transcript(node, cx)))
+            }
+            Modal::Commands => {
+                let body = self.render_commands(picked, pick, cx);
+                ("commands-modal", "Commands", body, picked.map(|ti| self.render_command_output(ti)))
+            }
+        };
+        let key = picked.unwrap_or(0) as u64;
+        Some(agent_graph::modal(id, title, body, side, key, self.modal_closing, &self.modal_focus, t, close, window))
     }
 
     /// Ask → Auto → Plan → Ask. Before the session starts, the choice is what it starts in.
@@ -1277,29 +1447,35 @@ impl AgentView {
         let t = self.theme;
         let mode = div()
             .id("permission-mode")
-            .px(px(6.))
-            .rounded(px(4.))
+            .px(px(space::S6))
+            .rounded(px(metrics::SMALL_RADIUS))
             .cursor_pointer()
             .bg(t.card)
             .hover(|d| d.bg(t.card_hover))
             .text_color(if self.mode.as_deref() == Some("default") { t.text_muted } else { t.text })
             .child(self.mode.as_deref().map_or_else(|| "Claude's default".into(), mode_label))
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
-        let running = self.tasks.iter().filter(|t| t.status == TaskStatus::Running).count();
-        let agents = div()
-            .id("open-agent-graph")
-            .px(px(6.))
-            .rounded(px(4.))
-            .cursor_pointer()
-            .bg(t.card)
-            .hover(|d| d.bg(t.card_hover))
-            .text_color(if running > 0 { t.text } else { t.text_muted })
-            .child(match (self.tasks.len(), running) {
-                (0, _) => "Agents".to_string(),
-                (n, 0) => format!("Agents · {n}"),
-                (n, r) => format!("Agents · {r}/{n} running"),
-            })
-            .on_click(cx.listener(|this, _, window, cx| this.open_graph(window, cx)));
+        // "Agents · 1/3 running": subagents and background commands, each opening its modal.
+        let button = |id: &'static str, name: &str, commands: bool, modal: Modal| {
+            let tasks = self.tasks.iter().filter(|t| is_command(t) == commands);
+            let (n, running) = tasks.fold((0, 0), |(n, r), t| (n + 1, r + usize::from(t.status == TaskStatus::Running)));
+            div()
+                .id(id)
+                .px(px(space::S6))
+                .rounded(px(metrics::SMALL_RADIUS))
+                .cursor_pointer()
+                .bg(t.card)
+                .hover(|d| d.bg(t.card_hover))
+                .text_color(if running > 0 { t.text } else { t.text_muted })
+                .child(match (n, running) {
+                    (0, _) => name.to_string(),
+                    (n, 0) => format!("{name} · {n}"),
+                    (n, r) => format!("{name} · {r}/{n} running"),
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.open_modal(modal, None, window, cx)))
+        };
+        let agents = button("open-agent-graph", "Agents", false, Modal::Graph);
+        let commands = self.tasks.iter().any(is_command).then(|| button("open-commands", "Commands", true, Modal::Commands));
         // Warm: the next prompt reads the conversation from the cache; cold: it pays for all of it again.
         let cache = self.last_usage.map(|u| {
             let (text, color) = match self.cache_left() {
@@ -1308,14 +1484,14 @@ impl AgentView {
             };
             div()
                 .flex()
-                .gap(px(5.))
+                .gap(px(space::S4))
                 .child(div().text_color(t.text_faint).child("Cache"))
                 .child(div().text_color(color).child(text))
         });
         let compacted = (self.compactions > 0).then(|| {
             div()
                 .flex()
-                .gap(px(5.))
+                .gap(px(space::S4))
                 .child(div().text_color(t.text_faint).child("Compacted"))
                 .child(div().text_color(t.text_muted).child(format!("×{}", self.compactions)))
         });
@@ -1324,21 +1500,22 @@ impl AgentView {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(12.))
-            .gap_y(px(4.))
+            .gap_x(px(space::S12))
+            .gap_y(px(space::S4))
             .px(px(metrics::GAP * 1.5))
-            .py(px(8.))
-            .text_size(px(12.))
+            .py(px(space::S8))
+            .text_size(px(fonts::CAPTION))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .child(div().size(px(7.)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
+                    .gap(px(space::S6))
+                    .child(div().size(px(metrics::DOT)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
                     .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| "Claude".into()))),
             )
             .child(mode)
             .child(agents)
+            .children(commands)
             .child(div().flex_1())
             .children(compacted)
             .children(cache)
@@ -1360,7 +1537,7 @@ impl AgentView {
             })
             .collect();
         let dot = |state: ToolState| {
-            div().flex_none().size(px(6.)).rounded_full().bg(match state {
+            div().flex_none().size(px(metrics::DOT)).rounded_full().bg(match state {
                 ToolState::Running => t.accent,
                 ToolState::Done => t.text_faint,
                 ToolState::Failed => t.warning,
@@ -1386,7 +1563,7 @@ impl AgentView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(space::S6))
                 .min_w_0()
                 .child(dot(state))
                 .child(div().flex_none().text_color(t.text_muted).child(name))
@@ -1395,14 +1572,14 @@ impl AgentView {
         div()
             .flex()
             .flex_col()
-            .gap(px(3.))
+            .gap(px(space::S4))
             .text_size(px(fonts::SECONDARY))
             .child(
                 row(state, label, detail)
                     .id(ElementId::NamedInteger("steps".into(), id))
-                    .px(px(6.))
-                    .py(px(3.))
-                    .mx(px(-6.))
+                    .px(px(space::S6))
+                    .py(px(space::S4))
+                    .mx(px(-space::S6))
                     .rounded(px(metrics::ROW_RADIUS - 2.))
                     .cursor_pointer()
                     .hover(|d| d.bg(t.card))
@@ -1417,14 +1594,14 @@ impl AgentView {
                     })),
             )
             .when(open, |d| {
-                d.child(div().flex().flex_col().gap(px(4.)).pl(px(13.)).children(tools.iter().map(|(name, summary, state, output)| {
+                d.child(div().flex().flex_col().gap(px(space::S4)).pl(px(metrics::DOT + space::S6)).children(tools.iter().map(|(name, summary, state, output)| {
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(1.))
                         .child(row(*state, name.to_string(), summary.to_string()))
                         .when_some((*output).clone(), |d, out| {
-                            d.child(div().pl(px(13.)).truncate().font_family(fonts::CODE).text_color(t.text_faint).child(out))
+                            d.child(div().pl(px(metrics::DOT + space::S6)).truncate().font_family(fonts::CODE).text_color(t.text_faint).child(out))
                         })
                 })))
             })
@@ -1456,11 +1633,11 @@ impl AgentView {
         let e = &self.entries[ix];
         let body: AnyElement = match &e.kind {
             EntryKind::User(text, files) => div()
-                .ml(px(32.))
+                .ml(px(space::S24 + space::S8))
                 .p(px(metrics::GAP))
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(space::S6))
                 .rounded(px(metrics::ROW_RADIUS))
                 .bg(t.card)
                 .text_color(t.text)
@@ -1484,19 +1661,16 @@ impl AgentView {
             }
             // A subagent's call: one card for all its work, which lives in its transcript.
             EntryKind::Tool { .. } if let Some(ti) = self.subagent_at(ix) => {
-                let node = self.graph_nodes().swap_remove(ti + 1);
-                let dot = match node.state {
-                    agent_graph::NodeState::Running => t.accent,
-                    agent_graph::NodeState::Failed => t.warning,
-                    _ => t.text_faint,
-                };
+                let node = self.task_node(&self.tasks[ti]);
+                let dot = node.state.color(t);
+                let at = self.node_of(ti);
                 div()
                     .id(ElementId::NamedInteger("subagent-card".into(), e.id))
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
-                    .px(px(10.))
-                    .py(px(8.))
+                    .gap(px(space::S4))
+                    .px(px(space::S10))
+                    .py(px(space::S8))
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(t.card)
                     .border_1()
@@ -1504,13 +1678,13 @@ impl AgentView {
                     .text_size(px(fonts::SECONDARY))
                     .cursor_pointer()
                     .hover(|d| d.bg(t.card_hover))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_graph_at(ti + 1, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_modal(Modal::Graph, at, window, cx)))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(7.))
-                            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                            .gap(px(space::S6))
+                            .child(div().flex_none().size(px(metrics::DOT)).rounded_full().bg(dot))
                             .child(div().flex_none().text_color(t.text_faint).child(node.kind))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(t.text).child(node.title))
                             .child(div().flex_1())
@@ -1519,7 +1693,7 @@ impl AgentView {
                     )
                     .children(node.detail.map(|d| {
                         let first = d.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
-                        div().pl(px(13.)).truncate().text_color(t.text_muted).child(first)
+                        div().pl(px(metrics::DOT + space::S6)).truncate().text_color(t.text_muted).child(first)
                     }))
                     .into_any_element()
             }
@@ -1527,9 +1701,9 @@ impl AgentView {
             EntryKind::Edit { path, added, removed } => div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .py(px(6.))
+                .gap(px(space::S8))
+                .px(px(space::S8))
+                .py(px(space::S6))
                 .rounded(px(metrics::ROW_RADIUS))
                 .bg(t.accent_fill)
                 .text_size(px(fonts::SECONDARY))
@@ -1545,9 +1719,9 @@ impl AgentView {
                     div()
                         .id(id)
                         .flex()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .py(px(3.))
+                        .gap(px(space::S6))
+                        .px(px(space::S10))
+                        .py(px(space::S4))
                         .rounded(px(metrics::ROW_RADIUS - 2.))
                         .border_1()
                         .border_color(if picked { t.accent_fill_strong } else { t.hairline })
@@ -1564,7 +1738,7 @@ impl AgentView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .gap(px(space::S10))
                     .p(px(metrics::GAP))
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(if pending { t.glass_raised } else { t.card })
@@ -1574,12 +1748,12 @@ impl AgentView {
                     .children(questions.iter().enumerate().map(|(qi, q)| {
                         let title = div()
                             .flex()
-                            .gap(px(6.))
+                            .gap(px(space::S6))
                             .child(div().text_color(t.text_faint).child(q.header.clone()))
                             .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(q.question.clone()));
                         if !pending {
                             let answer = q.answer(cx).unwrap_or_else(|| "–".into());
-                            return div().flex().flex_col().gap(px(2.)).child(title).child(div().text_color(t.text_muted).child(answer));
+                            return div().flex().flex_col().gap(px(space::S2)).child(title).child(div().text_color(t.text_muted).child(answer));
                         }
                         let options = q.options.iter().enumerate().map(|(oi, (label, description))| {
                             chip(format!("q-{}-{qi}-{oi}", e.id).into(), q.picked[oi])
@@ -1592,13 +1766,13 @@ impl AgentView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
+                            .gap(px(space::S6))
                             .child(title)
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
-                                    .gap(px(6.))
+                                    .gap(px(space::S6))
                                     .children(options)
                                     .child(
                                         chip(format!("q-{}-{qi}-other", e.id).into(), q.other.is_some())
@@ -1623,12 +1797,12 @@ impl AgentView {
                         d.child(
                             div()
                                 .flex()
-                                .gap(px(6.))
+                                .gap(px(space::S6))
                                 .child(
                                     div()
                                         .id(ElementId::NamedInteger("q-send".into(), e.id))
-                                        .px(px(12.))
-                                        .py(px(4.))
+                                        .px(px(space::S12))
+                                        .py(px(space::S4))
                                         .rounded(px(metrics::ROW_RADIUS - 2.))
                                         .bg(if complete { t.accent_fill_strong } else { t.card })
                                         .text_color(if complete { t.text } else { t.text_faint })
@@ -1639,8 +1813,8 @@ impl AgentView {
                                 .child(
                                     div()
                                         .id(ElementId::NamedInteger("q-decline".into(), e.id))
-                                        .px(px(12.))
-                                        .py(px(4.))
+                                        .px(px(space::S12))
+                                        .py(px(space::S4))
                                         .rounded(px(metrics::ROW_RADIUS - 2.))
                                         .cursor_pointer()
                                         .bg(t.card)
@@ -1661,9 +1835,9 @@ impl AgentView {
                     div()
                         .id(ElementId::NamedInteger(id.into(), e.id))
                         .flex()
-                        .gap(px(6.))
-                        .px(px(12.))
-                        .py(px(4.))
+                        .gap(px(space::S6))
+                        .px(px(space::S12))
+                        .py(px(space::S4))
                         .rounded(px(metrics::ROW_RADIUS - 2.))
                         .cursor_pointer()
                         .bg(if primary { t.accent_fill_strong } else { t.card })
@@ -1683,7 +1857,7 @@ impl AgentView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(space::S8))
                     .p(px(metrics::GAP))
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(if pending { t.glass_raised } else { t.card })
@@ -1693,7 +1867,7 @@ impl AgentView {
                     .child(
                         div()
                             .flex()
-                            .gap(px(6.))
+                            .gap(px(space::S6))
                             .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(format!("Allow {tool}?")))
                             .when_some(status, |d, s| d.child(div().flex_1()).child(div().text_color(t.text_faint).child(s))),
                     )
@@ -1703,7 +1877,7 @@ impl AgentView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(space::S6))
                                 .child(button("allow", "Allow", "alt-y", true, PermState::Allowed))
                                 .when(!always.is_empty(), |d| d.child(button("always", "Always", "alt-a", false, PermState::AlwaysAllowed)))
                                 .child(button("deny", "Deny", "alt-n", false, PermState::Denied))
@@ -1717,12 +1891,12 @@ impl AgentView {
             }
         };
         div()
-            .when(e.parent.is_some(), |d| d.ml(px(10.)).pl(px(10.)).border_l_1().border_color(t.hairline))
+            .when(e.parent.is_some(), |d| d.ml(px(space::S10)).pl(px(space::S10)).border_l_1().border_color(t.hairline))
             .child(body)
             .with_animation(
                 ElementId::NamedInteger("entry-in".into(), e.id),
                 Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p).mt(px(4. * (1. - p))),
+                |d, p| d.opacity(p).mt(px(space::S4 * (1. - p))),
             )
             .into_any_element()
     }
@@ -1738,7 +1912,7 @@ impl AgentView {
         let secs = self.busy_since.map_or(0, |s| s.elapsed().as_secs());
         let elapsed = if secs < 60 { format!("{secs}s") } else { format!("{}m {:02}s", secs / 60, secs % 60) };
         const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 6"><circle cx="3" cy="3" r="3"/></svg>"#;
-        let dot = gpui::svg().data(DOT).flex_none().size(px(6.)).text_color(if waiting { t.warning } else { t.accent });
+        let dot = gpui::svg().data(DOT).flex_none().size(px(metrics::DOT)).text_color(if waiting { t.warning } else { t.accent });
         // Working breathes; waiting on the user holds still. The breath runs in the
         // GPU scene (drawn once, then only moved): no view re-renders for it.
         let dot = if waiting {
@@ -1757,7 +1931,7 @@ impl AgentView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(space::S6))
                 .text_size(px(fonts::SECONDARY))
                 .child(dot)
                 .child(div().text_color(t.text_muted).child(label))
@@ -1775,9 +1949,9 @@ impl AgentView {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(space::S4))
                 .mx(px(metrics::GAP))
-                .text_size(px(12.))
+                .text_size(px(fonts::CAPTION))
                 .children(self.background.iter().enumerate().map(|(i, task)| {
                     let id = task.task_id.clone();
                     let kind = if task.task_type == "local_agent" { "Subagent" } else { "Background" };
@@ -1788,12 +1962,12 @@ impl AgentView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
+                        .gap(px(space::S6))
+                        .px(px(space::S8))
+                        .py(px(space::S4))
                         .rounded(px(metrics::ROW_RADIUS))
                         .bg(t.card)
-                        .child(div().size(px(6.)).rounded_full().bg(t.accent))
+                        .child(div().size(px(metrics::DOT)).rounded_full().bg(t.accent))
                         .child(div().text_color(t.text_muted).child(kind))
                         .child(div().flex_1().min_w_0().truncate().text_color(t.text_faint).child(match activity {
                             Some(a) => format!("{} · {a}", task.description),
@@ -1803,8 +1977,8 @@ impl AgentView {
                         .child(
                             div()
                                 .id(ElementId::NamedInteger("stop-task".into(), i as u64))
-                                .px(px(6.))
-                                .rounded(px(4.))
+                                .px(px(space::S6))
+                                .rounded(px(metrics::SMALL_RADIUS))
                                 .cursor_pointer()
                                 .text_color(t.text_faint)
                                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -1818,13 +1992,13 @@ impl AgentView {
     /// File chips: a prompt's attachments (removable), or the files a sent one carried.
     fn render_files(&self, names: impl Iterator<Item = SharedString>, removable: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        div().flex().flex_wrap().gap(px(4.)).text_size(px(fonts::SECONDARY)).children(names.enumerate().map(|(i, name)| {
+        div().flex().flex_wrap().gap(px(space::S4)).text_size(px(fonts::SECONDARY)).children(names.enumerate().map(|(i, name)| {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .px(px(8.))
-                .py(px(2.))
+                .gap(px(space::S6))
+                .px(px(space::S8))
+                .py(px(space::S2))
                 .rounded(px(metrics::ROW_RADIUS - 2.))
                 .bg(t.accent_fill)
                 .text_color(t.text_muted)
@@ -1876,7 +2050,7 @@ impl AgentView {
                     // Files dropped from a file manager attach like pasted ones.
                     .drag_over::<ExternalPaths>(move |d, _, _, _| d.border_color(t.accent))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_paths(paths.paths(), cx)))
-                    .when(!files.is_empty(), |d| d.child(div().pt(px(8.)).child(self.render_files(files.into_iter(), Some("unattach"), cx))))
+                    .when(!files.is_empty(), |d| d.child(div().pt(px(space::S8)).child(self.render_files(files.into_iter(), Some("unattach"), cx))))
                     .child(self.prompt.clone())
                     // Attach on the left; stop (while a turn runs) and send on the right.
                     // Sending during a turn queues the prompt; stop interrupts the turn.
@@ -1884,8 +2058,8 @@ impl AgentView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.))
-                            .pb(px(6.))
+                            .gap(px(space::S4))
+                            .pb(px(space::S6))
                             .child(
                                 icon_button("attach", ATTACH, t.text_muted)
                                     .hover(|d| d.bg(t.card_hover))
@@ -1896,7 +2070,7 @@ impl AgentView {
                                 div()
                                     .id("send-stop")
                                     .flex_none()
-                                    .size(px(26.))
+                                    .size(px(metrics::ROW_H))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2063,7 +2237,7 @@ impl Render for AgentView {
                             .py(px(metrics::GAP))
                             .flex()
                             .flex_col()
-                            .gap(px(10.))
+                            .gap(px(space::S10))
                             .when(entries.is_empty(), |d| {
                                 d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(
                                     "Claude Code works in this project. Its edits show in the editor as changes to keep or revert.",
@@ -2086,20 +2260,7 @@ impl Render for AgentView {
             )
             .children(self.render_tasks(cx))
             .child(self.render_input(window, cx))
-            .children(self.graph.map(|picked| {
-                let this = cx.entity().downgrade();
-                let close: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
-                    let this = this.clone();
-                    move |window, cx| {
-                        let _ = this.update(cx, |v, cx| v.close_graph(window, cx));
-                    }
-                });
-                let pick: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |node, _, cx| {
-                    let _ = this.update(cx, |v, cx| v.pick_node(node, cx));
-                });
-                let side = picked.map(|node| self.render_node_transcript(node, cx));
-                agent_graph::modal(&self.graph_nodes(), picked, self.graph_closing, side, &self.graph_focus, t, close, pick, window)
-            }))
+            .children(self.render_modal(window, cx))
     }
 }
 

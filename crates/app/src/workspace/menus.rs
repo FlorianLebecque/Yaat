@@ -13,7 +13,7 @@ use gpui::{
 use scroll_ui::{
     menu::{self, Menu, MenuRow, PanelBounds, RowBounds},
     motion,
-    theme::{fonts, metrics},
+    theme::{fonts, metrics, space},
 };
 
 use super::{Origin, TITLEBAR_H, Workspace};
@@ -145,7 +145,7 @@ impl Workspace {
         let entries = cx.global::<Registry>().menu_bar_entries().to_vec();
         let Some(entry) = entries.get(index) else { return };
         let bounds = self.menus.bar_bounds.borrow().get(&index).copied();
-        let anchor = bounds.map_or(point(px(0.), px(TITLEBAR_H)), |b| point(b.left(), b.bottom() + px(4.)));
+        let anchor = bounds.map_or(point(px(0.), px(TITLEBAR_H)), |b| point(b.left(), b.bottom() + px(space::S4)));
         if self.menus.open.is_some() {
             self.close_menus(None, cx);
         }
@@ -252,7 +252,8 @@ impl Workspace {
         }
         open.levels.truncate(level + 1);
         if let (Some(menu), Some(b)) = (submenu, bounds) {
-            let anchor = point(b.right() + px(6.), b.top() - px(5.));
+            // Lifted by the menu's inset and border: its first row lines up with this one.
+            let anchor = point(b.right() + px(space::S6), b.top() - px(space::S4 + 1.));
             let unavailable = open.levels[level].unavailable;
             let next = self.menus.level(menu, anchor, unavailable);
             self.menus.open.as_mut().unwrap().levels.push(next);
@@ -390,14 +391,14 @@ impl Workspace {
             Some(OpenMenus { source: MenuSource::Bar(i), .. }) => Some(*i),
             _ => None,
         };
-        div().flex().items_center().gap(px(2.)).children(entries.into_iter().enumerate().map(|(ix, entry)| {
+        div().flex().items_center().gap(px(space::S2)).children(entries.into_iter().enumerate().map(|(ix, entry)| {
             let open = open_index == Some(ix);
             let bounds = self.menus.bar_bounds.clone();
             div()
                 .id(ElementId::NamedInteger("menu-bar".into(), ix as u64))
                 .relative()
-                .h(px(26.))
-                .px(px(9.))
+                .h(px(metrics::ROW_H))
+                .px(px(space::S10))
                 .flex()
                 .items_center()
                 .rounded(px(metrics::ROW_RADIUS - 2.))

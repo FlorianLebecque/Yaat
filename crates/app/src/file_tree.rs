@@ -183,8 +183,8 @@ impl Render for FileTreeView {
             let guides = (0..row.depth).map(|d| {
                 div()
                     .absolute()
-                    .top_0()
-                    .bottom_0()
+                    .top(px(0.))
+                    .bottom(px(0.))
                     .left(px(left - metrics::ROW_INSET + d as f32 * INDENT + INDENT / 2. - 0.5))
                     .w(px(1.))
                     .bg(t.hairline)
@@ -213,7 +213,7 @@ impl Render for FileTreeView {
                     div()
                         .w(px(INDENT))
                         .flex_none()
-                        .text_size(px(10.))
+                        .text_size(px(fonts::MICRO))
                         .text_color(t.text_faint)
                         .child(chevron),
                 )
@@ -246,8 +246,8 @@ impl Render for FileTreeView {
             .child(
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
+                    .left(px(0.))
+                    .right(px(0.))
                     .top(px(pad + first as f32 * ROW_H - offset))
                     .flex()
                     .flex_col()

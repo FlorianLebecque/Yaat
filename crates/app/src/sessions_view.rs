@@ -14,6 +14,7 @@ use scroll_ui::{
     theme::{
         fonts,
         metrics::{self, ROW_H},
+        space,
     },
 };
 
@@ -96,7 +97,7 @@ impl SessionsView {
             .rounded(px(metrics::ROW_RADIUS))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(space::S8))
             .cursor_pointer()
             .hover(|d| d.bg(t.card_hover))
             .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(title))

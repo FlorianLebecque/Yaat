@@ -17,6 +17,7 @@ scroll-core = { path = "crates/core" }
 scroll-agent = { path = "crates/agent" }
 scroll-ui = { path = "crates/ui" }
 scroll-c4 = { path = "crates/c4" }
+scroll-graph = { path = "crates/graph" }
 scroll-terminal = { path = "crates/terminal" }
 scroll-mermaid = { path = "crates/mermaid" }
 

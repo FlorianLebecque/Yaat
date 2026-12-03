@@ -278,6 +278,26 @@ pub mod metrics {
     pub const ICON_BUTTON_SMALL: f32 = ROW_H - ROW_INSET;
     /// Icons fill this share of their button.
     pub const ICON_SCALE: f32 = 0.5625;
+    /// Small elements: badges, chips, tags, inline code.
+    pub const SMALL_RADIUS: f32 = 4.;
+    /// Inline icons beside text.
+    pub const ICON: f32 = 16.;
+    /// Status dots.
+    pub const DOT: f32 = 6.;
+}
+
+/// The spacing scale: every padding, margin and gap is one of these (or a
+/// sum or difference of them). `GAP`, `PANEL_GAP` and `ROW_INSET` in
+/// `metrics` are named steps of it.
+pub mod space {
+    pub const S2: f32 = 2.;
+    pub const S4: f32 = 4.;
+    pub const S6: f32 = 6.;
+    pub const S8: f32 = 8.;
+    pub const S10: f32 = 10.;
+    pub const S12: f32 = 12.;
+    pub const S16: f32 = 16.;
+    pub const S24: f32 = 24.;
 }
 
 pub mod fonts {
@@ -287,8 +307,14 @@ pub mod fonts {
     pub const BODY: f32 = 14.;
     /// Secondary text.
     pub const SECONDARY: f32 = 13.;
+    /// Captions, gauges, badges.
+    pub const CAPTION: f32 = 12.;
+    /// The smallest text: counters, keycaps.
+    pub const MICRO: f32 = 10.;
     /// Panel titles.
     pub const TITLE: f32 = 15.;
+    /// Headings in documents and empty states.
+    pub const HEADING: f32 = 20.;
     pub const CODE_SIZE: f32 = 14.;
 }
 
