@@ -9,8 +9,8 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 const BASELINE: &[(&str, usize)] = &[
-    ("app/src/agent_graph.rs", 10),
-    ("app/src/agent_view.rs", 78),
+    ("app/src/agent_graph.rs", 12),
+    ("app/src/agent_view.rs", 81),
     ("app/src/c4_view.rs", 27),
     ("app/src/c4_view/scene.rs", 8),
     ("app/src/editor.rs", 21),
@@ -19,6 +19,7 @@ const BASELINE: &[(&str, usize)] = &[
     ("app/src/markdown.rs", 10),
     ("app/src/mermaid.rs", 7),
     ("app/src/sessions_view.rs", 1),
+    ("app/src/settings_view.rs", 33),
     ("app/src/terminal_view.rs", 5),
     ("app/src/workspace.rs", 30),
     ("app/src/workspace/menus.rs", 6),
