@@ -6,8 +6,8 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, ClipboardItem, Context, ElementId, EventEmitter,
-    FocusHandle, FontWeight, Hsla, KeyDownEvent, ScrollHandle, SharedString, Window, div,
+    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, FontWeight, Hsla, ScrollHandle, SharedString, Subscription, Window, div,
     prelude::*, px, rgb,
 };
 use scroll_agent::{
@@ -19,6 +19,8 @@ use scroll_ui::{
     theme::{fonts, metrics},
 };
 use serde_json::Value;
+
+use crate::editor::{Editor, EditorEvent};
 
 /// What the workspace needs to hear from an agent tab.
 pub enum AgentViewEvent {
@@ -75,8 +77,9 @@ pub struct AgentView {
     cost_usd: f64,
     context_percent: Option<f64>,
     limits: RateLimits,
-    input: String,
-    input_focus: FocusHandle,
+    /// The prompt: the same text field as a file tab, in prompt mode.
+    prompt: Entity<Editor>,
+    _prompt_events: Subscription,
     scroll: ScrollHandle,
     theme: Theme,
 }
@@ -96,6 +99,12 @@ const AMBER: u32 = 0xe0a84a;
 
 impl AgentView {
     pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
+        let prompt = cx.new(|cx| Editor::new_prompt(theme, cx));
+        let prompt_events = cx.subscribe(&prompt, |this, _, event, cx| match event {
+            EditorEvent::Submit => this.submit(cx),
+            EditorEvent::Cancel if this.busy => this.stop(cx),
+            EditorEvent::Cancel => {}
+        });
         Self {
             root,
             session: None,
@@ -110,15 +119,15 @@ impl AgentView {
             cost_usd: 0.,
             context_percent: None,
             limits: RateLimits::default(),
-            input: String::new(),
-            input_focus: cx.focus_handle(),
+            prompt,
+            _prompt_events: prompt_events,
             scroll: ScrollHandle::new(),
             theme,
         }
     }
 
-    pub fn input_focus(&self) -> FocusHandle {
-        self.input_focus.clone()
+    pub fn input_focus(&self, cx: &App) -> FocusHandle {
+        self.prompt.read(cx).focus_handle()
     }
 
     fn push(&mut self, parent: Option<String>, kind: EntryKind) -> usize {
@@ -150,11 +159,11 @@ impl AgentView {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        let text = self.input.trim().to_string();
+        let text = self.prompt.read(cx).text(cx).trim().to_string();
         if text.is_empty() {
             return;
         }
-        self.input.clear();
+        self.prompt.update(cx, |p, cx| p.clear(cx));
         if !self.entries.iter().any(|e| matches!(e.kind, EntryKind::User(_))) {
             cx.emit(AgentViewEvent::Titled(text.clone().into()));
         }
@@ -309,31 +318,6 @@ impl AgentView {
         if follow {
             self.scroll.scroll_to_bottom();
         }
-        cx.notify();
-    }
-
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let m = k.modifiers;
-        match k.key.as_str() {
-            "enter" if m.shift => self.input.push('\n'),
-            "enter" => return self.submit(cx),
-            "escape" if self.busy => return self.stop(cx),
-            "backspace" => {
-                self.input.pop();
-            }
-            "v" if m.control || m.platform => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c: ClipboardItem| c.text()) {
-                    self.input.push_str(&text);
-                }
-            }
-            _ if !(m.control || m.alt || m.platform) => match &k.key_char {
-                Some(c) => self.input.push_str(c),
-                None => return,
-            },
-            _ => return,
-        }
-        cx.stop_propagation();
         cx.notify();
     }
 
@@ -551,8 +535,7 @@ impl AgentView {
 
     fn render_input(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let focused = self.input_focus.is_focused(window);
-        let empty = self.input.is_empty();
+        let focused = self.prompt.read(cx).focus_handle().is_focused(window);
         div()
             .flex_none()
             .m(px(metrics::GAP))
@@ -561,31 +544,14 @@ impl AgentView {
             .gap(px(8.))
             .child(
                 div()
-                    .id("prompt")
-                    .track_focus(&self.input_focus)
-                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.on_key(e, cx)))
-                    .on_click(cx.listener(|this, _, window, cx| window.focus(&this.input_focus, cx)))
                     .flex_1()
-                    .min_h(px(36.))
-                    .max_h(px(160.))
-                    .overflow_y_scroll()
-                    .p(px(metrics::GAP))
+                    .min_w_0()
+                    .px(px(metrics::GAP))
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(t.card)
                     .border_1()
                     .border_color(if focused { t.accent_fill_strong } else { t.hairline })
-                    .cursor_text()
-                    .text_size(px(fonts::BODY))
-                    .text_color(if empty { t.text_faint } else { t.text })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .child(if empty { "Ask Claude".to_string() } else { self.input.clone() })
-                            // A static caret: the design has no looping motion.
-                            .when(focused, |d| d.child(div().w(px(1.5)).h(px(16.)).bg(t.accent))),
-                    ),
+                    .child(self.prompt.clone()),
             )
             .when(self.busy, |d| {
                 d.child(

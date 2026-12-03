@@ -91,7 +91,9 @@ impl Module for EditorModule {
         for (id, title, key, d) in deletes {
             edit_command(r, &format!("edit.{id}"), title, key, move |e, _, cx| e.delete(d, cx));
         }
-        edit_command(r, "edit.newline", "New Line", "enter", |e, _, cx| e.newline(cx));
+        edit_command(r, "edit.newline", "New Line", "enter", |e, _, cx| e.enter(cx));
+        edit_command(r, "edit.newline_always", "New Line", "shift-enter", |e, _, cx| e.newline(cx));
+        edit_command(r, "edit.cancel", "Cancel", "escape", |e, _, cx| e.escape(cx));
         edit_command(r, "edit.tab", "Indent", "tab", |e, _, cx| e.tab(cx));
         edit_command(r, "edit.copy", "Copy", "ctrl-c", |e, _, cx| e.copy(false, cx));
         edit_command(r, "edit.cut", "Cut", "ctrl-x", |e, _, cx| e.copy(true, cx));
@@ -120,6 +122,28 @@ fn edit_command(
     .key(key)
     .key_context("TextEdit");
 }
+
+/// What a text field is for (Stele: project/scroll/architecture/one-text-edit-widget).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A file tab: gutter, code font, review hunks, Enter is a new line.
+    File,
+    /// The agent prompt: no gutter, UI font, grows up to `PROMPT_MAX_ROWS`,
+    /// Enter sends (Shift Enter is a new line).
+    Prompt,
+}
+
+const PROMPT_MAX_ROWS: usize = 8;
+
+/// What a prompt asks of whoever holds it.
+pub enum EditorEvent {
+    /// Enter: send the text.
+    Submit,
+    /// Escape.
+    Cancel,
+}
+
+impl gpui::EventEmitter<EditorEvent> for Editor {}
 
 /// Every live text field, so commands find the focused one.
 #[derive(Default)]
@@ -164,6 +188,7 @@ enum Row {
 }
 
 pub struct Editor {
+    mode: Mode,
     buffer: Entity<FileBuffer>,
     /// Lines as the buffer splits them (on `\n`), without line breaks.
     lines: Vec<SharedString>,
@@ -198,11 +223,53 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// An empty prompt on a scratch buffer.
+    pub fn new_prompt(theme: Theme, cx: &mut Context<Self>) -> Self {
+        let buffer = cx.new(|_| FileBuffer::scratch());
+        let mut editor = Self::new(buffer, theme, cx);
+        editor.mode = Mode::Prompt;
+        editor.line_h = 20.;
+        editor.scroll.set_line_height(20.);
+        editor.font_family = fonts::UI.into();
+        editor.font_size = fonts::BODY;
+        editor
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.buffer.read(cx).buffer.text()
+    }
+
+    /// Empties the field (after a prompt is sent).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.edit.select_all(&self.buffer.read(cx).buffer);
+        self.delete(Delete::Back, cx);
+    }
+
+    /// Enter: a prompt sends, a file gets a new line.
+    pub fn enter(&mut self, cx: &mut Context<Self>) {
+        match self.mode {
+            Mode::Prompt => cx.emit(EditorEvent::Submit),
+            Mode::File => self.newline(cx),
+        }
+    }
+
+    /// Escape: collapses a selection, else tells a prompt's owner.
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.edit.selections().len() > 1 || !self.edit.primary().is_empty() {
+            let head = self.edit.primary().head;
+            self.edit.set_selections(&self.buffer.read(cx).buffer, vec![Selection::caret(head)]);
+            cx.notify();
+        } else if self.mode == Mode::Prompt {
+            cx.emit(EditorEvent::Cancel);
+        }
+    }
+
     pub fn new(buffer: Entity<FileBuffer>, theme: Theme, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&buffer, |this, _, cx| this.refresh(cx));
         let edit = EditState::new(&buffer.read(cx).buffer);
         let defaults = EditorSettings::default();
         let mut editor = Self {
+            mode: Mode::File,
             buffer,
             lines: Vec::new(),
             rows: Vec::new(),
@@ -463,7 +530,18 @@ impl Editor {
     }
 
     fn gutter_w(&self) -> f32 {
-        9. * (self.lines.len().max(1).ilog10() as f32 + 1.) + 28.
+        match self.mode {
+            Mode::File => 9. * (self.lines.len().max(1).ilog10() as f32 + 1.) + 28.,
+            Mode::Prompt => 0.,
+        }
+    }
+
+    /// Space above the first row.
+    fn pad(&self) -> f32 {
+        match self.mode {
+            Mode::File => metrics::GAP,
+            Mode::Prompt => 8.,
+        }
     }
 
     /// Lays out one line in the code font, for caret and hit positions.
@@ -483,7 +561,7 @@ impl Editor {
     /// boundary on the nearest line.
     fn offset_at(&self, position: gpui::Point<Pixels>, window: &Window, cx: &Context<Self>) -> usize {
         let area = self.area.get();
-        let y = (position.y - area.origin.y).as_f32() - metrics::GAP + self.scroll.offset();
+        let y = (position.y - area.origin.y).as_f32() - self.pad() + self.scroll.offset();
         let row = ((y / self.line_h).floor().max(0.) as usize).min(self.rows.len().saturating_sub(1));
         // A review row (removed lines, bar) resolves to the next line, else the one before.
         let line = (row..self.rows.len())
@@ -534,7 +612,7 @@ impl Editor {
     pub fn reveal_caret(&mut self, cx: &gpui::App) {
         let line = self.buffer.read(cx).buffer.line_of(self.edit.primary().head);
         let Some(&row) = self.line_rows.get(line) else { return };
-        let height = self.area.get().size.height.as_f32() - 2. * metrics::GAP;
+        let height = self.area.get().size.height.as_f32() - 2. * self.pad();
         if height > 0. {
             self.scroll.reveal(row as f32 * self.line_h, height, self.line_h, Instant::now());
         }
@@ -603,14 +681,16 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings: EditorSettings = registry::settings(cx, self.language);
-        if settings.line_height != self.line_h && settings.line_height > 0. {
+        if self.mode == Mode::File && settings.line_height != self.line_h && settings.line_height > 0. {
             // Keeps the same line at the top.
             self.line_h = settings.line_height;
             self.scroll.set_line_height(self.line_h);
             self.scroll.set_max(self.rows.len().saturating_sub(1) as f32 * self.line_h);
         }
-        self.font_family = settings.font_family.clone().into();
-        self.font_size = settings.font_size;
+        if self.mode == Mode::File {
+            self.font_family = settings.font_family.clone().into();
+            self.font_size = settings.font_size;
+        }
         let line_h = self.line_h;
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
@@ -624,7 +704,7 @@ impl Render for Editor {
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
         let scale = window.scale_factor();
         let offset = (self.scroll.offset() * scale).round() / scale;
-        let pad = metrics::GAP;
+        let pad = self.pad();
         let first = ((offset - pad) / line_h).floor().max(0.) as usize;
         let visible = (window.viewport_size().height.as_f32() / line_h).ceil() as usize + 2;
         let last = (first + visible).min(self.rows.len());
@@ -663,7 +743,14 @@ impl Render for Editor {
             .map(|r| {
                 let row = div().h(px(line_h)).flex().items_center();
                 let gutter = |label: String| {
-                    div().w(gutter_w).flex_none().pr(px(16.)).flex().justify_end().text_color(t.text_faint).child(label)
+                    div()
+                        .w(gutter_w)
+                        .flex_none()
+                        .when(gutter_w > px(0.), |d| d.pr(px(16.)))
+                        .flex()
+                        .justify_end()
+                        .text_color(t.text_faint)
+                        .child(label)
                 };
                 match &self.rows[r] {
                     Row::Line { ix, changed } => {
@@ -687,7 +774,7 @@ impl Render for Editor {
                         // A selection that takes the line break shows half a space past the end.
                         let past_w = self.font_size * 0.3;
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
-                            .child(gutter(format!("{}", ix + 1)))
+                            .child(gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }))
                             .child(
                                 div()
                                     .relative()
@@ -736,7 +823,14 @@ impl Render for Editor {
             .id("editor")
             .key_context("TextEdit")
             .track_focus(&self.focus)
-            .size_full()
+            .map(|d| match self.mode {
+                Mode::File => d.size_full(),
+                // A prompt grows with its text, then scrolls.
+                Mode::Prompt => {
+                    let rows = self.rows.len().clamp(1, PROMPT_MAX_ROWS) as f32;
+                    d.w_full().h(px(rows * line_h + 2. * pad))
+                }
+            })
             .flex()
             .flex_col()
             .child(
@@ -746,8 +840,8 @@ impl Render for Editor {
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
-                    .font_family(SharedString::from(settings.font_family.clone()))
-                    .text_size(px(settings.font_size))
+                    .font_family(self.font_family.clone())
+                    .text_size(px(self.font_size))
                     .cursor_text()
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -773,7 +867,20 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .children(rows),
-                    ),
+                    )
+                    .when(self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty()) && !focused, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(pad))
+                                .h(px(line_h))
+                                .flex()
+                                .items_center()
+                                .text_color(t.text_faint)
+                                .child("Ask Claude"),
+                        )
+                    }),
             )
             .when(in_review, |d| {
                 let button = |id: &'static str, label: &'static str| {
@@ -908,7 +1015,7 @@ impl EntityInputHandler for Editor {
         let column = at - b.line_start(line);
         let x = if text.is_empty() { 0. } else { self.shape(&text, window).x_for_index(column).as_f32() };
         let area = self.area.get();
-        let y = metrics::GAP + row as f32 * self.line_h - self.scroll.offset();
+        let y = self.pad() + row as f32 * self.line_h - self.scroll.offset();
         Some(Bounds::new(
             area.origin + point(px(self.gutter_w() + x), px(y)),
             size(px(2.), px(self.line_h)),

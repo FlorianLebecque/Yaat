@@ -1855,7 +1855,7 @@ impl Render for Workspace {
             && let Some(tab) = shown.panes[&shown.dock_pane(DockSide::Right)].active_tab()
             && let Some(Item::Agent(view)) = self.items.get(&tab)
         {
-            let focus = view.read(cx).input_focus();
+            let focus = view.read(cx).input_focus(cx);
             window.focus(&focus, cx);
         }
         let active_file = self.active_file();
