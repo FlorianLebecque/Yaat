@@ -1,3 +1,6 @@
+mod editor;
+mod file_tree;
+mod layout;
 mod workspace;
 
 use gpui::{
@@ -5,13 +8,15 @@ use gpui::{
     WindowDecorations, WindowOptions, prelude::*, px, size,
 };
 
-use workspace::{Quit, ToggleAgentPanel, ToggleSidebar, Workspace};
+use workspace::{CloseTab, Quit, ToggleAgentPanel, ToggleBottomPanel, ToggleSidebar, Workspace};
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("ctrl-b", ToggleSidebar, None),
             KeyBinding::new("ctrl-j", ToggleAgentPanel, None),
+            KeyBinding::new("ctrl-`", ToggleBottomPanel, None),
+            KeyBinding::new("ctrl-w", CloseTab, None),
             KeyBinding::new("ctrl-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());

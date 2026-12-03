@@ -1,0 +1,247 @@
+//! Syntax colors from tree-sitter (Stele: project/scroll/architecture/v1-scope).
+//! A language server can later refine these with semantic tokens; tree-sitter
+//! stays the base because it is local, instant and works without a server.
+
+use std::{ops::Range, path::Path, sync::OnceLock};
+
+use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
+
+/// What a span of code is. The theme maps each kind to a color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Attribute,
+    Comment,
+    Constant,
+    Constructor,
+    Escape,
+    Function,
+    Keyword,
+    Label,
+    Macro,
+    Module,
+    Number,
+    Operator,
+    Property,
+    Punctuation,
+    String,
+    Tag,
+    Type,
+    VariableBuiltin,
+    Parameter,
+}
+
+/// Capture names we color, paired with their kind. tree-sitter-highlight maps
+/// each query capture to the longest of these that prefixes it, so
+/// `function.method.call` lands on `function`. Plain `variable` is left out on
+/// purpose: identifiers keep the default text color.
+const CAPTURES: &[(&str, Kind)] = &[
+    ("attribute", Kind::Attribute),
+    ("boolean", Kind::Constant),
+    ("comment", Kind::Comment),
+    ("constant", Kind::Constant),
+    ("constant.builtin", Kind::Constant),
+    ("constructor", Kind::Constructor),
+    ("escape", Kind::Escape),
+    ("function", Kind::Function),
+    ("function.macro", Kind::Macro),
+    ("keyword", Kind::Keyword),
+    ("label", Kind::Label),
+    ("module", Kind::Module),
+    ("namespace", Kind::Module),
+    ("number", Kind::Number),
+    ("float", Kind::Number),
+    ("operator", Kind::Operator),
+    ("property", Kind::Property),
+    ("punctuation", Kind::Punctuation),
+    ("string", Kind::String),
+    ("string.escape", Kind::Escape),
+    ("string.special", Kind::Escape),
+    ("tag", Kind::Tag),
+    ("type", Kind::Type),
+    ("type.builtin", Kind::Type),
+    ("variable.builtin", Kind::VariableBuiltin),
+    ("variable.parameter", Kind::Parameter),
+];
+
+/// Colored spans of one line: byte ranges into that line, without its newline.
+pub type LineSpans = Vec<(Range<usize>, Kind)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    Rust,
+    Python,
+    JavaScript,
+    TypeScript,
+    Tsx,
+    Json,
+    Toml,
+    C,
+    Cpp,
+    Go,
+    Bash,
+}
+
+impl Language {
+    pub fn for_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        Some(match ext {
+            "rs" => Self::Rust,
+            "py" | "pyi" => Self::Python,
+            "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
+            "ts" | "mts" | "cts" => Self::TypeScript,
+            "tsx" => Self::Tsx,
+            "json" | "jsonc" => Self::Json,
+            "toml" => Self::Toml,
+            "c" | "h" => Self::C,
+            "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "ino" => Self::Cpp,
+            "go" => Self::Go,
+            "sh" | "bash" | "zsh" => Self::Bash,
+            _ => match path.file_name()?.to_str()? {
+                "Cargo.lock" => Self::Toml,
+                _ => return None,
+            },
+        })
+    }
+
+    /// Built once per language, on first use.
+    fn config(self) -> Option<&'static HighlightConfiguration> {
+        static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; 11] =
+            [const { OnceLock::new() }; 11];
+        CONFIGS[self as usize].get_or_init(|| self.build()).as_ref()
+    }
+
+    fn build(self) -> Option<HighlightConfiguration> {
+        use tree_sitter_javascript as js;
+        let join = |a: &str, b: &str| format!("{a}\n{b}");
+        let (language, highlights, injections, locals): (tree_sitter::Language, String, &str, &str) =
+            match self {
+                Self::Rust => (tree_sitter_rust::LANGUAGE.into(), tree_sitter_rust::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Python => (tree_sitter_python::LANGUAGE.into(), tree_sitter_python::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::JavaScript => (
+                    js::LANGUAGE.into(),
+                    join(js::HIGHLIGHT_QUERY, js::JSX_HIGHLIGHT_QUERY),
+                    "",
+                    js::LOCALS_QUERY,
+                ),
+                // The TypeScript queries only add to the JavaScript ones.
+                Self::TypeScript => (
+                    tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+                    join(tree_sitter_typescript::HIGHLIGHTS_QUERY, js::HIGHLIGHT_QUERY),
+                    "",
+                    tree_sitter_typescript::LOCALS_QUERY,
+                ),
+                Self::Tsx => (
+                    tree_sitter_typescript::LANGUAGE_TSX.into(),
+                    format!(
+                        "{}\n{}\n{}",
+                        tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                        js::JSX_HIGHLIGHT_QUERY,
+                        js::HIGHLIGHT_QUERY
+                    ),
+                    "",
+                    tree_sitter_typescript::LOCALS_QUERY,
+                ),
+                Self::Json => (tree_sitter_json::LANGUAGE.into(), tree_sitter_json::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Toml => (tree_sitter_toml_ng::LANGUAGE.into(), tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::C => (tree_sitter_c::LANGUAGE.into(), tree_sitter_c::HIGHLIGHT_QUERY.into(), "", ""),
+                // The C++ query only adds to the C one.
+                Self::Cpp => (
+                    tree_sitter_cpp::LANGUAGE.into(),
+                    join(tree_sitter_cpp::HIGHLIGHT_QUERY, tree_sitter_c::HIGHLIGHT_QUERY),
+                    "",
+                    "",
+                ),
+                Self::Go => (tree_sitter_go::LANGUAGE.into(), tree_sitter_go::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Bash => (tree_sitter_bash::LANGUAGE.into(), tree_sitter_bash::HIGHLIGHT_QUERY.into(), "", ""),
+            };
+        let mut config =
+            HighlightConfiguration::new(language, format!("{self:?}"), &highlights, injections, locals)
+                .inspect_err(|e| eprintln!("scroll: {self:?} highlight query: {e}"))
+                .ok()?;
+        let names: Vec<&str> = CAPTURES.iter().map(|(name, _)| *name).collect();
+        config.configure(&names);
+        Some(config)
+    }
+}
+
+/// Colors `source` line by line. Returns one entry per line of `source`
+/// (split on `\n`), or `None` when the language's grammar fails to load or
+/// the parse fails.
+pub fn highlight(language: Language, source: &str) -> Option<Vec<LineSpans>> {
+    let config = language.config()?;
+    let mut highlighter = Highlighter::new();
+    let events = highlighter.highlight(config, source.as_bytes(), None, None, |_| None).ok()?;
+
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let mut lines: Vec<LineSpans> = vec![Vec::new(); line_starts.len()];
+    let mut stack: Vec<Kind> = Vec::new();
+
+    for event in events {
+        match event.ok()? {
+            HighlightEvent::HighlightStart(h) => stack.push(CAPTURES[h.0].1),
+            HighlightEvent::HighlightEnd => {
+                stack.pop();
+            }
+            HighlightEvent::Source { start, end } => {
+                let Some(&kind) = stack.last() else { continue };
+                // A span can cross lines (block comments, strings): cut it per line.
+                let mut line = line_starts.partition_point(|&s| s <= start) - 1;
+                let mut from = start;
+                while from < end {
+                    let line_start = line_starts[line];
+                    let line_end = line_starts.get(line + 1).map_or(source.len(), |&s| s - 1);
+                    let to = end.min(line_end);
+                    if to > from {
+                        lines[line].push((from - line_start..to - line_start, kind));
+                    }
+                    line += 1;
+                    if line >= line_starts.len() {
+                        break;
+                    }
+                    from = line_starts[line].max(from);
+                }
+            }
+        }
+    }
+    Some(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_language_loads() {
+        for lang in [
+            Language::Rust,
+            Language::Python,
+            Language::JavaScript,
+            Language::TypeScript,
+            Language::Tsx,
+            Language::Json,
+            Language::Toml,
+            Language::C,
+            Language::Cpp,
+            Language::Go,
+            Language::Bash,
+        ] {
+            assert!(lang.config().is_some(), "{lang:?} failed to load");
+        }
+    }
+
+    #[test]
+    fn rust_spans_per_line() {
+        let src = "fn main() {\n    /* a\n b */ let x = \"hi\";\n}";
+        let lines = highlight(Language::Rust, src).unwrap();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].contains(&(0..2, Kind::Keyword)));
+        assert!(lines[0].contains(&(3..7, Kind::Function)));
+        // The block comment is cut at the newline.
+        assert!(lines[1].contains(&(4..8, Kind::Comment)));
+        assert!(lines[2].contains(&(0..5, Kind::Comment)));
+        let line2 = src.lines().nth(2).unwrap();
+        assert!(lines[2].iter().any(|(r, k)| *k == Kind::String && &line2[r.clone()] == "\"hi\""));
+    }
+}

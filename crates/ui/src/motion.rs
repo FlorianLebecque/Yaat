@@ -40,9 +40,60 @@ pub const FADE_IN: Duration = Duration::from_millis(140);
 pub const FADE_OUT: Duration = Duration::from_millis(100);
 pub const RESIZE: Duration = Duration::from_millis(220);
 
+/// How long layout moves take to settle: the remaining distance shrinks by
+/// `e` every `GLIDE_TAU` seconds, so a move is visually done in about 3 TAU.
+/// Exponential approach decelerates and never overshoots, like emphDecel.
+pub const GLIDE_TAU: f32 = 0.06;
+
+/// A value that eases toward a target, frame by frame. For things whose
+/// target can change mid-flight (pane rects, tab slots), where a fixed-length
+/// `Animation` would restart and stutter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide {
+    pub value: f32,
+    pub target: f32,
+}
+
+impl Glide {
+    pub fn new(value: f32) -> Self {
+        Self { value, target: value }
+    }
+
+    pub fn from_to(from: f32, to: f32) -> Self {
+        Self { value: from, target: to }
+    }
+
+    pub fn snap(&mut self) {
+        self.value = self.target;
+    }
+
+    /// Advances `dt` seconds. Returns true while still moving.
+    pub fn tick(&mut self, dt: f32, tau: f32) -> bool {
+        let gap = self.target - self.value;
+        if gap.abs() < 1e-4 {
+            self.value = self.target;
+            return false;
+        }
+        self.value += gap * (1. - (-dt / tau).exp());
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glide_settles_without_overshoot() {
+        let mut g = Glide::from_to(0., 1.);
+        let mut frames = 0;
+        while g.tick(1. / 120., GLIDE_TAU) {
+            assert!(g.value <= 1.);
+            frames += 1;
+        }
+        assert_eq!(g.value, 1.);
+        assert!(frames < 120, "settles within a second, took {frames}");
+    }
 
     #[test]
     fn endpoints_and_monotonic() {

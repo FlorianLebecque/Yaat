@@ -1,54 +1,296 @@
-//! Root view: title bar, file sidebar, editor surface, agent panel.
+//! Root view: title bar, three docks around a split editor area. Every tab
+//! lives in a pane and drags to any other (Stele: project/scroll/architecture/panel-system).
+//!
+//! Motion: while a tab is dragged, a ghost overlay glides to where it would
+//! land (half a pane for a split, the whole pane to join it, the dock's area
+//! for a hidden dock, a caret between tabs). The layout itself stays still
+//! until the drop. Editor-area panes are placed by hand from the layout's
+//! geometry and glide toward their rects; a new split pane starts where the
+//! ghost was.
 
-use std::path::{Path, PathBuf};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, ElementId, FocusHandle, FontWeight,
-    MouseButton, SharedString, Window, actions, div, prelude::*, px, relative, uniform_list,
+    Animation, AnimationExt as _, AnyElement, AnyView, App, Context, CursorStyle, Div,
+    DragMoveEvent, ElementId, EmptyView, Entity, FocusHandle, FontWeight, MouseButton,
+    ScrollEvent, SharedString, Subscription, TextRun, Window, actions, canvas, div, font, prelude::*,
+    px, relative,
 };
-use scroll_core::project::{self, Entry};
 use scroll_ui::{
     Theme,
     components::glass,
-    motion,
+    motion::{self, GLIDE_TAU, Glide},
     theme::{fonts, metrics},
 };
 
-actions!(scroll, [ToggleSidebar, ToggleAgentPanel, Quit]);
+use crate::{
+    editor::Editor,
+    file_tree::{FileTreeEvent, FileTreeView},
+    layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
+};
+
+actions!(scroll, [ToggleSidebar, ToggleAgentPanel, ToggleBottomPanel, CloseTab, Quit]);
 
 const TITLEBAR_H: f32 = 40.;
-const SIDEBAR_W: f32 = 250.;
-const AGENT_W: f32 = 380.;
-const LINE_H: f32 = 22.;
-const ROW_H: f32 = 28.;
+const TAB_STRIP_H: f32 = 38.;
+const TAB_H: f32 = 28.;
+const TAB_GAP: f32 = 2.;
+const STRIP_PAD: f32 = metrics::ROW_INSET + 1.;
+/// Tab width beyond its title: left padding, gap, close button, right padding.
+const TAB_CHROME: f32 = 12. + 6. + 18. + 6.;
+/// How close to the window edge a dragged tab opens a hidden dock.
+const EDGE_ZONE: f32 = 44.;
+const SAVE_AFTER: Duration = Duration::from_millis(400);
 
-/// Open/close state of a side panel. The panel stays mounted while its exit
-/// animation runs, then `mounted` drops.
-#[derive(Default)]
-struct Dock {
-    open: bool,
-    mounted: bool,
-    /// Bumped on each toggle: restarts the animation, cancels a stale unmount.
-    generation: usize,
+/// What a dragged tab carries.
+#[derive(Clone)]
+struct DraggedTab {
+    tab: TabId,
+    title: SharedString,
 }
 
 #[derive(Clone, Copy)]
-enum Side {
-    Left,
-    Right,
+struct DockResize(DockSide);
+
+#[derive(Clone)]
+struct SplitResize {
+    region: Region,
+    path: Vec<usize>,
+    index: usize,
+    axis: Axis,
+    /// The split's rect in unit space; resizing never moves it.
+    split: Rect,
 }
 
-struct OpenFile {
-    path: PathBuf,
-    lines: Vec<SharedString>,
+#[derive(Clone, Copy, PartialEq)]
+enum DragKind {
+    Tab(TabId),
+    Resize,
 }
+
+/// The chip under the pointer while a tab is dragged. It lifts in: fades up
+/// from a little below, with a raised shadow.
+struct TabChip {
+    title: SharedString,
+    theme: Theme,
+}
+
+impl Render for TabChip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .h(px(TAB_H))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .rounded(px(metrics::ROW_RADIUS))
+            .bg(t.glass_raised)
+            .border_1()
+            .border_color(t.accent_fill_strong)
+            .shadow_lg()
+            .font_family(fonts::UI)
+            .text_size(px(fonts::BODY))
+            .text_color(t.text)
+            .child(self.title.clone())
+            .with_animation(
+                "chip-lift",
+                Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
+                |d, p| d.opacity(p).mt(px(6. * (1. - p))),
+            )
+    }
+}
+
+/// Placeholder until the ACP client lands.
+struct AgentView {
+    theme: Theme,
+}
+
+impl Render for AgentView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(fonts::UI)
+            .child(
+                div()
+                    .flex_1()
+                    .p(px(metrics::GAP * 1.5))
+                    .text_size(px(fonts::SECONDARY))
+                    .text_color(t.text_faint)
+                    .child("The ACP client goes here: streamed messages, tool calls, inline diffs."),
+            )
+            .child(
+                div()
+                    .m(px(metrics::GAP))
+                    .p(px(metrics::GAP))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .bg(t.card)
+                    .text_size(px(fonts::BODY))
+                    .text_color(t.text_faint)
+                    .child("Ask Claude"),
+            )
+    }
+}
+
+enum Item {
+    Tree(Entity<FileTreeView>),
+    Editor(Entity<Editor>),
+    Agent(Entity<AgentView>),
+}
+
+impl Item {
+    fn view(&self) -> AnyView {
+        match self {
+            Item::Tree(e) => e.clone().into(),
+            Item::Editor(e) => e.clone().into(),
+            Item::Agent(e) => e.clone().into(),
+        }
+    }
+}
+
+/// A dock stays mounted while its close animation runs.
+#[derive(Default)]
+struct DockAnim {
+    visible: bool,
+    mounted: bool,
+    /// Bumped on each change: restarts the animation, cancels a stale unmount.
+    generation: usize,
+}
+
+/// An editor-area pane's drawn rect (unit space) and opacity, gliding
+/// toward where the layout puts it.
+struct PaneAnim {
+    rect: [Glide; 4],
+    opacity: Glide,
+}
+
+impl PaneAnim {
+    fn new(from: Rect, to: Rect, opacity_from: f32) -> Self {
+        Self {
+            rect: [
+                Glide::from_to(from.x, to.x),
+                Glide::from_to(from.y, to.y),
+                Glide::from_to(from.w, to.w),
+                Glide::from_to(from.h, to.h),
+            ],
+            opacity: Glide::from_to(opacity_from, 1.),
+        }
+    }
+
+    fn current(&self) -> Rect {
+        let [x, y, w, h] = self.rect.map(|g| g.value);
+        Rect { x, y, w, h }
+    }
+
+    fn aim(&mut self, to: Rect) {
+        for (g, v) in self.rect.iter_mut().zip([to.x, to.y, to.w, to.h]) {
+            g.target = v;
+        }
+    }
+
+    fn tick(&mut self, dt: f32) -> bool {
+        let mut moving = self.opacity.tick(dt, GLIDE_TAU);
+        for g in &mut self.rect {
+            moving |= g.tick(dt, GLIDE_TAU);
+        }
+        moving
+    }
+
+    fn snap(&mut self) {
+        self.rect.iter_mut().for_each(Glide::snap);
+        self.opacity.snap();
+    }
+}
+
+/// A pane that left the layout: its empty island fades where it was while
+/// its neighbours grow over it.
+struct Ghost {
+    rect: Rect,
+    opacity: Glide,
+}
+
+/// A tab's slot in its strip: slides when tabs open, close or reorder, and
+/// grows in when it arrives.
+struct TabAnim {
+    pane: PaneId,
+    title: SharedString,
+    x: Glide,
+    w: Glide,
+    opacity: Glide,
+}
+
+/// A closed (or moved-away) tab shrinking out of its strip.
+struct LeavingTab {
+    pane: PaneId,
+    title: SharedString,
+    x: f32,
+    w: Glide,
+    opacity: Glide,
+}
+
+/// Who caused a change. Its flash takes the origin's tint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    User,
+    System,
+    #[allow(dead_code)] // Agents act once the ACP client lands.
+    Agent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Flash {
+    Tab(TabId),
+    Pane(PaneId),
+}
+
+/// How long a flash lingers: it fades by `e` every FLASH_TAU.
+const FLASH_TAU: f32 = 0.22;
 
 pub struct Workspace {
     root: PathBuf,
-    entries: Vec<Entry>,
-    open: Option<OpenFile>,
-    sidebar: Dock,
-    agent: Dock,
+    layout: Layout,
+    /// Views of tabs shown so far. A moved tab keeps its view, so its state
+    /// (scroll, agent session) survives the move.
+    items: HashMap<TabId, Item>,
+    subscriptions: HashMap<TabId, Subscription>,
+    docks: HashMap<DockSide, DockAnim>,
+    /// Set when a drag starts, read while `cx.has_active_drag()`.
+    drag: Rc<Cell<Option<DragKind>>>,
+    /// Where the dragged tab would land; the ghost shows it.
+    drop_target: Option<Target>,
+    /// The `main` element's window rect, from the last drag move.
+    main_px: Rect,
+    /// The drop ghost, in window pixels.
+    ghost: PaneAnim,
+    /// Unit-space rect a pane created by the last drop starts from.
+    enter_from: Option<Rect>,
+    panes: HashMap<PaneId, PaneAnim>,
+    ghosts: Vec<Ghost>,
+    tabs: HashMap<TabId, TabAnim>,
+    leaving_tabs: Vec<LeavingTab>,
+    /// The active-tab highlight of each strip: (x, width), gliding between tabs.
+    pills: HashMap<PaneId, [Glide; 2]>,
+    flashes: HashMap<Flash, (Origin, Glide)>,
+    /// Who caused the changes the next frame will show. Actions set it;
+    /// anything untagged is the system's.
+    origin: Origin,
+    /// Horizontal scroll of each tab strip, and the strip widths measured at
+    /// the last paint.
+    strip_scroll: HashMap<PaneId, Glide>,
+    strip_widths: Rc<RefCell<HashMap<PaneId, f32>>>,
+    /// Each strip's active tab when last drawn: a newly active tab scrolls
+    /// into view.
+    strip_active: HashMap<PaneId, TabId>,
+    last_frame: Option<Instant>,
+    save_generation: usize,
     focus: FocusHandle,
     theme: Theme,
 }
@@ -57,30 +299,507 @@ impl Workspace {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let layout = load_layout(&root);
+        let docks = DockSide::ALL
+            .into_iter()
+            .map(|s| {
+                let visible = layout.dock_visible(s);
+                (s, DockAnim { visible, mounted: visible, generation: 0 })
+            })
+            .collect();
+        // Restored panes start where they belong.
+        let panes = Region::ALL
+            .into_iter()
+            .flat_map(|region| layout.pane_rects(region))
+            .map(|(id, r)| (id, PaneAnim::new(r, r, 1.)))
+            .collect();
         Self {
-            entries: project::list_dir(&root),
             root,
-            open: None,
-            sidebar: Dock { open: true, mounted: true, generation: 0 },
-            agent: Dock::default(),
+            layout,
+            items: HashMap::new(),
+            subscriptions: HashMap::new(),
+            docks,
+            drag: Rc::new(Cell::new(None)),
+            drop_target: None,
+            main_px: Rect::default(),
+            ghost: PaneAnim::new(Rect::default(), Rect::default(), 0.),
+            enter_from: None,
+            panes,
+            ghosts: Vec::new(),
+            tabs: HashMap::new(),
+            leaving_tabs: Vec::new(),
+            pills: HashMap::new(),
+            flashes: HashMap::new(),
+            origin: Origin::System,
+            strip_scroll: HashMap::new(),
+            strip_widths: Rc::new(RefCell::new(HashMap::new())),
+            strip_active: HashMap::new(),
+            last_frame: None,
+            save_generation: 0,
             focus,
             theme: Theme::dark(),
         }
     }
 
-    fn toggle(&mut self, which: fn(&mut Self) -> &mut Dock, cx: &mut Context<Self>) {
-        let dock = which(self);
-        dock.open = !dock.open;
-        dock.generation += 1;
-        dock.mounted = true;
-        if !dock.open {
-            let generation = dock.generation;
+    /// Redraws and saves the layout once changes pause.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        self.save_generation += 1;
+        let generation = self.save_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            this.update(cx, |this, _| {
+                if this.save_generation == generation {
+                    save_layout(&this.root, &this.layout);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ensure_item(&mut self, tab: TabId, kind: &TabKind, cx: &mut Context<Self>) {
+        if self.items.contains_key(&tab) {
+            return;
+        }
+        let theme = self.theme;
+        let item = match kind {
+            TabKind::FileTree => {
+                let (root, expanded) = (self.root.clone(), self.layout.expanded.clone());
+                let view = cx.new(|_| FileTreeView::new(root, &expanded, theme));
+                let sub = cx.subscribe(&view, |this, view, event, cx| match event {
+                    FileTreeEvent::Open(path) => this.open_file(path, cx),
+                    FileTreeEvent::ExpandedChanged => {
+                        this.layout.expanded = view.read(cx).expanded();
+                        this.changed(cx);
+                    }
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::Tree(view)
+            }
+            TabKind::File(relative) => {
+                let path = self.root.join(relative);
+                Item::Editor(cx.new(|cx| Editor::new(path, theme, cx)))
+            }
+            TabKind::Agent => Item::Agent(cx.new(|_| AgentView { theme })),
+        };
+        self.items.insert(tab, item);
+    }
+
+    fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.origin = Origin::User;
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        self.layout.open_file(relative);
+        self.changed(cx);
+    }
+
+    fn activate_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        self.origin = Origin::User;
+        self.layout.activate(tab);
+        self.changed(cx);
+    }
+
+    fn close_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        self.origin = Origin::User;
+        self.layout.close(tab);
+        self.items.remove(&tab);
+        self.subscriptions.remove(&tab);
+        self.changed(cx);
+    }
+
+    /// Ctrl B / Ctrl J / Ctrl `: show or hide a dock. An empty dock gets its
+    /// default tab: the file tree on the left, an agent on the right.
+    fn toggle_dock(&mut self, side: DockSide, cx: &mut Context<Self>) {
+        self.origin = Origin::User;
+        let pane = self.layout.dock_pane(side);
+        if self.layout.dock_is_empty(side) {
+            match side {
+                DockSide::Left => match self.layout.find_tab(&TabKind::FileTree) {
+                    Some(tree) => self.layout.move_tab(tree, Target::Dock(side)),
+                    None => {
+                        self.layout.add_tab(TabKind::FileTree, pane);
+                    }
+                },
+                DockSide::Right => {
+                    self.layout.add_tab(TabKind::Agent, pane);
+                }
+                // Nothing to show yet; the terminal will live here.
+                DockSide::Bottom => return,
+            }
+            self.layout.dock_mut(side).open = true;
+        } else {
+            let dock = self.layout.dock_mut(side);
+            dock.open = !dock.open;
+        }
+        self.changed(cx);
+    }
+
+    fn close_active_tab(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.layout.panes[&self.layout.active_center].active_tab() {
+            self.close_tab(tab, cx);
+        }
+    }
+
+    fn active_file(&self) -> Option<PathBuf> {
+        let tab = self.layout.panes[&self.layout.active_center].active_tab()?;
+        match &self.layout.tabs[&tab] {
+            TabKind::File(relative) => Some(self.root.join(relative)),
+            _ => None,
+        }
+    }
+
+    fn dragged_tab(&self, cx: &App) -> Option<TabId> {
+        match self.drag.get() {
+            Some(DragKind::Tab(tab)) if cx.has_active_drag() => Some(tab),
+            _ => None,
+        }
+    }
+
+    fn resizing(&self, cx: &App) -> bool {
+        cx.has_active_drag() && self.drag.get() == Some(DragKind::Resize)
+    }
+
+    fn tab_title(&self, kind: &TabKind) -> SharedString {
+        match kind {
+            TabKind::FileTree => self
+                .root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".into())
+                .into(),
+            TabKind::File(path) => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+                .into(),
+            TabKind::Agent => "Agent".into(),
+        }
+    }
+
+    /// Where each tab of a pane sits in its strip: (tab, x, width).
+    fn tab_slots(&self, layout: &Layout, pane: PaneId, window: &Window) -> Vec<(TabId, f32, f32)> {
+        let mut x = STRIP_PAD;
+        layout.panes[&pane]
+            .tabs
+            .iter()
+            .map(|&tab| {
+                let title = self.tab_title(&layout.tabs[&tab]);
+                let run = TextRun {
+                    len: title.len(),
+                    font: font(fonts::UI),
+                    color: self.theme.text,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let text_w = window
+                    .text_system()
+                    .layout_line(&title, px(fonts::BODY), &[run], None)
+                    .width
+                    .as_f32();
+                let w = (text_w + TAB_CHROME).ceil();
+                let slot = (tab, x, w);
+                x += w + TAB_GAP;
+                slot
+            })
+            .collect()
+    }
+
+    /// Pixel rects of the committed layout, for hit-testing drops. Measured
+    /// against the committed layout, never the preview, so a preview can't
+    /// move the target out from under the pointer.
+    fn committed_rects(&self, main: Rect) -> (Vec<(DockSide, Rect)>, Rect) {
+        let (gap, l) = (metrics::GAP, &self.layout);
+        let inner = Rect { x: main.x + gap, y: main.y, w: main.w - 2. * gap, h: main.h - gap };
+        let mut center = inner;
+        let mut docks = Vec::new();
+        if l.dock_visible(DockSide::Left) {
+            let size = l.left.size;
+            docks.push((DockSide::Left, Rect { w: size, ..inner }));
+            center.x += size + gap;
+            center.w -= size + gap;
+        }
+        if l.dock_visible(DockSide::Right) {
+            let size = l.right.size;
+            docks.push((DockSide::Right, Rect { x: inner.x + inner.w - size, w: size, ..inner }));
+            center.w -= size + gap;
+        }
+        if l.dock_visible(DockSide::Bottom) {
+            let size = l.bottom.size;
+            docks.push((DockSide::Bottom, Rect { y: center.y + center.h - size, h: size, ..center }));
+            center.h -= size + gap;
+        }
+        (docks, center)
+    }
+
+    fn hit_test(&self, tab: TabId, main: Rect, x: f32, y: f32, window: &Window) -> Option<Target> {
+        let l = &self.layout;
+        if !main.contains(x, y) {
+            return None;
+        }
+        // Near a window edge whose dock is hidden: open it.
+        if !l.dock_visible(DockSide::Left) && x < main.x + EDGE_ZONE {
+            return Some(Target::Dock(DockSide::Left));
+        }
+        if !l.dock_visible(DockSide::Right) && x > main.x + main.w - EDGE_ZONE {
+            return Some(Target::Dock(DockSide::Right));
+        }
+        let (docks, center) = self.committed_rects(main);
+        if !l.dock_visible(DockSide::Bottom)
+            && y > main.y + main.h - EDGE_ZONE
+            && x >= center.x
+            && x < center.x + center.w
+        {
+            return Some(Target::Dock(DockSide::Bottom));
+        }
+
+        let in_strip = |pane: PaneId, r: Rect| {
+            (y < r.y + TAB_STRIP_H).then(|| {
+                let local = x - r.x + self.strip_offset(pane);
+                let index = self
+                    .tab_slots(l, pane, window)
+                    .iter()
+                    .filter(|(t, sx, w)| *t != tab && sx + w / 2. < local)
+                    .count();
+                // `index` counts the other tabs. In its own strip the
+                // dragged tab still holds a slot, which `move_tab` removes
+                // first: step over it when it sits before the drop point.
+                let own = l.panes[&pane].tabs.iter().position(|t| *t == tab);
+                let index = match own {
+                    Some(o) if o <= index => index + 1,
+                    _ => index,
+                };
+                Target::Pane { pane, index: Some(index) }
+            })
+        };
+
+        let regions = docks.into_iter().map(|(side, r)| (Region::Dock(side), r)).chain([(Region::Center, center)]);
+        for (region, area) in regions {
+            for (pane, unit) in l.pane_rects(region) {
+                let r = unit.within(area);
+                if !r.contains(x, y) {
+                    continue;
+                }
+                if let Some(strip) = in_strip(pane, r) {
+                    return Some(strip);
+                }
+                return Some(match drop_edge(r, x, y, region.split_axis()) {
+                    Some(edge) => Target::Split { pane, edge },
+                    None => Target::Pane { pane, index: None },
+                });
+            }
+        }
+        None
+    }
+
+    fn on_tab_drag_move(&mut self, event: &DragMoveEvent<DraggedTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = event.drag(cx).tab;
+        let b = event.bounds;
+        let main = Rect {
+            x: b.left().as_f32(),
+            y: b.top().as_f32(),
+            w: b.size.width.as_f32(),
+            h: b.size.height.as_f32(),
+        };
+        self.main_px = main;
+        let p = event.event.position;
+        let target = self.hit_test(tab, main, p.x.as_f32(), p.y.as_f32(), window);
+        // A target that changes nothing previews nothing.
+        let target = target.filter(|t| {
+            let mut after = self.layout.clone();
+            after.move_tab(tab, *t);
+            after != self.layout
+        });
+        if target != self.drop_target {
+            self.drop_target = target;
+            cx.notify();
+        }
+    }
+
+    fn on_tab_drop(&mut self, dragged: &DraggedTab, cx: &mut Context<Self>) {
+        if let Some(target) = self.drop_target.take() {
+            self.origin = Origin::User;
+            if let Target::Split { pane, .. } = target
+                && let Some(area) = self.layout.region_of(pane).and_then(|r| self.region_px(r))
+            {
+                // The new pane takes over from the ghost, where it already is.
+                let g = self.ghost.current();
+                self.enter_from = Some(Rect {
+                    x: (g.x - area.x) / area.w,
+                    y: (g.y - area.y) / area.h,
+                    w: g.w / area.w,
+                    h: g.h / area.h,
+                });
+            }
+            self.layout.move_tab(dragged.tab, target);
+            self.changed(cx);
+        }
+    }
+
+    fn strip_offset(&self, pane: PaneId) -> f32 {
+        self.strip_scroll.get(&pane).map_or(0., |g| g.value)
+    }
+
+    /// A region's committed rect in window pixels.
+    fn region_px(&self, region: Region) -> Option<Rect> {
+        let (docks, center) = self.committed_rects(self.main_px);
+        match region {
+            Region::Center => Some(center),
+            Region::Dock(side) => docks.into_iter().find(|(s, _)| *s == side).map(|(_, r)| r),
+        }
+    }
+
+    /// Where the ghost goes for a target, in window pixels.
+    fn ghost_rect(&self, target: Target, window: &Window) -> Option<Rect> {
+        let (gap, half) = (metrics::GAP, metrics::GAP / 2.);
+        let main = self.main_px;
+        let (_, center) = self.committed_rects(main);
+        // A pane's island, without the gaps around it.
+        let island = |pane: PaneId| -> Option<Rect> {
+            let region = self.layout.region_of(pane)?;
+            let area = self.region_px(region)?;
+            let (_, u) = self.layout.pane_rects(region).into_iter().find(|(p, _)| *p == pane)?;
+            let mut r = u.within(area);
+            let edge = 1e-3;
+            if u.x > edge {
+                r.x += half;
+                r.w -= half;
+            }
+            if u.x + u.w < 1. - edge {
+                r.w -= half;
+            }
+            if u.y > edge {
+                r.y += half;
+                r.h -= half;
+            }
+            if u.y + u.h < 1. - edge {
+                r.h -= half;
+            }
+            Some(r)
+        };
+        Some(match target {
+            Target::Pane { pane, index: None } => island(pane)?,
+            Target::Pane { pane, index: Some(i) } => {
+                let r = island(pane)?;
+                let slots = self.tab_slots(&self.layout, pane, window);
+                let x = match slots.get(i) {
+                    Some((_, x, _)) => x - TAB_GAP / 2.,
+                    None => slots.last().map_or(STRIP_PAD, |(_, x, w)| x + w + TAB_GAP / 2.),
+                } - self.strip_offset(pane);
+                Rect { x: r.x + x - 1., y: r.y + (TAB_STRIP_H - TAB_H) / 2., w: 2., h: TAB_H }
+            }
+            Target::Split { pane, edge } => {
+                let r = island(pane)?;
+                match edge {
+                    Edge::Left => Rect { w: r.w / 2. - half, ..r },
+                    Edge::Right => Rect { x: r.x + r.w / 2. + half, w: r.w / 2. - half, ..r },
+                    Edge::Top => Rect { h: r.h / 2. - half, ..r },
+                    Edge::Bottom => Rect { y: r.y + r.h / 2. + half, h: r.h / 2. - half, ..r },
+                }
+            }
+            Target::Dock(side) => {
+                let size = self.layout.dock(side).size;
+                match side {
+                    DockSide::Left => Rect { x: main.x + gap, y: main.y, w: size, h: main.h - gap },
+                    DockSide::Right => Rect { x: main.x + main.w - gap - size, y: main.y, w: size, h: main.h - gap },
+                    DockSide::Bottom => Rect { y: center.y + center.h - size, h: size, ..center },
+                }
+            }
+        })
+    }
+
+    fn resize_dock(&mut self, event: &DragMoveEvent<DockResize>, cx: &mut Context<Self>) {
+        let side = event.drag(cx).0;
+        let b = event.bounds;
+        let p = event.event.position;
+        let (gap, half) = (metrics::GAP, metrics::GAP / 2.);
+        let (size, max) = match side {
+            DockSide::Left => ((p.x - b.left()).as_f32() - gap - half, b.size.width.as_f32() * 0.6),
+            DockSide::Right => ((b.right() - p.x).as_f32() - gap - half, b.size.width.as_f32() * 0.6),
+            DockSide::Bottom => ((b.bottom() - p.y).as_f32() - gap - half, b.size.height.as_f32() * 0.7),
+        };
+        self.layout.resize_dock(side, size, max);
+        self.changed(cx);
+    }
+
+    fn resize_split(&mut self, region: Region, event: &DragMoveEvent<SplitResize>, cx: &mut Context<Self>) {
+        let drag = event.drag(cx).clone();
+        // Every region listens; only the one being resized answers.
+        if drag.region != region {
+            return;
+        }
+        let (b, p) = (event.bounds, event.event.position);
+        let fraction = match drag.axis {
+            Axis::Row => ((p.x - b.left()) / b.size.width - drag.split.x) / drag.split.w,
+            Axis::Column => ((p.y - b.top()) / b.size.height - drag.split.y) / drag.split.h,
+        };
+        self.layout.resize_split(drag.region, &drag.path, drag.index, fraction);
+        self.changed(cx);
+    }
+
+    /// Wheel or touchpad over a tab strip scrolls it sideways. A plain wheel
+    /// (vertical) counts as horizontal here.
+    fn on_strip_scroll(&mut self, pane: PaneId, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let d = event.delta.pixel_delta(px(TAB_H));
+        let (dx, dy) = (d.x.as_f32(), d.y.as_f32());
+        let delta = -if dx.abs() > dy.abs() { dx } else { dy };
+        let max = self.strip_max(&self.layout, pane, window);
+        let scroll = self.strip_scroll.entry(pane).or_insert(Glide::new(0.));
+        scroll.target = (scroll.target + delta).clamp(0., max);
+        if event.delta.precise() {
+            // A touchpad already moves smoothly: follow it directly.
+            scroll.snap();
+        }
+        cx.notify();
+    }
+
+    /// How far a strip can scroll: its tabs' width past its visible width.
+    fn strip_max(&self, layout: &Layout, pane: PaneId, window: &Window) -> f32 {
+        let width = self.strip_widths.borrow().get(&pane).copied().unwrap_or(f32::MAX);
+        let content = self.tab_slots(layout, pane, window).last().map_or(0., |(_, x, w)| x + w + STRIP_PAD);
+        (content - width).max(0.)
+    }
+
+    /// Marks a change with its origin's tint, fading out.
+    fn flash(&mut self, what: Flash) {
+        self.flashes.insert(what, (self.origin, Glide::from_to(1., 0.)));
+    }
+
+    fn flash_level(&self, what: Flash) -> Option<(Origin, f32)> {
+        self.flashes.get(&what).map(|(o, g)| (*o, g.value)).filter(|(_, v)| *v > 0.01)
+    }
+
+    fn origin_color(&self, origin: Origin) -> gpui::Hsla {
+        let o = self.theme.origin;
+        match origin {
+            Origin::User => o.user,
+            Origin::System => o.system,
+            Origin::Agent => o.agent,
+        }
+    }
+
+    fn sync_dock_anim(&mut self, side: DockSide, visible: bool, cx: &mut Context<Self>) {
+        let anim = self.docks.get_mut(&side).unwrap();
+        if anim.visible == visible {
+            return;
+        }
+        anim.visible = visible;
+        anim.generation += 1;
+        anim.mounted = true;
+        if visible {
+            for pane in self.layout.panes_in(Region::Dock(side)) {
+                self.flash(Flash::Pane(pane));
+            }
+        }
+        let anim = self.docks.get_mut(&side).unwrap();
+        if !visible {
+            let generation = anim.generation;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(motion::CLOSE).await;
                 this.update(cx, |this, cx| {
-                    let dock = which(this);
-                    if dock.generation == generation {
-                        dock.mounted = false;
+                    let anim = this.docks.get_mut(&side).unwrap();
+                    if anim.generation == generation {
+                        anim.mounted = false;
                         cx.notify();
                     }
                 })
@@ -88,63 +807,183 @@ impl Workspace {
             })
             .detach();
         }
-        cx.notify();
     }
 
-    fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if path.is_dir() {
-            self.root = path;
-            self.entries = project::list_dir(&self.root);
-        } else {
-            let text = std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| format!("Cannot open this file: {e}"));
-            let lines = text.lines().map(|l| SharedString::from(l.to_string())).collect();
-            self.open = Some(OpenFile { path, lines });
+    /// Aims every pane and tab at where `shown` puts it and advances one
+    /// frame. Returns true while anything still moves.
+    fn animate(&mut self, shown: &Layout, ghost_target: Option<Rect>, window: &Window, snap: bool) -> bool {
+        let now = Instant::now();
+        let dt = self.last_frame.map_or(0., |t| (now - t).as_secs_f32().min(0.05));
+
+        let rects: Vec<_> = Region::ALL.into_iter().flat_map(|r| shown.pane_rects(r)).collect();
+        let live: HashSet<PaneId> = rects.iter().map(|(id, _)| *id).collect();
+        let gone: Vec<PaneId> = self.panes.keys().filter(|id| !live.contains(id)).copied().collect();
+        for id in gone {
+            let anim = self.panes.remove(&id).unwrap();
+            self.ghosts.push(Ghost { rect: anim.current(), opacity: Glide::from_to(anim.opacity.value, 0.) });
         }
-        cx.notify();
-    }
+        let enter_from = self.enter_from.take();
+        for (id, rect) in rects {
+            self.panes
+                .entry(id)
+                .or_insert_with(|| match enter_from {
+                    // A pane made by a drop starts where the ghost was.
+                    Some(from) => PaneAnim::new(from, rect, 1.),
+                    None => PaneAnim::new(rect, rect, 0.),
+                })
+                .aim(rect);
+        }
 
-    /// Wraps a panel so it slides and fades: open with emphDecel over 260 ms,
-    /// close with emphAccel over 150 ms. The panel keeps its width and is
-    /// clipped, so its contents never reflow mid-animation.
-    fn dock_slot(&self, id: &'static str, dock: &Dock, width: f32, side: Side, panel: AnyElement) -> AnyElement {
-        let open = dock.open;
-        let decel = motion::emph_decel();
-        let accel = motion::emph_accel();
-        let slot = width + metrics::GAP;
-        div()
-            .h_full()
-            .flex_none()
-            .overflow_hidden()
-            .flex()
-            .when(matches!(side, Side::Right), |d| d.justify_end())
-            .child(
-                div()
-                    .w(px(width))
-                    .h_full()
-                    .flex_none()
-                    .map(|d| match side {
-                        Side::Left => d.mr(px(metrics::GAP)),
-                        Side::Right => d.ml(px(metrics::GAP)),
-                    })
-                    .child(panel),
-            )
-            .with_animation(
-                ElementId::NamedInteger(id.into(), dock.generation as u64),
-                Animation::new(if open { motion::OPEN } else { motion::CLOSE })
-                    .with_easing(move |t| if open { decel(t) } else { accel(t) }),
-                move |d, p| {
-                    let f = if open { p } else { 1. - p };
-                    d.w(px(slot * f)).opacity(f)
-                },
-            )
-            .into_any_element()
+        match ghost_target {
+            Some(r) => {
+                // Appearing from nothing: start in place, only fade in.
+                if self.ghost.opacity.value < 0.05 {
+                    self.ghost = PaneAnim::new(r, r, self.ghost.opacity.value);
+                }
+                self.ghost.aim(r);
+                self.ghost.opacity.target = 1.;
+            }
+            None => self.ghost.opacity.target = 0.,
+        }
+
+        let strips = shown.all_panes();
+        let mut seen = HashSet::new();
+        for &pane in &strips {
+            let slots = self.tab_slots(shown, pane, window);
+            // Keep the strip in range, and bring a newly active tab into view.
+            let max = self.strip_max(shown, pane, window);
+            let width = self.strip_widths.borrow().get(&pane).copied();
+            let active = shown.panes[&pane].active_tab();
+            let newly_active = active.is_some() && self.strip_active.get(&pane).copied() != active;
+            let scroll = self.strip_scroll.entry(pane).or_insert(Glide::new(0.));
+            if newly_active
+                && let (Some(width), Some((_, x, w))) =
+                    (width, slots.iter().find(|(t, _, _)| Some(*t) == active))
+            {
+                if *x - STRIP_PAD < scroll.target {
+                    scroll.target = x - STRIP_PAD;
+                } else if x + w + STRIP_PAD > scroll.target + width {
+                    scroll.target = x + w + STRIP_PAD - width;
+                }
+            }
+            scroll.target = scroll.target.clamp(0., max);
+            if let Some(active) = active {
+                self.strip_active.insert(pane, active);
+                if newly_active {
+                    self.flash(Flash::Tab(active));
+                    self.flash(Flash::Pane(pane));
+                }
+            }
+            for &(tab, x, w) in &slots {
+                seen.insert(tab);
+                let title = self.tab_title(&shown.tabs[&tab]);
+                let arriving = match self.tabs.get(&tab) {
+                    None => true,
+                    Some(anim) if anim.pane != pane => {
+                        // Moved: shrink out of the old strip too.
+                        self.leaving_tabs.push(LeavingTab {
+                            pane: anim.pane,
+                            title: anim.title.clone(),
+                            x: anim.x.value,
+                            w: Glide::from_to(anim.w.value, 0.),
+                            opacity: Glide::from_to(anim.opacity.value, 0.),
+                        });
+                        true
+                    }
+                    Some(_) => false,
+                };
+                if arriving {
+                    // Grows in at its slot while the others make room.
+                    self.tabs.insert(
+                        tab,
+                        TabAnim { pane, title, x: Glide::new(x), w: Glide::from_to(0., w), opacity: Glide::from_to(0., 1.) },
+                    );
+                    self.flash(Flash::Tab(tab));
+                    self.flash(Flash::Pane(pane));
+                }
+                let anim = self.tabs.get_mut(&tab).unwrap();
+                anim.x.target = x;
+                anim.w.target = w;
+            }
+            // The highlight glides to the active tab.
+            if let Some((_, x, w)) = slots.iter().find(|(t, _, _)| Some(*t) == active) {
+                let pill = self.pills.entry(pane).or_insert([Glide::new(*x), Glide::new(*w)]);
+                pill[0].target = *x;
+                pill[1].target = *w;
+            } else {
+                self.pills.remove(&pane);
+            }
+        }
+        let closed: Vec<TabId> = self.tabs.keys().filter(|t| !seen.contains(t)).copied().collect();
+        for tab in closed {
+            let anim = self.tabs.remove(&tab).unwrap();
+            self.flash(Flash::Pane(anim.pane));
+            self.leaving_tabs.push(LeavingTab {
+                pane: anim.pane,
+                title: anim.title,
+                x: anim.x.value,
+                w: Glide::from_to(anim.w.value, 0.),
+                opacity: Glide::from_to(anim.opacity.value, 0.),
+            });
+        }
+        self.pills.retain(|pane, _| strips.contains(pane));
+        // This frame has shown what the last action did.
+        self.origin = Origin::System;
+        self.strip_scroll.retain(|pane, _| strips.contains(pane));
+        self.strip_active.retain(|pane, _| strips.contains(pane));
+
+        let mut moving = if snap {
+            self.ghost.snap();
+            false
+        } else {
+            self.ghost.tick(dt)
+        };
+        for anim in self.panes.values_mut() {
+            if snap {
+                anim.snap();
+            } else {
+                moving |= anim.tick(dt);
+            }
+        }
+        let glides = self
+            .tabs
+            .values_mut()
+            .flat_map(|a| [&mut a.x, &mut a.w, &mut a.opacity])
+            .chain(self.leaving_tabs.iter_mut().flat_map(|a| [&mut a.w, &mut a.opacity]))
+            .chain(self.pills.values_mut().flat_map(|p| p.iter_mut()))
+            .chain(self.strip_scroll.values_mut());
+        for g in glides {
+            if snap {
+                g.snap();
+            } else {
+                moving |= g.tick(dt, GLIDE_TAU);
+            }
+        }
+        self.leaving_tabs.retain(|t| t.opacity.value > 0.02);
+        for (_, g) in self.flashes.values_mut() {
+            if snap {
+                g.snap();
+            } else {
+                moving |= g.tick(dt, FLASH_TAU);
+            }
+        }
+        self.flashes.retain(|_, (_, g)| g.value > 0.01);
+        for ghost in &mut self.ghosts {
+            if snap {
+                ghost.opacity.snap();
+            } else {
+                moving |= ghost.opacity.tick(dt, GLIDE_TAU * 0.6);
+            }
+        }
+        self.ghosts.retain(|g| g.opacity.value > 0.01);
+        self.last_frame = moving.then_some(now);
+        moving
     }
 
     fn render_titlebar(&self) -> impl IntoElement {
         let t = self.theme;
-        let title = match &self.open {
-            Some(f) => f.path.strip_prefix(&self.root).unwrap_or(&f.path).display().to_string(),
+        let title = match self.active_file() {
+            Some(path) => path.strip_prefix(&self.root).unwrap_or(&path).display().to_string(),
             None => "Scroll".to_string(),
         };
         div()
@@ -169,201 +1008,474 @@ impl Workspace {
                 div()
                     .text_size(px(fonts::SECONDARY))
                     .text_color(t.text_faint)
-                    .child("Ctrl B files · Ctrl J agent"),
+                    .child("Ctrl B files · Ctrl J agent · Ctrl ` panel · Ctrl W close"),
             )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_tab(
+        &self,
+        shown: &Layout,
+        pane: PaneId,
+        tab: TabId,
+        width: f32,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
-        let parent = self.root.parent().map(Path::to_path_buf);
-        let row = |id: ElementId| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap_2()
-                .h(px(ROW_H))
-                .px(px(metrics::GAP))
-                .mx(px(metrics::ROW_INSET))
-                .rounded(px(metrics::ROW_RADIUS))
-                .cursor_pointer()
-                .text_size(px(fonts::BODY))
-                .hover(|d| d.bg(t.card_hover))
-        };
-
-        let rows = self.entries.iter().enumerate().map(|(ix, e)| {
-            let path = e.path.clone();
-            let selected = self.open.as_ref().is_some_and(|f| f.path == e.path);
-            row(ElementId::NamedInteger("entry".into(), ix as u64))
-                .text_color(if e.is_dir { t.text } else { t.text_muted })
-                .when(selected, |d| d.bg(t.accent_fill).text_color(t.text))
-                .child(div().w(px(10.)).text_color(t.text_faint).child(if e.is_dir { "›" } else { "" }))
-                .child(e.name.clone())
-                .on_click(cx.listener(move |this, _, _, cx| this.open_path(path.clone(), cx)))
+        let title = self.tab_title(&shown.tabs[&tab]);
+        let group: SharedString = format!("tab-{tab}").into();
+        let flag = self.drag.clone();
+        let dragged = self.dragged_tab(cx) == Some(tab);
+        let anim = self.tabs.get(&tab);
+        let x = anim.map_or(0., |a| a.x.value) - self.strip_offset(pane);
+        let width = anim.map_or(width, |a| a.w.value);
+        let arrive = anim.map_or(1., |a| a.opacity.value);
+        let flash = self.flash_level(Flash::Tab(tab)).map(|(o, v)| {
+            let c = self.origin_color(o);
+            gpui::Hsla { a: c.a * 0.32 * v, ..c }
         });
-
-        glass(&t)
-            .size_full()
+        // A tab partly scrolled out of the strip dims: there is more that way.
+        let strip_w = self.strip_widths.borrow().get(&pane).copied().unwrap_or(f32::MAX);
+        let shown_w = (x + width).min(strip_w) - x.max(0.);
+        let edge_dim = (0.4 + 0.6 * (shown_w / width.max(1.)).clamp(0., 1.)) * arrive;
+        div()
+            .id(ElementId::NamedInteger("tab".into(), tab))
+            .group(group.clone())
+            .absolute()
+            .top(px((TAB_STRIP_H - TAB_H) / 2.))
+            .left(px(x))
+            .opacity(edge_dim)
+            .w(px(width))
+            .h(px(TAB_H))
+            .pl(px(12.))
+            .pr(px(6.))
             .flex()
-            .flex_col()
-            .py(px(metrics::ROW_INSET))
-            .font_family(fonts::UI)
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(metrics::ROW_RADIUS))
+            .cursor_pointer()
+            .text_size(px(fonts::BODY))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_color(if active { t.text } else { t.text_muted })
+            .when(!active && !dragged, |d| d.hover(|d| d.bg(t.card_hover)))
+            .when_some(flash, |d, c| d.bg(c))
+            .when(dragged, |d| d.opacity(0.35 * edge_dim))
+            .child(title.clone())
             .child(
                 div()
-                    .h(px(ROW_H + 8.))
+                    .id(ElementId::NamedInteger("tab-close".into(), tab))
+                    .size(px(18.))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .px(px(metrics::GAP + metrics::ROW_INSET))
-                    .text_size(px(fonts::TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text)
-                    .child(
-                        self.root
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "/".into()),
-                    ),
+                    .justify_center()
+                    .rounded(px(5.))
+                    .text_color(t.text_faint)
+                    .opacity(if active { 1. } else { 0. })
+                    .group_hover(group, |s| s.opacity(1.))
+                    .hover(|d| d.bg(t.card_hover).text_color(t.text))
+                    .child("×")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(tab, cx);
+                    })),
             )
-            .child(
-                div()
-                    .id("sidebar-rows")
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_px()
-                    .overflow_y_scroll()
-                    .when_some(parent, |d, parent| {
-                        d.child(
-                            row("up".into())
-                                .text_color(t.text_faint)
-                                .child(div().w(px(10.)).child("‹"))
-                                .child("Parent folder")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_path(parent.clone(), cx)
-                                })),
-                        )
-                    })
-                    .children(rows),
-            )
+            .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(tab, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close_tab(tab, cx)))
+            .on_drag(DraggedTab { tab, title }, move |dragged, _, _, cx| {
+                flag.set(Some(DragKind::Tab(dragged.tab)));
+                let title = dragged.title.clone();
+                cx.new(|_| TabChip { title, theme: t })
+            })
             .into_any_element()
     }
 
-    fn render_editor(&self) -> impl IntoElement {
+    /// A pane's island: its tab strip over the active tab's view. `dock` is
+    /// None for editor-area panes.
+    fn render_pane(&self, shown: &Layout, pane_id: PaneId, dock: Option<DockSide>, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let body = match &self.open {
-            None => div()
+        let pane = &shown.panes[&pane_id];
+        let accent = dock.is_none() && pane_id == shown.active_center;
+        let tabs: Vec<AnyElement> = self
+            .tab_slots(shown, pane_id, window)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (tab, _, w))| self.render_tab(shown, pane_id, tab, w, ix == pane.active, cx))
+            .collect();
+
+        let widths = self.strip_widths.clone();
+        let strip = div()
+            .id(ElementId::NamedInteger("strip".into(), pane_id))
+            .relative()
+            .h(px(TAB_STRIP_H))
+            .flex_none()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(t.hairline)
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                this.on_strip_scroll(pane_id, event, window, cx)
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        widths.borrow_mut().insert(pane_id, bounds.size.width.as_f32());
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(self.pills.get(&pane_id).map(|[x, w]| {
+                div()
+                    .absolute()
+                    .top(px((TAB_STRIP_H - TAB_H) / 2.))
+                    .left(px(x.value - self.strip_offset(pane_id)))
+                    .w(px(w.value))
+                    .h(px(TAB_H))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .bg(if accent { t.accent_fill } else { t.card })
+            }))
+            .children(self.leaving_tabs.iter().filter(|l| l.pane == pane_id).map(|l| {
+                div()
+                    .absolute()
+                    .top(px((TAB_STRIP_H - TAB_H) / 2.))
+                    .left(px(l.x - self.strip_offset(pane_id)))
+                    .w(px(l.w.value))
+                    .h(px(TAB_H))
+                    .pl(px(12.))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(fonts::BODY))
+                    .text_color(t.text_muted)
+                    .opacity(l.opacity.value)
+                    .child(l.title.clone())
+            }))
+            .children(tabs);
+
+        let content = match pane.active_tab().and_then(|tab| self.items.get(&tab)) {
+            // Switching tabs: the new content fades in.
+            Some(item) => div()
+                .size_full()
+                .child(item.view())
+                .with_animation(
+                    ElementId::NamedInteger(format!("content-{pane_id}").into(), pane.active_tab().unwrap_or(0)),
+                    Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
+                    |d, p| d.opacity(p),
+                )
+                .into_any_element(),
+            None if dock.is_none() => div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .font_family(fonts::UI)
                 .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child("Scroll"))
-                .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child("Pick a file on the left"))
+                .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child("Open a file from the tree"))
                 .into_any_element(),
-            Some(file) => {
-                let lines = file.lines.clone();
-                let digits = lines.len().max(1).ilog10() as f32 + 1.;
-                let gutter_w = px(9. * digits + 28.);
-                uniform_list("lines", lines.len(), move |range, _, _| {
-                    range
-                        .map(|ix| {
-                            div()
-                                .h(px(LINE_H))
-                                .flex()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .w(gutter_w)
-                                        .flex_none()
-                                        .pr(px(16.))
-                                        .flex()
-                                        .justify_end()
-                                        .text_color(t.text_faint)
-                                        .child(format!("{}", ix + 1)),
-                                )
-                                .child(div().text_color(t.text).child(lines[ix].clone()))
-                        })
-                        .collect()
-                })
-                .size_full()
-                .py(px(metrics::GAP))
-                .font_family(fonts::CODE)
-                .text_size(px(fonts::CODE_SIZE))
-                .into_any_element()
-            }
+            None => div().into_any_element(),
         };
 
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .rounded(px(metrics::PANEL_RADIUS))
-            .overflow_hidden()
-            .bg(t.editor)
-            .border_1()
-            .border_color(t.hairline)
-            .shadow_md()
-            .child(body)
-    }
-
-    fn render_agent_panel(&self) -> AnyElement {
-        let t = self.theme;
-        glass(&t)
+        let island = match dock {
+            Some(_) => glass(&t),
+            None => div()
+                .rounded(px(metrics::PANEL_RADIUS))
+                .overflow_hidden()
+                .bg(t.editor)
+                .border_1()
+                .border_color(t.hairline)
+                .shadow_md(),
+        };
+        let flash = self.flash_level(Flash::Pane(pane_id)).map(|(o, v)| {
+            let c = self.origin_color(o);
+            gpui::Hsla { a: c.a * 0.55 * v, ..c }
+        });
+        island
             .size_full()
             .flex()
             .flex_col()
             .font_family(fonts::UI)
+            .when_some(flash, |d, c| d.border_color(c))
+            .when(dock.is_none(), |d| {
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if this.layout.active_center != pane_id {
+                            this.origin = Origin::User;
+                            this.layout.active_center = pane_id;
+                            this.changed(cx);
+                        }
+                    }),
+                )
+            })
+            .child(strip)
+            .child(div().flex_1().min_h_0().relative().child(content))
+    }
+
+    /// A region: panes placed at their gliding rects, ghosts of removed panes
+    /// under them, resize handles between them.
+    fn render_region(&self, shown: &Layout, region: Region, window: &Window, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let half = metrics::GAP / 2.;
+        // Gaps sit between panes, not at the area's outer edges.
+        let place = |d: Div, r: Rect| {
+            let edge = 1e-3;
+            d.absolute()
+                .left(relative(r.x))
+                .top(relative(r.y))
+                .w(relative(r.w.max(0.)))
+                .h(relative(r.h.max(0.)))
+                .when(r.x > edge, |d| d.pl(px(half)))
+                .when(r.x + r.w < 1. - edge, |d| d.pr(px(half)))
+                .when(r.y > edge, |d| d.pt(px(half)))
+                .when(r.y + r.h < 1. - edge, |d| d.pb(px(half)))
+        };
+
+        let ghosts = self.ghosts.iter().map(|g| {
+            place(div(), g.rect)
+                .opacity(g.opacity.value)
+                .child(div().size_full().rounded(px(metrics::PANEL_RADIUS)).bg(t.editor).border_1().border_color(t.hairline))
+        });
+        let dock = match region {
+            Region::Dock(side) => Some(side),
+            Region::Center => None,
+        };
+        let panes = shown.panes_in(region).into_iter().filter_map(|pane| {
+            let anim = self.panes.get(&pane)?;
+            Some(
+                place(div(), anim.current())
+                    .id(ElementId::NamedInteger("pane".into(), pane))
+                    .opacity(anim.opacity.value)
+                    .child(self.render_pane(shown, pane, dock, window, cx)),
+            )
+        });
+        let panes: Vec<_> = panes.collect();
+        let handles: Vec<AnyElement> = if self.dragged_tab(cx).is_some() {
+            Vec::new()
+        } else {
+            shown
+                .handles(region)
+                .into_iter()
+                .map(|h| {
+                    let row = h.axis == Axis::Row;
+                    let id = ElementId::Name(format!("split-handle-{region:?}-{:?}-{}", h.path, h.index).into());
+                    let value = SplitResize { region, path: h.path.clone(), index: h.index, axis: h.axis, split: h.split };
+                    let handle = self.render_handle(id, row, value).absolute();
+                    let handle = if row {
+                        handle.left(relative(h.at)).ml(px(-half)).top(relative(h.split.y)).h(relative(h.split.h))
+                    } else {
+                        handle.top(relative(h.at)).mt(px(-half)).left(relative(h.split.x)).w(relative(h.split.w))
+                    };
+                    handle.into_any_element()
+                })
+                .collect()
+        };
+
+        // Ghosts belong to whichever region they left; draw them only where
+        // they are not under a dock's opposite gap: the editor area.
+        let ghosts: Vec<_> = if region == Region::Center { ghosts.collect() } else { Vec::new() };
+        div()
+            .relative()
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<SplitResize>, _, cx| {
+                this.resize_split(region, event, cx)
+            }))
+            .children(ghosts)
+            .children(panes)
+            .children(handles)
+    }
+
+    /// The gap between two islands, dragged to resize them. A faint grip
+    /// shows on hover.
+    fn render_handle<T: Clone + 'static>(&self, id: ElementId, vertical_bar: bool, value: T) -> gpui::Stateful<Div> {
+        let t = self.theme;
+        let group: SharedString = format!("handle-{id}").into();
+        let flag = self.drag.clone();
+        div()
+            .id(id)
+            .group(group.clone())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|d| {
+                if vertical_bar {
+                    d.w(px(metrics::GAP)).h_full().cursor(CursorStyle::ResizeLeftRight)
+                } else {
+                    d.h(px(metrics::GAP)).w_full().cursor(CursorStyle::ResizeUpDown)
+                }
+            })
             .child(
                 div()
-                    .h(px(ROW_H + 12.))
-                    .flex()
-                    .items_center()
-                    .px(px(metrics::GAP * 1.5))
-                    .text_size(px(fonts::TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text)
-                    .child("Agent"),
+                    .rounded_full()
+                    .map(|d| if vertical_bar { d.w(px(2.)).h(px(40.)) } else { d.h(px(2.)).w(px(40.)) })
+                    .group_hover(group, |s| s.bg(t.hairline)),
             )
-            .child(
+            .on_drag(value, move |_, _, _, cx| {
+                flag.set(Some(DragKind::Resize));
+                cx.new(|_| EmptyView)
+            })
+    }
+
+    /// A dock: its pane plus the resize gap toward the editor area. Slides
+    /// and fades: opens with emphDecel over 260 ms, closes with emphAccel over
+    /// 150 ms. The pane keeps its size and is clipped, so it never reflows
+    /// mid-animation.
+    fn render_dock(&self, shown: &Layout, side: DockSide, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let anim = &self.docks[&side];
+        if !anim.mounted {
+            return None;
+        }
+        let dock = shown.dock(side);
+        let size = dock.size;
+        let slot = size + metrics::GAP;
+        let open = anim.visible;
+        let (decel, accel) = (motion::emph_decel(), motion::emph_accel());
+        let bottom = side == DockSide::Bottom;
+        let pane = self
+            .render_region(shown, Region::Dock(side), window, cx)
+            .flex_none()
+            .map(|d| if bottom { d.h(px(size)).w_full() } else { d.w(px(size)).h_full() });
+        let handle = self.render_handle(
+            ElementId::NamedInteger("dock-handle".into(), side as u64),
+            !bottom,
+            DockResize(side),
+        );
+        let inner = div().flex().flex_none().map(|d| match side {
+            DockSide::Left => d.h_full().child(pane).child(handle),
+            DockSide::Right => d.h_full().child(handle).child(pane),
+            DockSide::Bottom => d.w_full().flex_col().child(handle).child(pane),
+        });
+        Some(
+            div()
+                .flex_none()
+                .overflow_hidden()
+                .flex()
+                .map(|d| match side {
+                    DockSide::Left => d.h_full(),
+                    DockSide::Right => d.h_full().justify_end(),
+                    DockSide::Bottom => d.w_full().flex_col(),
+                })
+                .child(inner)
+                .with_animation(
+                    ElementId::NamedInteger(format!("dock-{side:?}").into(), anim.generation as u64),
+                    Animation::new(if open { motion::OPEN } else { motion::CLOSE })
+                        .with_easing(move |t| if open { decel(t) } else { accel(t) }),
+                    move |d, p| {
+                        let f = if open { p } else { 1. - p };
+                        let d = if bottom { d.h(px(slot * f)) } else { d.w(px(slot * f)) };
+                        d.opacity(f)
+                    },
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// While a tab is dragged, each hidden dock shows a faint bar at its
+    /// window edge: bring the tab there to open it.
+    fn render_edge_hints(&self, shown: &Layout) -> Vec<AnyElement> {
+        let t = self.theme;
+        let gap = metrics::GAP;
+        DockSide::ALL
+            .into_iter()
+            .filter(|s| !shown.dock_visible(*s) && !self.layout.dock_visible(*s))
+            .map(|side| {
                 div()
-                    .flex_1()
-                    .px(px(metrics::GAP * 1.5))
-                    .text_size(px(fonts::SECONDARY))
-                    .text_color(t.text_faint)
-                    .child("The ACP client goes here: streamed messages, tool calls, inline diffs."),
-            )
-            .child(
-                div()
-                    .m(px(metrics::GAP))
-                    .p(px(metrics::GAP))
-                    .rounded(px(metrics::ROW_RADIUS))
-                    .bg(t.card)
-                    .text_size(px(fonts::BODY))
-                    .text_color(t.text_faint)
-                    .child("Ask Claude"),
-            )
-            .into_any_element()
+                    .absolute()
+                    .rounded_full()
+                    .bg(t.accent_fill_strong)
+                    .map(|d| match side {
+                        DockSide::Left => d.left(px(3.)).top(relative(0.3)).bottom(relative(0.3)).w(px(3.)),
+                        DockSide::Right => d.right(px(3.)).top(relative(0.3)).bottom(relative(0.3)).w(px(3.)),
+                        DockSide::Bottom => d.bottom(px(gap / 2. - 1.5)).left(relative(0.35)).right(relative(0.35)).h(px(3.)),
+                    })
+                    .with_animation(
+                        ElementId::NamedInteger("edge-hint".into(), side as u64),
+                        Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
+                        |d, p| d.opacity(p),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+}
+
+impl Workspace {
+    /// The drop ghost: a translucent accent island, or a caret between tabs.
+    fn render_ghost(&self) -> Option<AnyElement> {
+        let opacity = self.ghost.opacity.value;
+        if opacity < 0.01 {
+            return None;
+        }
+        let t = self.theme;
+        let r = self.ghost.current();
+        let main = self.main_px;
+        let caret = r.w < 4.;
+        Some(
+            div()
+                .absolute()
+                .left(px(r.x - main.x))
+                .top(px(r.y - main.y))
+                .w(px(r.w.max(0.)))
+                .h(px(r.h.max(0.)))
+                .rounded(px((r.w.min(r.h) / 2.).min(metrics::PANEL_RADIUS)))
+                .opacity(opacity)
+                .map(|d| {
+                    if caret {
+                        d.bg(t.accent)
+                    } else {
+                        d.bg(t.accent_fill).border_1().border_color(t.accent_fill_strong)
+                    }
+                })
+                .into_any_element(),
+        )
     }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let sidebar = self
-            .sidebar
-            .mounted
-            .then(|| self.dock_slot("sidebar", &self.sidebar, SIDEBAR_W, Side::Left, self.render_sidebar(cx)));
-        let agent = self
-            .agent
-            .mounted
-            .then(|| self.dock_slot("agent", &self.agent, AGENT_W, Side::Right, self.render_agent_panel()));
+        // A drag that ended without a drop (released outside, cancelled).
+        if self.drop_target.is_some() && !cx.has_active_drag() {
+            self.drop_target = None;
+        }
+        let shown = self.layout.clone();
+        let ghost_target = match (self.dragged_tab(cx), self.drop_target) {
+            (Some(_), Some(target)) => self.ghost_rect(target, window),
+            _ => None,
+        };
 
+        for pane in shown.all_panes() {
+            if let Some(tab) = shown.panes[&pane].active_tab() {
+                self.ensure_item(tab, &shown.tabs[&tab], cx);
+            }
+        }
+        let active_file = self.active_file();
+        for item in self.items.values() {
+            if let Item::Tree(tree) = item {
+                tree.update(cx, |tree, cx| tree.set_selected(active_file.clone(), cx));
+            }
+        }
+        for side in DockSide::ALL {
+            self.sync_dock_anim(side, shown.dock_visible(side), cx);
+        }
+        // Resizing is direct manipulation: no easing between pointer and pane.
+        let snap = cx.reduce_motion() || self.resizing(cx);
+        if self.animate(&shown, ghost_target, window, snap) {
+            window.request_animation_frame();
+        }
+
+        let dragging = self.dragged_tab(cx).is_some();
         div()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle(|w| &mut w.sidebar, cx)))
-            .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| this.toggle(|w| &mut w.agent, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_dock(DockSide::Left, cx)))
+            .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| this.toggle_dock(DockSide::Right, cx)))
+            .on_action(cx.listener(|this, _: &ToggleBottomPanel, _, cx| this.toggle_dock(DockSide::Bottom, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_active_tab(cx)))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| this.on_tab_drop(dragged, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -374,14 +1486,67 @@ impl Render for Workspace {
             .child(self.render_titlebar())
             .child(
                 div()
+                    .id("main")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .px(px(metrics::GAP))
                     .pb(px(metrics::GAP))
-                    .children(sidebar)
-                    .child(self.render_editor())
-                    .children(agent),
+                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DockResize>, _, cx| {
+                        this.resize_dock(event, cx)
+                    }))
+                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedTab>, window, cx| {
+                        this.on_tab_drag_move(event, window, cx)
+                    }))
+                    .children(self.render_dock(&shown, DockSide::Left, window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(self.render_region(&shown, Region::Center, window, cx).flex_1().min_h_0())
+                            .children(self.render_dock(&shown, DockSide::Bottom, window, cx)),
+                    )
+                    .children(self.render_dock(&shown, DockSide::Right, window, cx))
+                    .when(dragging, |d| d.children(self.render_edge_hints(&shown)))
+                    .children(self.render_ghost()),
             )
+    }
+}
+
+/// Layouts are saved per project under `$XDG_STATE_HOME/scroll/layouts`,
+/// outside the project so they never show up in its git status.
+fn layout_path(root: &Path) -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    let name = root.to_string_lossy().replace('/', "%");
+    Some(state.join("scroll/layouts").join(format!("{name}.json")))
+}
+
+fn load_layout(root: &Path) -> Layout {
+    let saved = layout_path(root)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|json| serde_json::from_str::<Layout>(&json).ok());
+    match saved {
+        Some(mut layout) => {
+            layout.sanitize(root);
+            layout
+        }
+        None => Layout::default(),
+    }
+}
+
+fn save_layout(root: &Path, layout: &Layout) {
+    let Some(path) = layout_path(root) else { return };
+    let result = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|_| std::fs::write(&path, serde_json::to_string_pretty(layout).unwrap_or_default()));
+    if let Err(e) = result {
+        eprintln!("scroll: cannot save layout to {}: {e}", path.display());
     }
 }

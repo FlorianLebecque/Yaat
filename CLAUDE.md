@@ -14,14 +14,16 @@ cargo run             # opens the current folder
 cargo run -- <path>   # opens another folder
 ```
 
-Keys: `ctrl-b` file sidebar, `ctrl-j` agent panel, `ctrl-q` quit.
+Keys: `ctrl-b` left dock (file tree), `ctrl-j` right dock (agent), `` ctrl-` `` bottom dock, `ctrl-w` close tab, `ctrl-q` quit.
+
+The layout (tabs, splits, dock sizes, expanded folders) is saved per project in `~/.local/state/scroll/layouts/`.
 
 ## Layout
 
 Cargo workspace, three crates (Stele: `project/scroll/architecture/crate-layout`):
 
-- `crates/core`: editor model, no GPUI. `project.rs` lists folders.
-- `crates/ui`: design tokens (`theme.rs`), motion curves (`motion.rs`), shared components (`components.rs`).
-- `crates/app`: the `scroll` binary. `main.rs` starts the app and window; `workspace.rs` is the root view.
+- `crates/core`: editor model, no GPUI. `project.rs` lists folders, `tree.rs` the file tree model, `syntax.rs` tree-sitter highlighting.
+- `crates/ui`: design tokens (`theme.rs`, incl. syntax colors), motion curves (`motion.rs`), smooth scroll model (`scroll.rs`), shared components (`components.rs`).
+- `crates/app`: the `scroll` binary. `main.rs` starts the app and window; `workspace.rs` is the root view (docks, panes, tab drag and drop, resizing); `layout.rs` the panel model, GPUI-free and saved as JSON; `editor.rs` a file tab; `file_tree.rs` the tree tab.
 
 GPUI comes from the Zed repo at a pinned commit; `rust-toolchain.toml` matches that commit's Rust version. Move both together.
