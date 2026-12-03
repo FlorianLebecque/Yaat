@@ -1,0 +1,31 @@
+// =============================================================================
+//  Scroll — deployment: everything runs on the developer's Linux desktop.
+// =============================================================================
+deployment {
+
+  local = environment 'Linux desktop' {
+    pc = machine 'Desktop' {
+      technology 'Linux, Wayland / X11'
+
+      scrollProcess = process 'scroll process' {
+        technology 'GPUI main thread + background executor'
+        instanceOf scroll.app
+        instanceOf scroll.core
+        instanceOf scroll.agent
+        instanceOf scroll.ui
+      }
+
+      claudeProcess = process 'claude -p (per agent session)' {
+        technology 'child process; stdout and stderr read on two threads'
+        instanceOf claudeCode
+      }
+
+      compositor = instanceOf desktop
+      folder = instanceOf projectFolder
+      settings = instanceOf settingsFiles
+      layouts = instanceOf layoutState
+    }
+
+    api = instanceOf anthropic
+  }
+}

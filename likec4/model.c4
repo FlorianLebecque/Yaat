@@ -1,0 +1,251 @@
+// =============================================================================
+//  Scroll — logical model, as the code stands (crates/app, core, agent, ui).
+//  Keep it in step with the crates: a new module that other modules use is a
+//  new component here.
+// =============================================================================
+model {
+
+  developer = actor 'Developer' {
+    description 'Edits code, runs agent sessions and reviews what the agents change.'
+  }
+
+  // ---- Outside Scroll -------------------------------------------------------
+  claudeCode = externalSystem 'Claude Code' {
+    #external
+    technology 'claude CLI, child process'
+    description '
+      One `claude -p` process per agent session, stream-json in and out, with
+      the Agent SDK control protocol on the same pipe. Built-in Edit/Write are
+      disallowed: it writes only through Scroll MCP tools.
+    '
+  }
+
+  anthropic = externalSystem 'Claude API' {
+    #external
+    technology 'HTTPS'
+    description 'Model inference for Claude Code. Scroll never calls it itself.'
+  }
+
+  desktop = externalSystem 'Desktop compositor' {
+    #external
+    technology 'Wayland / X11'
+    description 'Shows the transparent, blurred window; Scroll draws its own title bar.'
+  }
+
+  gpui = library 'GPUI' {
+    #external
+    technology 'Rust, Zed git, pinned commit'
+    description 'GPU UI framework from Zed: windows, layout, text, input, executors.'
+  }
+
+  treeSitter = library 'tree-sitter' {
+    #external
+    technology 'Rust bindings + 11 grammars'
+    description 'Parses open files for syntax colors.'
+  }
+
+  projectFolder = files 'Project folder' {
+    technology 'any folder'
+    description 'The one root folder Scroll opens. Agents and the user both write here.'
+  }
+
+  settingsFiles = files 'Settings files' {
+    technology 'JSON with comments'
+    description '~/.config/scroll/settings.json (user) and <project>/.scroll/settings.json (project); watched, applied live.'
+  }
+
+  layoutState = files 'Saved layouts' {
+    technology 'JSON'
+    description 'One per project under $XDG_STATE_HOME/scroll/layouts/: tabs, splits, sizes, docks, expanded folders.'
+  }
+
+  // ---- Scroll ---------------------------------------------------------------
+  scroll = system 'Scroll' {
+    description 'GPU-rendered code and agent editor: one window on one project folder, several agent sessions.'
+
+    app = app 'scroll' {
+      technology 'Rust, GPUI'
+      description 'The binary (crates/app): window, workspace and every view.'
+
+      main = component 'main' {
+        technology 'main.rs'
+        description 'Installs the registry with every module, opens the window on the root folder.'
+      }
+      registry = component 'Registry' {
+        technology 'registry.rs'
+        description 'Modules register commands (keys, `when` conditions) and typed settings. A later WASM plugin API wraps the same calls.'
+      }
+      settingsWatch = component 'Settings files' {
+        technology 'settings.rs'
+        description 'Finds, templates and watches the settings files; reloads the registry on change.'
+      }
+      workspace = component 'Workspace' {
+        technology 'workspace.rs'
+        description '
+          Root view: title bar, three docks around a split editor area, tab
+          drag with a gliding ghost. Owns open buffers and routes agent writes
+          to them.
+        '
+      }
+      layout = component 'Layout' {
+        technology 'layout.rs, plain data'
+        description 'Panel-system model: regions of splits whose leaves are panes of tabs. Drop-edge geometry. Saved as JSON.'
+      }
+      fileTreeView = component 'File tree tab' {
+        technology 'file_tree.rs'
+        description 'Folders expand in place, indent guides, glide-and-snap scroll.'
+      }
+      editor = component 'Editor tab' {
+        technology 'editor.rs'
+        description 'One open file: lines, syntax colors, smooth scroll, and agent hunks inline with Keep / Revert.'
+      }
+      buffers = component 'FileBuffer' {
+        technology 'buffers.rs'
+        description 'One shared core Buffer per open file: every view and every agent write go through it.'
+      }
+      agentView = component 'Agent tab' {
+        technology 'agent_view.rs'
+        description 'One Claude Code session: transcript, permission prompts, usage gauges, background tasks.'
+      }
+    }
+
+    core = crate 'scroll-core' {
+      #noGpui
+      technology 'Rust, ropey, similar, tree-sitter'
+      description 'Editor model (crates/core). No GPUI.'
+
+      buffer = component 'Buffer' {
+        technology 'buffer.rs, rope'
+        description 'Text whose every change is a transaction with an author (user or a session), so each can be undone apart.'
+      }
+      review = component 'Review' {
+        technology 'review.rs'
+        description 'Per-session baseline; the diff to it in line hunks is what the session did. Keep folds a hunk in, revert writes the baseline back.'
+      }
+      syntax = component 'Syntax' {
+        technology 'syntax.rs'
+        description 'tree-sitter highlighting into per-line spans of kinds.'
+      }
+      tree = component 'FileTree model' {
+        technology 'tree.rs'
+        description 'Expanded folders and the flat list of visible rows; reads folders lazily.'
+      }
+      project = component 'Project listing' {
+        technology 'project.rs'
+        description 'Lists a folder on disk.'
+      }
+      settingsStore = component 'SettingsStore' {
+        technology 'settings.rs'
+        description 'Typed settings per namespace, layered: defaults < user < project < [language] sections.'
+      }
+      when = component 'when' {
+        technology 'when.rs'
+        description 'Parses and evaluates `when` conditions over context keys.'
+      }
+    }
+
+    agent = crate 'scroll-agent' {
+      #noGpui
+      technology 'Rust, async-channel, serde_json'
+      description 'Agent interface and backends (crates/agent). No GPUI.'
+
+      session = component 'AgentSession + events' {
+        technology 'lib.rs, events.rs'
+        description 'The interface every backend implements, and the AgentEvent stream it reports on.'
+      }
+      claudeSession = component 'ClaudeSession' {
+        technology 'claude/mod.rs, threads'
+        description 'Spawns `claude -p`, reads stdout/stderr on threads, answers control requests (permissions, MCP, usage, interrupt).'
+      }
+      protocol = component 'stream-json mapper' {
+        technology 'claude/protocol.rs, pure'
+        description 'Maps Claude Code stream-json messages to AgentEvents.'
+      }
+      tools = component 'MCP server "scroll"' {
+        technology 'claude/tools.rs, in-process'
+        description 'edit_file and write_file, reached over mcp_message control requests. Writes to disk at once and records content before and after.'
+      }
+    }
+
+    ui = crate 'scroll-ui' {
+      technology 'Rust, GPUI'
+      description 'Design tokens, motion and shared components (crates/ui), after the Interfaces design.'
+
+      theme = component 'Theme' {
+        technology 'theme.rs'
+        description 'Colors, fonts, metrics, syntax palette. Dark only.'
+      }
+      motion = component 'Motion' {
+        technology 'motion.rs'
+        description 'Cubic-bezier curves and the Glide helper.'
+      }
+      smoothScroll = component 'SmoothScroll' {
+        technology 'scroll.rs, plain numbers'
+        description 'Glides toward a target; follows fast input, snaps to lines when slow, always rests on a line.'
+      }
+      components = component 'Components' {
+        technology 'components.rs'
+        description 'Shared building blocks such as the glass surface.'
+      }
+    }
+  }
+
+  // ---- Context-level relationships --------------------------------------------
+  developer -> scroll.app.workspace 'types, clicks, drags tabs'
+  developer -> scroll.app.agentView 'prompts, answers permission requests'
+  developer -> scroll.app.editor 'edits, keeps or reverts agent hunks'
+
+  claudeCode -> anthropic 'runs turns on' {
+    technology 'HTTPS'
+  }
+  claudeCode -> projectFolder 'reads (Read, Grep, Bash…)'
+  scroll.app.main -> desktop 'opens a blurred client-decorated window' {
+    technology 'GPUI platform'
+  }
+
+  // ---- app ------------------------------------------------------------------
+  scroll.app.main -> scroll.app.registry 'installs modules'
+  scroll.app.main -> scroll.app.workspace 'opens on the root folder'
+  scroll.app.registry -> scroll.core.settingsStore 'layers settings'
+  scroll.app.registry -> scroll.core.when 'checks command conditions'
+  scroll.app.settingsWatch -> settingsFiles 'creates, watches'
+  scroll.app.settingsWatch -> scroll.app.registry 'reloads settings'
+
+  scroll.app.workspace -> scroll.app.layout 'mutates on drag, split, close'
+  scroll.app.workspace -> layoutState 'loads and saves'
+  scroll.app.workspace -> scroll.app.settingsWatch 'starts watching'
+  scroll.app.workspace -> scroll.app.registry 'runs commands'
+  scroll.app.workspace -> scroll.app.fileTreeView 'hosts tab'
+  scroll.app.workspace -> scroll.app.editor 'hosts tab'
+  scroll.app.workspace -> scroll.app.agentView 'hosts tab'
+  scroll.app.workspace -> scroll.app.buffers 'owns one per open file; applies agent writes'
+  scroll.app.agentView -> scroll.app.workspace 'emits AgentViewEvent (file edits)'
+  scroll.app.fileTreeView -> scroll.app.workspace 'emits open file, expanded folders'
+
+  scroll.app.fileTreeView -> scroll.core.tree 'rows'
+  scroll.app.editor -> scroll.app.buffers 'reads text, edits'
+  scroll.app.editor -> scroll.core.syntax 'highlights on background executor'
+  scroll.app.editor -> scroll.core.review 'shows hunks, keep / revert'
+  scroll.app.buffers -> scroll.core.buffer 'wraps'
+  scroll.app.buffers -> projectFolder 'loads, saves'
+  scroll.app.agentView -> scroll.agent.claudeSession 'spawns, sends prompts, awaits events'
+
+  scroll.app -> scroll.ui 'theme, motion, scroll, glass'
+  scroll.app -> gpui 'renders with'
+  scroll.ui -> gpui 'builds on'
+
+  // ---- core -----------------------------------------------------------------
+  scroll.core.buffer -> scroll.core.review 'records session changes for'
+  scroll.core.tree -> scroll.core.project 'lists folders lazily'
+  scroll.core.project -> projectFolder 'reads'
+  scroll.core.syntax -> treeSitter 'parses with'
+
+  // ---- agent ----------------------------------------------------------------
+  scroll.agent.claudeSession -> scroll.agent.session 'implements'
+  scroll.agent.claudeSession -> claudeCode 'spawns; stream-json + control protocol' {
+    technology 'stdin / stdout'
+  }
+  scroll.agent.claudeSession -> scroll.agent.protocol 'maps messages'
+  scroll.agent.claudeSession -> scroll.agent.tools 'routes mcp_message requests'
+  scroll.agent.tools -> projectFolder 'writes edits at once'
+}

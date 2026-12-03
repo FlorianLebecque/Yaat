@@ -11,13 +11,19 @@ use std::{
     rc::Rc,
 };
 
-use gpui::{Action, App, Context, Global, KeyBinding, KeyBindingContextPredicate, SharedString, Window};
+use gpui::{Action, AnyView, App, Context, Global, KeyBinding, KeyBindingContextPredicate, SharedString, Window};
 use scroll_core::{
     settings::{Settings, SettingsStore, Source},
     when::{self, When},
 };
 
-use crate::workspace::{Origin, Workspace};
+use crate::{
+    viewers::{Viewer, ViewerHost},
+    workspace::{Origin, Workspace},
+};
+
+/// The Open With submenu: the text editor, then every viewer for the file.
+pub const OPEN_WITH: &str = "open_with";
 
 /// A feature of Scroll: registers what it contributes, once, at start.
 pub trait Module {
@@ -110,6 +116,7 @@ pub struct Registry {
     commands: BTreeMap<SharedString, Command>,
     menu_items: Vec<MenuItem>,
     menu_bar: Vec<MenuBarEntry>,
+    viewers: Vec<Viewer>,
     pub settings: SettingsStore,
     /// Bumped whenever a settings layer changes; drops the cache.
     settings_generation: u64,
@@ -271,6 +278,44 @@ impl Registry {
     fn add_menu_item(&mut self, menu: &str, entry: MenuEntry) -> MenuItemBuilder<'_> {
         self.menu_items.push(MenuItem { menu: menu.to_string().into(), entry, group: "".into(), order: 0, when: None });
         MenuItemBuilder { registry: self }
+    }
+
+    /// Registers a viewer for files with these extensions (no dot), and the
+    /// command `viewer.open.<id>` that opens the target file in it, listed in
+    /// the Open With menu. `default`: files with these extensions open in it
+    /// rather than the text editor.
+    pub fn viewer(
+        &mut self,
+        id: &str,
+        title: &str,
+        extensions: &[&str],
+        default: bool,
+        build: impl Fn(ViewerHost, &mut App) -> AnyView + 'static,
+    ) {
+        let viewer = Viewer {
+            id: id.to_string().into(),
+            extensions: extensions.iter().map(|e| e.to_lowercase()).collect(),
+            default,
+            build: Rc::new(build),
+        };
+        let (command, condition) = (viewer.command_id(), viewer.condition());
+        let viewer_id = viewer.id.clone();
+        if self.viewers.iter().any(|v| v.id == viewer.id) {
+            self.problems.push(format!("viewer {id} registered twice; the last one wins"));
+            self.viewers.retain(|v| v.id != viewer.id);
+        }
+        self.viewers.push(viewer);
+        self.command(&command, title, move |w, _, cx| w.open_target_with(Some(&viewer_id), cx))
+            .when(&condition);
+        self.menu_command(OPEN_WITH, &command).group("2_viewers");
+    }
+
+    pub fn viewers(&self) -> &[Viewer] {
+        &self.viewers
+    }
+
+    pub fn viewer_by_id(&self, id: &str) -> Option<&Viewer> {
+        self.viewers.iter().find(|v| v.id == id)
     }
 
     pub fn menu_bar_entries(&self) -> &[MenuBarEntry] {
@@ -454,6 +499,23 @@ mod tests {
         keys.set("pane.tab_count", 2usize);
         assert!(r.check("tab.close", Origin::User, &keys).is_ok());
         assert_eq!(r.check("nope", Origin::User, &keys).err(), Some(RunError::Unknown));
+    }
+
+    #[test]
+    fn a_viewer_adds_its_command_to_open_with_for_its_files() {
+        let mut r = Registry::default();
+        r.viewer("c4", "C4 Diagram", &["C4"], false, |_, _| unreachable!());
+        assert_eq!(r.viewer_by_id("c4").unwrap().extensions, ["c4"]);
+        let mut keys = when::Context::new();
+        keys.set("resource.path", "/p/model.c4").set("resource.is_dir", false).set("resource.ext", "c4");
+        let titles = |r: &Registry, keys: &when::Context| -> Vec<SharedString> {
+            r.menu(OPEN_WITH, keys, Unavailable::Hide).concat().into_iter().map(|i| i.title).collect()
+        };
+        assert_eq!(titles(&r, &keys), ["C4 Diagram"]);
+        assert!(r.check("viewer.open.c4", Origin::User, &keys).is_ok());
+        keys.set("resource.ext", "rs");
+        assert!(titles(&r, &keys).is_empty());
+        assert!(r.problems().is_empty());
     }
 
     #[test]

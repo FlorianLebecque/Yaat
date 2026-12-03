@@ -20,6 +20,19 @@ pub enum TabKind {
     /// Relative to the project root.
     File(PathBuf),
     Agent,
+    /// A file in a viewer (Stele: project/scroll/architecture/viewer-tabs):
+    /// the viewer's registered id, the path relative to the project root.
+    Viewer { viewer: String, path: PathBuf },
+}
+
+impl TabKind {
+    /// The project file the tab shows, relative to the root.
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            TabKind::File(path) | TabKind::Viewer { path, .. } => Some(path),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -258,10 +271,9 @@ impl Layout {
         id
     }
 
-    /// Shows a file: activates its tab if open, else opens it in the
-    /// last-used editor pane.
-    pub fn open_file(&mut self, relative: &Path) -> TabId {
-        let kind = TabKind::File(relative.to_path_buf());
+    /// Shows a file tab of any kind (a file, a viewer): activates it if
+    /// open, else opens it in the last-used editor pane.
+    pub fn open(&mut self, kind: TabKind) -> TabId {
         let tab = match self.find_tab(&kind) {
             Some(tab) => tab,
             None => self.add_tab(kind, self.active_center),
@@ -402,7 +414,7 @@ impl Layout {
         let gone: Vec<TabId> = self
             .tabs
             .iter()
-            .filter(|(_, k)| matches!(k, TabKind::File(p) if !root.join(p).is_file()))
+            .filter(|(_, k)| k.file().is_some_and(|p| !root.join(p).is_file()))
             .map(|(id, _)| *id)
             .collect();
         for tab in gone {
@@ -582,7 +594,7 @@ mod tests {
     use super::*;
 
     fn file(layout: &mut Layout, name: &str) -> TabId {
-        layout.open_file(Path::new(name))
+        layout.open(TabKind::File(name.into()))
     }
 
     #[test]
@@ -754,13 +766,19 @@ mod tests {
         std::fs::write(root.join("kept.rs"), "").unwrap();
         let mut l = Layout::default();
         let kept = file(&mut l, "kept.rs");
+        let viewer = |path: &str| TabKind::Viewer { viewer: "c4".into(), path: path.into() };
+        let kept_view = l.open(viewer("kept.rs"));
+        assert_eq!(l.open(viewer("kept.rs")), kept_view, "one tab per viewer and path");
         let gone = file(&mut l, "gone.rs");
         l.move_tab(gone, Target::Split { pane: l.active_center, edge: Edge::Right });
+        l.open(viewer("gone.rs"));
 
         let mut back: Layout = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
         assert_eq!(back, l);
         back.sanitize(&root);
         assert!(back.find_tab(&TabKind::File("gone.rs".into())).is_none());
+        assert!(back.find_tab(&viewer("gone.rs")).is_none());
+        assert_eq!(back.find_tab(&viewer("kept.rs")), Some(kept_view));
         assert_eq!(back.center_panes().len(), 1, "its emptied split collapsed");
         assert!(back.pane_of(kept).is_some());
         std::fs::remove_dir_all(&root).unwrap();
