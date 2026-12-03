@@ -3,14 +3,20 @@
 //! and the agent changes waiting for review, inline: changed lines tinted,
 //! removed lines struck through, a bar with Keep / Revert above each hunk
 //! (Stele: project/scroll/architecture/agent-edits-are-reviewed-proposals).
+//!
+//! It is also the text-editing widget (Stele: project/scroll/architecture/
+//! one-text-edit-widget): selections from `core::editing`, a caret, mouse
+//! selection.
 
-use std::time::Instant;
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{
-    Context, Entity, FontStyle, HighlightStyle, Hsla, ScrollEvent, SharedString, StyledText,
-    Subscription, TouchPhase, Window, div, prelude::*, px,
+    Bounds, Context, Entity, FocusHandle, FontStyle, HighlightStyle, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ShapedLine, SharedString, StyledText,
+    Subscription, TextRun, TouchPhase, Window, canvas, div, font, prelude::*, px,
 };
 use scroll_core::{
+    editing::{EditState, Selection},
     review::Hunk,
     syntax::{self, Kind, Language, LineSpans},
 };
@@ -67,8 +73,20 @@ enum Row {
 
 pub struct Editor {
     buffer: Entity<FileBuffer>,
+    /// Lines as the buffer splits them (on `\n`), without line breaks.
     lines: Vec<SharedString>,
     rows: Vec<Row>,
+    /// The row each line is drawn on.
+    line_rows: Vec<usize>,
+    edit: EditState,
+    focus: FocusHandle,
+    /// The lines area's bounds at the last paint, for mouse hit tests.
+    area: Rc<Cell<Bounds<Pixels>>>,
+    /// A left-button drag is selecting.
+    dragging: bool,
+    /// Code font, from settings at the last render.
+    font_family: SharedString,
+    font_size: f32,
     hunks: Vec<Hunk>,
     /// Colored spans per line; empty until the background parse lands.
     spans: Vec<LineSpans>,
@@ -88,10 +106,19 @@ pub struct Editor {
 impl Editor {
     pub fn new(buffer: Entity<FileBuffer>, theme: Theme, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&buffer, |this, _, cx| this.refresh(cx));
+        let edit = EditState::new(&buffer.read(cx).buffer);
+        let defaults = EditorSettings::default();
         let mut editor = Self {
             buffer,
             lines: Vec::new(),
             rows: Vec::new(),
+            line_rows: Vec::new(),
+            edit,
+            focus: cx.focus_handle(),
+            area: Rc::new(Cell::new(Bounds::default())),
+            dragging: false,
+            font_family: defaults.font_family.into(),
+            font_size: defaults.font_size,
             hunks: Vec::new(),
             spans: Vec::new(),
             parsed_version: None,
@@ -113,7 +140,9 @@ impl Editor {
         let b = &file.buffer;
         let text = b.text();
         let version = b.version();
-        self.lines = text.lines().map(|l| SharedString::from(l.to_string())).collect();
+        // Selections follow changes made by others (agents, other views).
+        self.edit.sync(b);
+        self.lines = (0..b.line_count()).map(|i| SharedString::from(b.slice(b.line_start(i)..b.line_end(i)))).collect();
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
 
@@ -132,6 +161,13 @@ impl Editor {
             next_line = next_line.max(end);
         }
         rows.extend((next_line..self.lines.len()).map(|ix| Row::Line { ix, changed: false }));
+        let mut line_rows = vec![0; self.lines.len()];
+        for (r, row) in rows.iter().enumerate() {
+            if let Row::Line { ix, .. } = row {
+                line_rows[*ix] = r;
+            }
+        }
+        self.line_rows = line_rows;
         self.rows = rows;
         self.hunks = hunks;
         self.language = Language::for_path(&file.path).map(Language::id);
@@ -203,6 +239,84 @@ impl Editor {
         });
     }
 
+    fn gutter_w(&self) -> f32 {
+        9. * (self.lines.len().max(1).ilog10() as f32 + 1.) + 28.
+    }
+
+    /// Lays out one line in the code font, for caret and hit positions.
+    fn shape(&self, text: &SharedString, window: &Window) -> ShapedLine {
+        let run = TextRun {
+            len: text.len(),
+            font: font(self.font_family.clone()),
+            color: self.theme.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.text_system().shape_line(text.clone(), px(self.font_size), &[run], None)
+    }
+
+    /// The buffer offset under a window position: the nearest character
+    /// boundary on the nearest line.
+    fn offset_at(&self, position: gpui::Point<Pixels>, window: &Window, cx: &Context<Self>) -> usize {
+        let area = self.area.get();
+        let y = (position.y - area.origin.y).as_f32() - metrics::GAP + self.scroll.offset();
+        let row = ((y / self.line_h).floor().max(0.) as usize).min(self.rows.len().saturating_sub(1));
+        // A review row (removed lines, bar) resolves to the next line, else the one before.
+        let line = (row..self.rows.len())
+            .chain((0..row).rev())
+            .find_map(|r| match self.rows[r] {
+                Row::Line { ix, .. } => Some(ix),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let b = &self.buffer.read(cx).buffer;
+        let text = &self.lines[line];
+        let x = (position.x - area.origin.x).as_f32() - self.gutter_w();
+        let column = if text.is_empty() { 0 } else { self.shape(text, window).closest_index_for_x(px(x.max(0.))) };
+        b.line_start(line) + column.min(text.len())
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let at = self.offset_at(e.position, window, cx);
+        let b = &self.buffer.read(cx).buffer;
+        match e.click_count {
+            2 => self.edit.select_word(b, at),
+            n if n >= 3 => self.edit.select_line(b, at),
+            _ if e.modifiers.shift => {
+                let anchor = self.edit.primary().anchor;
+                self.edit.set_selections(b, vec![Selection::new(anchor, at)]);
+            }
+            _ => self.edit.set_selections(b, vec![Selection::caret(at)]),
+        }
+        self.dragging = true;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dragging || e.pressed_button != Some(MouseButton::Left) {
+            self.dragging = false;
+            return;
+        }
+        let at = self.offset_at(e.position, window, cx);
+        let anchor = self.edit.primary().anchor;
+        self.edit.set_selections(&self.buffer.read(cx).buffer, vec![Selection::new(anchor, at)]);
+        self.reveal_caret(cx);
+        cx.notify();
+    }
+
+    /// Scrolls so the caret stays in view, with a line of margin.
+    pub fn reveal_caret(&mut self, cx: &gpui::App) {
+        let line = self.buffer.read(cx).buffer.line_of(self.edit.primary().head);
+        let Some(&row) = self.line_rows.get(line) else { return };
+        let height = self.area.get().size.height.as_f32() - 2. * metrics::GAP;
+        if height > 0. {
+            self.scroll.reveal(row as f32 * self.line_h, height, self.line_h, Instant::now());
+        }
+    }
+
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let dy = -event.delta.pixel_delta(px(self.line_h)).y.as_f32();
         if dy != 0. {
@@ -272,6 +386,8 @@ impl Render for Editor {
             self.scroll.set_line_height(self.line_h);
             self.scroll.set_max(self.rows.len().saturating_sub(1) as f32 * self.line_h);
         }
+        self.font_family = settings.font_family.clone().into();
+        self.font_size = settings.font_size;
         let line_h = self.line_h;
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
@@ -281,8 +397,7 @@ impl Render for Editor {
             }
         }
         let t = self.theme;
-        let digits = self.lines.len().max(1).ilog10() as f32 + 1.;
-        let gutter_w = px(9. * digits + 28.);
+        let gutter_w = px(self.gutter_w());
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
         let scale = window.scale_factor();
         let offset = (self.scroll.offset() * scale).round() / scale;
@@ -291,6 +406,35 @@ impl Render for Editor {
         let visible = (window.viewport_size().height.as_f32() / line_h).ceil() as usize + 2;
         let last = (first + visible).min(self.rows.len());
         let changed_bg = Hsla { a: 0.10, ..t.origin.agent };
+        let focused = self.focus.is_focused(window);
+        let selection_bg = if focused { t.accent_fill_strong } else { t.accent_fill };
+        let b = &self.buffer.read(cx).buffer;
+        // Per visible line: selected byte spans (and whether the selection
+        // runs past the line's end) and the caret's byte, if on it.
+        let decorate = |ix: usize| -> (Vec<(usize, usize, bool)>, Option<usize>) {
+            let (ls, le) = (b.line_start(ix), b.line_end(ix));
+            let mut spans = Vec::new();
+            let mut caret = None;
+            for s in self.edit.selections() {
+                let r = s.range();
+                if !s.is_empty() && r.start <= le && r.end > ls {
+                    let (start, end, past) = (r.start.max(ls) - ls, r.end.min(le) - ls, r.end > le);
+                    if start < end || past {
+                        spans.push((start, end, past));
+                    }
+                }
+                if focused && (ls..=le).contains(&s.head) {
+                    caret = Some(s.head - ls);
+                }
+            }
+            (spans, caret)
+        };
+        let mut decorations: std::collections::HashMap<usize, (Vec<(usize, usize, bool)>, Option<usize>)> = (first..last)
+            .filter_map(|r| match self.rows[r] {
+                Row::Line { ix, .. } => Some((ix, decorate(ix))),
+                _ => None,
+            })
+            .collect();
 
         let rows: Vec<gpui::Div> = (first..last)
             .map(|r| {
@@ -314,13 +458,41 @@ impl Render for Editor {
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default();
+                        let (spans, caret) = decorations.remove(ix).unwrap_or_default();
+                        let shaped = (!spans.is_empty() || caret.is_some()).then(|| self.shape(&text, window));
+                        let x = |i: usize| shaped.as_ref().map_or(0., |l| l.x_for_index(i).as_f32());
+                        // A selection that takes the line break shows half a space past the end.
+                        let past_w = self.font_size * 0.3;
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
                             .child(gutter(format!("{}", ix + 1)))
                             .child(
                                 div()
+                                    .relative()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
                                     .text_color(t.text)
                                     .whitespace_nowrap()
-                                    .child(StyledText::new(text).with_highlights(highlights)),
+                                    .children(spans.iter().map(|&(start, end, past)| {
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .bottom_0()
+                                            .left(px(x(start)))
+                                            .w(px(x(end) - x(start) + if past { past_w } else { 0. }))
+                                            .bg(selection_bg)
+                                    }))
+                                    .child(StyledText::new(text).with_highlights(highlights))
+                                    // A static caret: the design has no looping motion.
+                                    .children(caret.map(|c| {
+                                        div()
+                                            .absolute()
+                                            .top(px(line_h * 0.15))
+                                            .bottom(px(line_h * 0.15))
+                                            .left(px(x(c) - 0.75))
+                                            .w(px(1.5))
+                                            .bg(t.accent)
+                                    })),
                             )
                     }
                     Row::Removed(text) => row
@@ -334,8 +506,11 @@ impl Render for Editor {
             .collect();
 
         let in_review = !self.hunks.is_empty();
+        let area = self.area.clone();
         div()
             .id("editor")
+            .key_context("TextEdit")
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -348,7 +523,14 @@ impl Render for Editor {
                     .overflow_hidden()
                     .font_family(SharedString::from(settings.font_family.clone()))
                     .text_size(px(settings.font_size))
+                    .cursor_text()
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+                    // Records where the lines area is, for hit tests.
+                    .child(canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {}).absolute().size_full())
                     .child(
                         div()
                             .absolute()

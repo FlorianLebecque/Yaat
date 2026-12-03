@@ -133,6 +133,27 @@ impl EditState {
         self.normalize();
     }
 
+    /// Selects the word (or run of spaces, or punctuation) at `at`: double click.
+    pub fn select_word(&mut self, buffer: &Buffer, at: usize) {
+        let pick = buffer.char_at(at).filter(|c| *c != '\n').or_else(|| buffer.char_before(at));
+        let Some(c) = pick else { return self.set_selections(buffer, vec![Selection::caret(at)]) };
+        let k = class(c);
+        let (mut start, mut end) = (at, at);
+        while buffer.char_before(start).is_some_and(|c| class(c) == k && k != Class::Newline) {
+            start = buffer.prev_char(start);
+        }
+        while buffer.char_at(end).is_some_and(|c| class(c) == k && k != Class::Newline) {
+            end = buffer.next_char(end);
+        }
+        self.set_selections(buffer, vec![Selection::new(start, end)]);
+    }
+
+    /// Selects the line at `at`, with its line break: triple click.
+    pub fn select_line(&mut self, buffer: &Buffer, at: usize) {
+        let line = buffer.line_of(at);
+        self.set_selections(buffer, vec![Selection::new(buffer.line_start(line), buffer.line_start(line + 1))]);
+    }
+
     pub fn select_all(&mut self, buffer: &Buffer) {
         self.set_selections(buffer, vec![Selection::new(0, buffer.len())]);
     }
@@ -591,6 +612,17 @@ mod tests {
         assert_eq!(b.text(), "> ab", "the agent's edit split the user's typing");
         st.undo(&mut b, &Author::User).unwrap();
         assert_eq!(b.text(), "> ", "and leaves the agent's edit alone");
+    }
+
+    #[test]
+    fn double_and_triple_click_selections() {
+        let (b, mut st) = parse("let foo_bar = 1;\nnext");
+        st.select_word(&b, 6);
+        assert_eq!(show(&b, &st), "let [foo_bar] = 1;\nnext");
+        st.select_word(&b, 16);
+        assert_eq!(show(&b, &st), "let foo_bar = 1[;]\nnext", "at a line's end: the character before");
+        st.select_line(&b, 2);
+        assert_eq!(show(&b, &st), "[let foo_bar = 1;\n]next");
     }
 
     #[test]
