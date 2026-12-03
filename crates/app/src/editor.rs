@@ -20,9 +20,40 @@ use scroll_ui::{
     theme::{Syntax, fonts, metrics},
 };
 
-use crate::buffers::FileBuffer;
+use serde::{Deserialize, Serialize};
 
-pub const LINE_H: f32 = 22.;
+use crate::{
+    buffers::FileBuffer,
+    registry::{self, Module, Registry},
+};
+
+/// `"editor"` settings; per-language sections apply (`"[rust]": { "editor": … }`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorSettings {
+    pub font_family: String,
+    pub font_size: f32,
+    /// Row height in pixels; scrolling snaps to it.
+    pub line_height: f32,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self { font_family: fonts::CODE.into(), font_size: fonts::CODE_SIZE, line_height: 22. }
+    }
+}
+
+impl scroll_core::settings::Settings for EditorSettings {
+    const NAMESPACE: &'static str = "editor";
+}
+
+pub struct EditorModule;
+
+impl Module for EditorModule {
+    fn register(&self, r: &mut Registry) {
+        r.settings::<EditorSettings>();
+    }
+}
 
 /// One drawn row.
 enum Row {
@@ -46,6 +77,10 @@ pub struct Editor {
     scroll: SmoothScroll,
     /// Bumped on each scroll input: only the latest idle timer settles.
     scroll_generation: usize,
+    /// Row height, from settings.
+    line_h: f32,
+    /// The file's language id, for per-language settings.
+    language: Option<&'static str>,
     theme: Theme,
     _observe: Subscription,
 }
@@ -60,8 +95,10 @@ impl Editor {
             hunks: Vec::new(),
             spans: Vec::new(),
             parsed_version: None,
-            scroll: SmoothScroll::new(LINE_H),
+            scroll: SmoothScroll::new(EditorSettings::default().line_height),
             scroll_generation: 0,
+            line_h: EditorSettings::default().line_height,
+            language: None,
             theme,
             _observe: observe,
         };
@@ -97,7 +134,8 @@ impl Editor {
         rows.extend((next_line..self.lines.len()).map(|ix| Row::Line { ix, changed: false }));
         self.rows = rows;
         self.hunks = hunks;
-        self.scroll.set_max(self.rows.len().saturating_sub(1) as f32 * LINE_H);
+        self.language = Language::for_path(&file.path).map(Language::id);
+        self.scroll.set_max(self.rows.len().saturating_sub(1) as f32 * self.line_h);
 
         if self.parsed_version != Some(version) {
             self.parsed_version = Some(version);
@@ -166,7 +204,7 @@ impl Editor {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let dy = -event.delta.pixel_delta(px(LINE_H)).y.as_f32();
+        let dy = -event.delta.pixel_delta(px(self.line_h)).y.as_f32();
         if dy != 0. {
             self.scroll.scroll_by(dy, event.delta.precise(), Instant::now());
         }
@@ -227,6 +265,14 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings: EditorSettings = registry::settings(cx, self.language);
+        if settings.line_height != self.line_h && settings.line_height > 0. {
+            // Keeps the same line at the top.
+            self.line_h = settings.line_height;
+            self.scroll.set_line_height(self.line_h);
+            self.scroll.set_max(self.rows.len().saturating_sub(1) as f32 * self.line_h);
+        }
+        let line_h = self.line_h;
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
                 self.scroll.finish();
@@ -241,14 +287,14 @@ impl Render for Editor {
         let scale = window.scale_factor();
         let offset = (self.scroll.offset() * scale).round() / scale;
         let pad = metrics::GAP;
-        let first = ((offset - pad) / LINE_H).floor().max(0.) as usize;
-        let visible = (window.viewport_size().height.as_f32() / LINE_H).ceil() as usize + 2;
+        let first = ((offset - pad) / line_h).floor().max(0.) as usize;
+        let visible = (window.viewport_size().height.as_f32() / line_h).ceil() as usize + 2;
         let last = (first + visible).min(self.rows.len());
         let changed_bg = Hsla { a: 0.10, ..t.origin.agent };
 
         let rows: Vec<gpui::Div> = (first..last)
             .map(|r| {
-                let row = div().h(px(LINE_H)).flex().items_center();
+                let row = div().h(px(line_h)).flex().items_center();
                 let gutter = |label: String| {
                     div().w(gutter_w).flex_none().pr(px(16.)).flex().justify_end().text_color(t.text_faint).child(label)
                 };
@@ -300,15 +346,15 @@ impl Render for Editor {
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
-                    .font_family(fonts::CODE)
-                    .text_size(px(fonts::CODE_SIZE))
+                    .font_family(SharedString::from(settings.font_family.clone()))
+                    .text_size(px(settings.font_size))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
                     .child(
                         div()
                             .absolute()
                             .left_0()
                             .right_0()
-                            .top(px(pad + first as f32 * LINE_H - offset))
+                            .top(px(pad + first as f32 * line_h - offset))
                             .flex()
                             .flex_col()
                             .children(rows),

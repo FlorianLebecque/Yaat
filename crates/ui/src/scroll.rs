@@ -67,6 +67,20 @@ impl SmoothScroll {
         *self = Self { max: self.max, ..Self::new(self.line_h) };
     }
 
+    /// Changes the line height (a setting changed), keeping the same line at
+    /// the top.
+    pub fn set_line_height(&mut self, line_h: f32) {
+        if line_h <= 0. || line_h == self.line_h {
+            return;
+        }
+        let k = line_h / self.line_h;
+        self.line_h = line_h;
+        self.pos *= k;
+        self.raw *= k;
+        self.target *= k;
+        self.max *= k;
+    }
+
     /// Land on the target at once, for reduced motion.
     pub fn finish(&mut self) {
         self.pos = self.target;

@@ -14,7 +14,9 @@ cargo run             # opens the current folder
 cargo run -- <path>   # opens another folder
 ```
 
-Keys: `ctrl-b` left dock (file tree), `ctrl-j` right dock (agent), `ctrl-shift-j` new agent tab, `` ctrl-` `` bottom dock, `ctrl-w` close tab, `ctrl-q` quit.
+Keys: `ctrl-b` left dock (file tree), `ctrl-j` right dock (agent), `ctrl-shift-j` new agent, `` ctrl-` `` bottom dock, `ctrl-w` close tab, `ctrl-,` user settings, `ctrl-q` quit. Every key runs a registered command (`registry.rs`).
+
+Settings: `~/.config/scroll/settings.json` (user) and `<project>/.scroll/settings.json`, JSON with comments, `"[rust]"`-style language sections; edits apply live. Opening one creates it with every setting listed.
 
 The layout (tabs, splits, dock sizes, expanded folders) is saved per project in `~/.local/state/scroll/layouts/`.
 
@@ -22,9 +24,9 @@ The layout (tabs, splits, dock sizes, expanded folders) is saved per project in 
 
 Cargo workspace (Stele: `project/scroll/architecture/crate-layout`):
 
-- `crates/core`: editor model, no GPUI. `project.rs` lists folders, `tree.rs` the file tree model, `buffer.rs` the text buffer (authored transactions, per-author undo), `review.rs` agent review (baselines, hunks, keep/revert), `syntax.rs` tree-sitter highlighting.
+- `crates/core`: editor model, no GPUI. `project.rs` lists folders, `tree.rs` the file tree model, `buffer.rs` the text buffer (authored transactions, per-author undo), `review.rs` agent review (baselines, hunks, keep/revert), `syntax.rs` tree-sitter highlighting, `settings.rs` the layered settings store, `when.rs` `when` conditions.
 - `crates/agent`: agent interface and backends, no GPUI. `claude/` runs Claude Code over stream-json; `cargo run -p scroll-agent --example claude -- <dir> <prompt>` drives one from the terminal.
 - `crates/ui`: design tokens (`theme.rs`, incl. syntax colors), motion curves (`motion.rs`), smooth scroll model (`scroll.rs`), shared components (`components.rs`).
-- `crates/app`: the `scroll` binary. `main.rs` starts the app and window; `workspace.rs` is the root view (docks, panes, tab drag and drop, resizing); `layout.rs` the panel model, GPUI-free and saved as JSON; `editor.rs` a file tab, with agent changes inline to keep or revert; `buffers.rs` the open files' shared buffers; `agent_view.rs` an agent tab (one Claude Code session); `file_tree.rs` the tree tab.
+- `crates/app`: the `scroll` binary. `main.rs` starts the app and installs the modules; `registry.rs` the module registry (commands, keys, settings); `settings.rs` settings files and watching; `workspace.rs` is the root view (docks, panes, tab drag and drop, resizing); `layout.rs` the panel model, GPUI-free and saved as JSON; `editor.rs` a file tab, with agent changes inline to keep or revert; `buffers.rs` the open files' shared buffers; `agent_view.rs` an agent tab (one Claude Code session); `file_tree.rs` the tree tab.
 
 GPUI comes from the Zed repo at a pinned commit; `rust-toolchain.toml` matches that commit's Rust version. Move both together.

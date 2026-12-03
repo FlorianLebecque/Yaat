@@ -19,7 +19,7 @@ use std::{
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, Context, CursorStyle, Div,
     DragMoveEvent, ElementId, EmptyView, Entity, FocusHandle, FontWeight, MouseButton,
-    ScrollEvent, SharedString, Subscription, TextRun, Window, actions, canvas, div, font, prelude::*,
+    ScrollEvent, SharedString, Subscription, TextRun, Window, canvas, div, font, prelude::*,
     px, relative,
 };
 use scroll_ui::{
@@ -35,9 +35,42 @@ use crate::{
     editor::Editor,
     file_tree::{FileTreeEvent, FileTreeView},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
+    registry::{self, Module, Registry, RunCommand},
+    settings,
 };
+use scroll_core::{settings::Source, when};
 
-actions!(scroll, [ToggleSidebar, ToggleAgentPanel, ToggleBottomPanel, NewAgent, CloseTab, Quit]);
+/// The workspace's own commands: docks, tabs, agents, settings, quitting.
+pub struct WorkspaceModule;
+
+impl Module for WorkspaceModule {
+    fn register(&self, r: &mut Registry) {
+        r.command("workspace.toggle_left_dock", "Toggle Left Dock", |w, _, cx| w.toggle_dock(DockSide::Left, cx))
+            .key("ctrl-b")
+            .agent_callable();
+        r.command("workspace.toggle_right_dock", "Toggle Right Dock", |w, _, cx| {
+            w.toggle_dock(DockSide::Right, cx);
+            w.focus_agent = w.layout.dock_visible(DockSide::Right);
+        })
+        .key("ctrl-j")
+        .agent_callable();
+        r.command("workspace.toggle_bottom_dock", "Toggle Bottom Dock", |w, _, cx| {
+            w.toggle_dock(DockSide::Bottom, cx)
+        })
+        .key("ctrl-`")
+        .agent_callable();
+        r.command("workspace.close_tab", "Close Tab", |w, _, cx| w.close_active_tab(cx))
+            .key("ctrl-w")
+            .when("pane.tab_count > 0");
+        r.command("agent.new", "New Agent Session", |w, _, cx| w.new_agent(cx)).key("ctrl-shift-j");
+        r.command("settings.open_user", "Open User Settings", |w, _, cx| w.open_settings(Source::User, cx))
+            .key("ctrl-,");
+        r.command("settings.open_project", "Open Project Settings", |w, _, cx| {
+            w.open_settings(Source::Project, cx)
+        });
+        r.command("app.quit", "Quit Scroll", |_, _, cx| cx.quit()).key("ctrl-q");
+    }
+}
 
 const TITLEBAR_H: f32 = 40.;
 const TAB_STRIP_H: f32 = 38.;
@@ -264,6 +297,8 @@ pub struct Workspace {
     strip_active: HashMap<PaneId, TabId>,
     last_frame: Option<Instant>,
     save_generation: usize,
+    /// What is wrong in the settings files, shown in the title bar.
+    settings_problems: Vec<String>,
     focus: FocusHandle,
     theme: Theme,
 }
@@ -286,7 +321,7 @@ impl Workspace {
             .flat_map(|region| layout.pane_rects(region))
             .map(|(id, r)| (id, PaneAnim::new(r, r, 1.)))
             .collect();
-        Self {
+        let mut this = Self {
             root,
             layout,
             items: HashMap::new(),
@@ -312,9 +347,74 @@ impl Workspace {
             strip_active: HashMap::new(),
             last_frame: None,
             save_generation: 0,
+            settings_problems: Vec::new(),
             focus,
             theme: Theme::dark(),
+        };
+        settings::watch(&this.root, cx);
+        this.settings_problems = cx.global::<Registry>().problems();
+        this
+    }
+
+    /// Who the next change is from; `registry::run` sets it per command.
+    pub fn set_origin(&mut self, origin: Origin) {
+        self.origin = origin;
+    }
+
+    /// The keys `when` conditions read, describing what is focused.
+    pub fn context_keys(&self, _cx: &App) -> when::Context {
+        let mut keys = when::Context::new();
+        let l = &self.layout;
+        let pane = &l.panes[&l.active_center];
+        keys.set("focus.region", "center").set("pane.tab_count", pane.tabs.len());
+        if let Some(tab) = pane.active_tab() {
+            let kind = match &l.tabs[&tab] {
+                TabKind::FileTree => "file_tree",
+                TabKind::File(_) => "file",
+                TabKind::Agent => "agent",
+            };
+            keys.set("tab.kind", kind);
         }
+        if let Some(path) = self.active_file() {
+            keys.set("resource.path", path.display().to_string());
+            if let Some(ext) = path.extension() {
+                keys.set("resource.ext", ext.to_string_lossy().into_owned());
+            }
+        }
+        for (side, name) in [(DockSide::Left, "left"), (DockSide::Right, "right"), (DockSide::Bottom, "bottom")] {
+            keys.set(format!("dock.{name}.visible"), l.dock_visible(side));
+        }
+        keys.set("agent.count", l.tabs.values().filter(|k| **k == TabKind::Agent).count());
+        keys
+    }
+
+    /// A settings file changed on disk: its new values are live. Scroll did
+    /// this, so the panes flash in the system tint.
+    pub fn settings_changed(&mut self, _source: Source, cx: &mut Context<Self>) {
+        self.settings_problems = cx.global::<Registry>().problems();
+        for problem in &self.settings_problems {
+            eprintln!("scroll: {problem}");
+        }
+        self.origin = Origin::System;
+        for pane in self.layout.center_panes() {
+            self.flash(Flash::Pane(pane));
+        }
+        cx.notify();
+    }
+
+    /// Opens a settings file in a tab, creating it with every setting listed
+    /// (commented out, with its default) if there is none.
+    fn open_settings(&mut self, source: Source, cx: &mut Context<Self>) {
+        let path = match source {
+            Source::User => settings::user_path(),
+            Source::Project => Some(settings::project_path(&self.root)),
+        };
+        let Some(path) = path else { return };
+        if let Err(e) = settings::ensure_file(&path, source, cx.global::<Registry>()) {
+            eprintln!("scroll: cannot create {}: {e}", path.display());
+            return;
+        }
+        self.open_file(&path, cx);
     }
 
     /// Redraws and saves the layout once changes pause.
@@ -344,7 +444,10 @@ impl Workspace {
                 let (root, expanded) = (self.root.clone(), self.layout.expanded.clone());
                 let view = cx.new(|_| FileTreeView::new(root, &expanded, theme));
                 let sub = cx.subscribe(&view, |this, view, event, cx| match event {
-                    FileTreeEvent::Open(path) => this.open_file(path, cx),
+                    FileTreeEvent::Open(path) => {
+                        this.origin = Origin::User;
+                        this.open_file(path, cx)
+                    }
                     FileTreeEvent::ExpandedChanged => {
                         this.layout.expanded = view.read(cx).expanded();
                         this.changed(cx);
@@ -379,20 +482,17 @@ impl Workspace {
     }
 
     fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.origin = Origin::User;
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
         self.layout.open_file(relative);
         self.changed(cx);
     }
 
     fn activate_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        self.origin = Origin::User;
         self.layout.activate(tab);
         self.changed(cx);
     }
 
     fn close_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        self.origin = Origin::User;
         self.layout.close(tab);
         self.items.remove(&tab);
         self.agent_titles.remove(&tab);
@@ -403,7 +503,6 @@ impl Workspace {
     /// Ctrl B / Ctrl J / Ctrl `: show or hide a dock. An empty dock gets its
     /// default tab: the file tree on the left, an agent on the right.
     fn toggle_dock(&mut self, side: DockSide, cx: &mut Context<Self>) {
-        self.origin = Origin::User;
         let pane = self.layout.dock_pane(side);
         if self.layout.dock_is_empty(side) {
             match side {
@@ -429,7 +528,6 @@ impl Workspace {
 
     /// Ctrl Shift J: a new agent session, as a tab in the right dock.
     fn new_agent(&mut self, cx: &mut Context<Self>) {
-        self.origin = Origin::User;
         let pane = self.layout.dock_pane(DockSide::Right);
         let tab = self.layout.add_tab(TabKind::Agent, pane);
         self.layout.activate(tab);
@@ -1009,7 +1107,7 @@ impl Workspace {
         moving
     }
 
-    fn render_titlebar(&self) -> impl IntoElement {
+    fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let title = match self.active_file() {
             Some(path) => path.strip_prefix(&self.root).unwrap_or(&path).display().to_string(),
@@ -1033,12 +1131,38 @@ impl Workspace {
                     .child(title),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(px(fonts::SECONDARY))
-                    .text_color(t.text_faint)
-                    .child("Ctrl B files · Ctrl J agent · Ctrl ` panel · Ctrl W close"),
-            )
+            .map(|d| match self.settings_problems.first() {
+                // A settings problem says so, and opens the file on click.
+                Some(first) => d.child(
+                    div()
+                        .id("settings-problems")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .h(px(24.))
+                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(t.card_hover))
+                        .text_size(px(fonts::SECONDARY))
+                        .text_color(t.text_muted)
+                        .child(div().size(px(6.)).rounded_full().bg(t.origin.system))
+                        .child(match self.settings_problems.len() {
+                            1 => first.clone(),
+                            n => format!("{first} (+{} more)", n - 1),
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.origin = Origin::User;
+                            this.open_settings(Source::User, cx);
+                        })),
+                ),
+                None => d.child(
+                    div()
+                        .text_size(px(fonts::SECONDARY))
+                        .text_color(t.text_faint)
+                        .child("Ctrl B files · Ctrl J agent · Ctrl , settings · Ctrl W close"),
+                ),
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1108,11 +1232,18 @@ impl Workspace {
                     .child("×")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
+                        this.origin = Origin::User;
                         this.close_tab(tab, cx);
                     })),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(tab, cx)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close_tab(tab, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.origin = Origin::User;
+                this.activate_tab(tab, cx)
+            }))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
+                this.origin = Origin::User;
+                this.close_tab(tab, cx)
+            }))
             .on_drag(DraggedTab { tab, title }, move |dragged, _, _, cx| {
                 flag.set(Some(DragKind::Tab(dragged.tab)));
                 let title = dragged.title.clone();
@@ -1507,14 +1638,12 @@ impl Render for Workspace {
         let dragging = self.dragged_tab(cx).is_some();
         div()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_dock(DockSide::Left, cx)))
-            .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| {
-                this.toggle_dock(DockSide::Right, cx);
-                this.focus_agent = this.layout.dock_visible(DockSide::Right);
+            // Keybindings arrive as commands, run on the user's behalf.
+            .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
+                if let Err(e) = registry::run(&action.id, Origin::User, this, window, cx) {
+                    eprintln!("scroll: command {}: {e:?}", action.id);
+                }
             }))
-            .on_action(cx.listener(|this, _: &NewAgent, _, cx| this.new_agent(cx)))
-            .on_action(cx.listener(|this, _: &ToggleBottomPanel, _, cx| this.toggle_dock(DockSide::Bottom, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_active_tab(cx)))
             .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| this.on_tab_drop(dragged, cx)))
             .size_full()
             .flex()
@@ -1523,7 +1652,7 @@ impl Render for Workspace {
             .text_color(t.text)
             .font_family(fonts::UI)
             .line_height(relative(1.4))
-            .child(self.render_titlebar())
+            .child(self.render_titlebar(cx))
             .child(
                 div()
                     .id("main")

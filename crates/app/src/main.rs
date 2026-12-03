@@ -3,26 +3,28 @@ mod buffers;
 mod editor;
 mod file_tree;
 mod layout;
+mod registry;
+mod settings;
 mod workspace;
 
 use gpui::{
-    App, Bounds, KeyBinding, WindowBackgroundAppearance, WindowBounds,
+    App, Bounds, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowOptions, prelude::*, px, size,
 };
 
-use workspace::{CloseTab, NewAgent, Quit, ToggleAgentPanel, ToggleBottomPanel, ToggleSidebar, Workspace};
+use editor::EditorModule;
+use file_tree::FileTreeModule;
+use registry::Registry;
+use workspace::{Workspace, WorkspaceModule};
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
-        cx.bind_keys([
-            KeyBinding::new("ctrl-b", ToggleSidebar, None),
-            KeyBinding::new("ctrl-j", ToggleAgentPanel, None),
-            KeyBinding::new("ctrl-shift-j", NewAgent, None),
-            KeyBinding::new("ctrl-`", ToggleBottomPanel, None),
-            KeyBinding::new("ctrl-w", CloseTab, None),
-            KeyBinding::new("ctrl-q", Quit, None),
-        ]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        // Every feature registers its commands, keys and settings here.
+        Registry::install(
+            &[&WorkspaceModule, &EditorModule, &FileTreeModule],
+            settings::user_path().as_deref(),
+            cx,
+        );
 
         let root = std::env::args()
             .nth(1)

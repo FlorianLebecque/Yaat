@@ -9,7 +9,39 @@ use std::{
 use gpui::{
     Context, ElementId, EventEmitter, ScrollEvent, TouchPhase, Window, div, prelude::*, px,
 };
-use scroll_core::tree::FileTree;
+use scroll_core::{project::ListOptions, tree::FileTree};
+use serde::{Deserialize, Serialize};
+
+use crate::registry::{self, Module, Registry};
+
+/// `"file_tree"` settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileTreeSettings {
+    /// Show names starting with a dot.
+    pub show_hidden: bool,
+    /// Names never shown, at any depth.
+    pub exclude: Vec<String>,
+}
+
+impl Default for FileTreeSettings {
+    fn default() -> Self {
+        let d = ListOptions::default();
+        Self { show_hidden: d.show_hidden, exclude: d.exclude }
+    }
+}
+
+impl scroll_core::settings::Settings for FileTreeSettings {
+    const NAMESPACE: &'static str = "file_tree";
+}
+
+pub struct FileTreeModule;
+
+impl Module for FileTreeModule {
+    fn register(&self, r: &mut Registry) {
+        r.settings::<FileTreeSettings>();
+    }
+}
 use scroll_ui::{
     Theme,
     scroll::{self, SmoothScroll},
@@ -107,6 +139,9 @@ impl FileTreeView {
 
 impl Render for FileTreeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings: FileTreeSettings = registry::settings(cx, None);
+        self.tree.set_options(ListOptions { show_hidden: settings.show_hidden, exclude: settings.exclude });
+        self.update_bounds();
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
                 self.scroll.finish();
