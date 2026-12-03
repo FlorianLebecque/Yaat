@@ -13,6 +13,7 @@ scroll-core.workspace = true
 scroll-agent.workspace = true
 scroll-c4.workspace = true
 scroll-terminal.workspace = true
+scroll-mermaid.workspace = true
 similar = "2"
 scroll-ui.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }

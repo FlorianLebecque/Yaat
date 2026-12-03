@@ -4297,6 +4297,7 @@ dependencies = [
  "scroll-agent",
  "scroll-c4",
  "scroll-core",
+ "scroll-mermaid",
  "scroll-terminal",
  "scroll-ui",
  "serde",
@@ -4343,6 +4344,13 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "scroll-mermaid"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

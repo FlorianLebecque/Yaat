@@ -72,6 +72,9 @@ impl Renderer<'_, '_> {
                     .child(self.inline(text, size))
                     .into_any_element()
             }
+            Block::Code { lang: Some(lang), code, .. } if lang.eq_ignore_ascii_case("mermaid") => {
+                crate::mermaid::render(code, t, cx)
+            }
             Block::Code { lang, code, source } => self.code(lang.as_deref(), code, source.clone()),
             Block::List { start, items } => div()
                 .flex()
