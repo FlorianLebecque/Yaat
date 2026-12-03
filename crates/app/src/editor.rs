@@ -15,6 +15,7 @@ use std::{
 };
 
 use gpui::{
+    AnimationExt as _,
     App, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontStyle,
     Global, HighlightStyle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
     ScrollEvent, ShapedLine, SharedString, StyledText, Subscription, TextRun, TouchPhase,
@@ -1033,19 +1034,9 @@ impl Render for Editor {
                                     .children(g.lines.iter().map(|l| div().h(px(line_h)).flex().items_center().whitespace_nowrap().child(l.clone())))
                             })),
                     )
-                    // Carets, over the text. Static between moves: the design has no looping motion.
-                    .children(self.carets.iter().map(|g| {
-                        let row = (g[1].target / line_h) as usize;
-                        let border = if matches!(self.rows.get(row), Some(Row::Line { changed: true, .. })) { 2. } else { 0. };
-                        div()
-                            .absolute()
-                            .top(px(pad + g[1].value - offset + line_h * 0.15))
-                            .h(px(line_h * 0.7))
-                            .left(gutter_w + px(border + g[0].value - 0.75))
-                            .w(px(1.5))
-                            .bg(t.accent)
-                    }))
-                    .when(self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty()) && !focused, |d| {
+                    // An empty prompt shows what it is for, focused or not, under
+                    // the caret; it fades in as the last letter fades out.
+                    .when(self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty()), |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -1055,9 +1046,27 @@ impl Render for Editor {
                                 .flex()
                                 .items_center()
                                 .text_color(t.text_faint)
-                                .child("Ask Claude"),
+                                .child("Ask Claude")
+                                .with_animation(
+                                    "prompt-placeholder",
+                                    gpui::Animation::new(motion::TEXT_IN.mul_f32(self.motion_scale.max(0.01))).with_easing(motion::standard()),
+                                    |d, p| d.opacity(p),
+                                ),
                         )
-                    }),
+                    })
+                    // Carets, over the text. Static between moves: the design has no looping motion.
+                    .children(self.carets.iter().map(|g| {
+                        let row = (g[1].target / line_h) as usize;
+                        let border = if matches!(self.rows.get(row), Some(Row::Line { changed: true, .. })) { 2. } else { 0. };
+                        div()
+                            .absolute()
+                            .top(px(pad + g[1].value - offset + line_h * 0.15))
+                            .h(px(line_h * 0.7))
+                            // Never past the clipped left edge: a caret at column 0 of a prompt stays whole.
+                            .left(gutter_w + px((border + g[0].value - 0.75).max(0.)))
+                            .w(px(1.5))
+                            .bg(t.accent)
+                    })),
             )
             .when(in_review, |d| {
                 let button = |id: &'static str, label: &'static str| {
