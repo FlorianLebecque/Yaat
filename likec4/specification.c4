@@ -1,0 +1,70 @@
+// =============================================================================
+//  Scroll — LikeC4 specification
+//  Element kinds, tags and deployment node kinds shared by every model and
+//  view file.
+// =============================================================================
+specification {
+
+  // ---- People ---------------------------------------------------------------
+  element actor {
+    style {
+      shape person
+      color secondary
+    }
+  }
+
+  // ---- Logical (C4) kinds ---------------------------------------------------
+  element system {
+    style {
+      color primary
+    }
+  }
+  element externalSystem {
+    notation 'External System'
+    style {
+      color slate
+    }
+  }
+  element app {
+    notation 'Binary (crate)'
+    style {
+      shape browser
+      color blue
+    }
+  }
+  element crate {
+    notation 'Library crate'
+    style {
+      shape component
+      color blue
+    }
+  }
+  element library {
+    notation 'Third-party library'
+    style {
+      shape component
+      color slate
+    }
+  }
+  element component {
+    style {
+      color sky
+    }
+  }
+  element files {
+    notation 'Files on disk'
+    style {
+      shape storage
+      color muted
+    }
+  }
+
+  // ---- Tags -----------------------------------------------------------------
+  tag external
+  tag noGpui    // compiled without GPUI: testable without a window
+
+  // ---- Deployment -----------------------------------------------------------
+  deploymentNode environment
+  deploymentNode machine
+  deploymentNode process
+}

@@ -1,0 +1,106 @@
+// =============================================================================
+//  Scroll — views
+// =============================================================================
+views {
+
+  view index {
+    title 'System context'
+    description 'Scroll, the developer, and what it runs and touches outside itself.'
+
+    include
+      developer,
+      scroll,
+      claudeCode,
+      anthropic,
+      desktop,
+      projectFolder,
+      settingsFiles,
+      layoutState
+    autoLayout TopBottom
+  }
+
+  view containers of scroll {
+    title 'Containers: crates'
+    description 'One binary and three library crates. core and agent build without GPUI.'
+
+    include
+      *,
+      developer,
+      claudeCode,
+      gpui,
+      treeSitter,
+      projectFolder,
+      settingsFiles,
+      layoutState
+    exclude desktop
+    autoLayout TopBottom
+  }
+
+  view app of scroll.app {
+    title 'Components: scroll (app)'
+    description 'Workspace owns the layout and the buffers; tabs are views it hosts.'
+
+    include
+      *,
+      scroll.core,
+      scroll.agent,
+      settingsFiles,
+      layoutState
+    exclude
+      gpui,
+      desktop,
+      scroll.ui,
+      developer,
+      projectFolder,
+      // main and Registry wiring: see the model; they would cross every edge here
+      scroll.app.main,
+      scroll.app.workspace -> scroll.app.registry,
+      scroll.app.workspace -> scroll.app.settingsWatch
+    autoLayout TopBottom
+  }
+
+  view core of scroll.core {
+    title 'Components: scroll-core'
+    description 'Editor model, no GPUI.'
+
+    include *, scroll.app, treeSitter, projectFolder
+    autoLayout TopBottom
+  }
+
+  view agent of scroll.agent {
+    title 'Components: scroll-agent'
+    description 'Claude Code backend held to Scroll edit tools.'
+
+    include *, scroll.app, claudeCode, anthropic, projectFolder
+    autoLayout TopBottom
+  }
+
+  dynamic view agentEdit {
+    title 'Flow: an agent edits a file'
+    description 'The edit lands on disk at once and shows as hunks to keep or revert.'
+
+    developer -> scroll.app.agentView 'sends a prompt'
+    scroll.app.agentView -> scroll.agent.claudeSession 'send(prompt)'
+    scroll.agent.claudeSession -> claudeCode 'user message (stream-json)'
+    claudeCode -> scroll.agent.claudeSession 'mcp_message: tools/call edit_file'
+    scroll.agent.claudeSession -> scroll.agent.tools 'handle'
+    scroll.agent.tools -> projectFolder 'writes the new content'
+    scroll.agent.claudeSession -> scroll.app.agentView 'AgentEvent::FileEdit (before, after)'
+    scroll.app.agentView -> scroll.app.workspace 'AgentViewEvent'
+    scroll.app.workspace -> scroll.app.buffers 'apply_agent_write(session, before, after)'
+    scroll.app.buffers -> scroll.core.buffer 'transaction authored by the session'
+    scroll.core.buffer -> scroll.core.review 'baseline + hunks'
+    developer -> scroll.app.editor 'Keep or Revert a hunk'
+    scroll.app.editor -> scroll.core.review 'fold into baseline, or write baseline back'
+
+    autoLayout LeftRight
+  }
+
+  deployment view local {
+    title 'Deployment: one desktop'
+    description 'One scroll process per window; one claude child per agent session.'
+
+    include local.**
+    autoLayout TopBottom
+  }
+}
