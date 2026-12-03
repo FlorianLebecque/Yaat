@@ -34,7 +34,7 @@ use scroll_core::markdown::{self as md, Doc};
 #[serde(default)]
 pub struct AgentSettings {
     /// The permission mode a new agent starts in: `"default"` (ask),
-    /// `"auto"` or `"plan"`. Unset: Claude Code's own default.
+    /// `"auto"` or `"plan"`; any other value is ignored. Unset: Claude Code's own default.
     pub permission_mode: Option<String>,
 }
 
@@ -209,7 +209,9 @@ impl AgentView {
             session: None,
             session_id: None,
             model: None,
-            mode: registry::settings::<AgentSettings>(cx, None).permission_mode,
+            // Only the cycled modes: a project's .scroll/settings.json, which a cloned
+            // repo can ship, must not start an agent in bypassPermissions or dontAsk.
+            mode: registry::settings::<AgentSettings>(cx, None).permission_mode.filter(|m| MODES.contains(&m.as_str())),
             entries: Vec::new(),
             next_entry: 0,
             tools: HashMap::new(),
