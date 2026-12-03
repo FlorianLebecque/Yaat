@@ -39,7 +39,7 @@ use crate::{
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     registry::{self, Module, Registry, RunCommand},
     sessions_view::{OpenAgent, SessionsEvent, SessionsView},
-    settings,
+    settings, settings_view,
     viewers::{self, ViewerHost},
 };
 use scroll_core::{settings::Source, when};
@@ -72,10 +72,16 @@ impl Module for WorkspaceModule {
             .when("pane.tab_count > 0");
         r.command("agent.new", "New Agent Session", |w, _, cx| w.new_agent(cx)).key("ctrl-shift-j");
         r.command("terminal.new", "New Terminal", |w, _, cx| w.new_terminal(cx)).key("ctrl-shift-`");
-        r.command("settings.open_user", "Open User Settings", |w, _, cx| w.open_settings(Source::User, cx))
+        r.command("settings.open_user", "Open User Settings", |w, _, cx| w.open_settings(Source::User, false, cx))
             .key("ctrl-,");
         r.command("settings.open_project", "Open Project Settings", |w, _, cx| {
-            w.open_settings(Source::Project, cx)
+            w.open_settings(Source::Project, false, cx)
+        });
+        r.command("settings.edit_user_json", "Edit User Settings JSON", |w, _, cx| {
+            w.open_settings(Source::User, true, cx)
+        });
+        r.command("settings.edit_project_json", "Edit Project Settings JSON", |w, _, cx| {
+            w.open_settings(Source::Project, true, cx)
         });
         r.command("app.quit", "Quit Scroll", |_, _, cx| cx.quit()).key("ctrl-q");
         r.command("app.menu_bar", "Open the Menu Bar", |w, _, cx| w.open_menu_bar_from_keyboard(cx)).key("f10");
@@ -87,6 +93,8 @@ impl Module for WorkspaceModule {
         r.submenu("app.file", "app.file.settings", "Settings").group("1_settings");
         r.menu_command("app.file.settings", "settings.open_user").order(0);
         r.menu_command("app.file.settings", "settings.open_project").order(1);
+        r.menu_command("app.file.settings", "settings.edit_user_json").group("2_json").order(0);
+        r.menu_command("app.file.settings", "settings.edit_project_json").group("2_json").order(1);
         r.menu_command("app.file", "workspace.close_tab").group("2_close");
         r.menu_command("app.file", "app.quit").group("9_quit");
         r.menu_command("app.view", "workspace.toggle_left_dock").group("1_docks").order(0);
@@ -587,7 +595,8 @@ impl Workspace {
 
     /// Opens a settings file in a tab, creating it with every setting listed
     /// (commented out, with its default) if there is none.
-    fn open_settings(&mut self, source: Source, cx: &mut Context<Self>) {
+    /// Opens a settings file in the settings tab, or as JSON text.
+    fn open_settings(&mut self, source: Source, json: bool, cx: &mut Context<Self>) {
         let path = match source {
             Source::User => settings::user_path(),
             Source::Project => Some(settings::project_path(&self.root)),
@@ -597,7 +606,10 @@ impl Workspace {
             eprintln!("scroll: cannot create {}: {e}", path.display());
             return;
         }
-        self.open_file(&path, cx);
+        let kind = self.file_tab_kind(&path, Some(if json { "" } else { settings_view::VIEWER }), cx);
+        let tab = self.layout.open(kind);
+        self.focus_tab = Some(tab);
+        self.changed(cx);
     }
 
     /// Redraws and saves the layout once changes pause.
@@ -1714,7 +1726,8 @@ impl Workspace {
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.origin = Origin::User;
-                            this.open_settings(Source::User, cx);
+                            // Problems are fixed in the text.
+                            this.open_settings(Source::User, true, cx);
                         })),
                 ),
                 None => d.child(

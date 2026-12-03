@@ -17,7 +17,9 @@ pub struct Theme {
     pub backdrop: Hsla,
     /// Glass panels: sidebar, agent panel, title bar.
     pub glass: Hsla,
-    /// Popovers and toasts: glass + 0.10.
+    /// Popovers, menus and modals: near-opaque frost. The compositor blurs
+    /// only what is behind the window, and GPUI has no backdrop blur, so a
+    /// surface over the app's own content would show it sharp through thin glass.
     pub glass_raised: Hsla,
     /// Code surface: near-opaque for legibility.
     pub editor: Hsla,
@@ -132,7 +134,7 @@ impl Theme {
             is_dark: true,
             backdrop: alpha(GLASS, 0.30),
             glass: alpha(GLASS, 0.62),
-            glass_raised: alpha(GLASS, 0.72),
+            glass_raised: alpha(GLASS, 0.93),
             editor: alpha(0x16171a, 0.92),
             card: alpha(0xffffff, 0.065),
             card_hover: alpha(0xffffff, 0.11),
@@ -165,7 +167,7 @@ impl Theme {
             // turns mid-grey and the title bar's dark text loses contrast.
             backdrop: alpha(GLASS_LIGHT, 0.66),
             glass: alpha(GLASS_LIGHT, 0.58),
-            glass_raised: alpha(GLASS_LIGHT, 0.70),
+            glass_raised: alpha(GLASS_LIGHT, 0.94),
             editor: alpha(0xfbfbfc, 0.94),
             card: alpha(0x000000, 0.045),
             card_hover: alpha(0x000000, 0.08),

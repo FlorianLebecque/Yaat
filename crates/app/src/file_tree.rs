@@ -33,6 +33,13 @@ impl Default for FileTreeSettings {
 
 impl scroll_core::settings::Settings for FileTreeSettings {
     const NAMESPACE: &'static str = "file_tree";
+    const FIELDS: &'static [scroll_core::settings::Field] = {
+        use scroll_core::settings::{Field, Kind};
+        &[
+            Field { key: "show_hidden", title: "Show hidden files", help: "Names starting with a dot.", kind: Kind::Toggle },
+            Field { key: "exclude", title: "Exclude", help: "Names never shown, at any depth.", kind: Kind::List },
+        ]
+    };
 }
 
 pub struct FileTreeModule;

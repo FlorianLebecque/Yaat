@@ -26,6 +26,33 @@ use serde_json::{Map, Value};
 /// what it changes.
 pub trait Settings: Serialize + DeserializeOwned + Default + 'static {
     const NAMESPACE: &'static str;
+    /// What the settings tab shows, in order. A field left out is still
+    /// read from the files, it just has no control.
+    const FIELDS: &'static [Field] = &[];
+}
+
+/// One setting as the settings tab shows it.
+#[derive(Debug)]
+pub struct Field {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub help: &'static str,
+    pub kind: Kind,
+}
+
+/// The control a setting gets. A set value can be reset (removed from the
+/// file), so the layers under it show through again.
+#[derive(Debug)]
+pub enum Kind {
+    Toggle,
+    /// One of these strings.
+    Choice(&'static [&'static str]),
+    /// A stepper; `from` is where it starts when unset.
+    Number { min: f64, max: f64, step: f64, from: f64 },
+    /// A string; empty means unset (`placeholder` says what that means).
+    Text { placeholder: &'static str },
+    /// A list of strings, edited as one comma-separated line.
+    List,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -45,6 +72,7 @@ type Validator = fn(Value) -> Result<(), String>;
 #[derive(Default)]
 pub struct SettingsStore {
     defaults: BTreeMap<&'static str, Value>,
+    fields: BTreeMap<&'static str, &'static [Field]>,
     validators: BTreeMap<&'static str, Validator>,
     layers: BTreeMap<Source, Layer>,
 }
@@ -57,6 +85,7 @@ impl SettingsStore {
     pub fn register<T: Settings>(&mut self) {
         let defaults = serde_json::to_value(T::default()).expect("settings serialize");
         self.defaults.insert(T::NAMESPACE, defaults);
+        self.fields.insert(T::NAMESPACE, T::FIELDS);
         self.validators
             .insert(T::NAMESPACE, |v| serde_json::from_value::<T>(v).map(|_| ()).map_err(|e| e.to_string()));
     }
@@ -82,6 +111,23 @@ impl SettingsStore {
     /// Each registered namespace with its defaults, for writing a template.
     pub fn defaults(&self) -> impl Iterator<Item = (&'static str, &Value)> {
         self.defaults.iter().map(|(k, v)| (*k, v))
+    }
+
+    /// Each registered namespace with the fields its tab shows.
+    pub fn fields(&self) -> impl Iterator<Item = (&'static str, &'static [Field])> {
+        self.fields.iter().map(|(k, v)| (*k, *v))
+    }
+
+    /// `ns.key` as a file sets it (plain section, not a language's).
+    pub fn layer_value(&self, source: Source, ns: &str, key: &str) -> Option<&Value> {
+        self.layers.get(&source)?.value.get(ns)?.get(key)
+    }
+
+    /// `ns.key` from the layers under `source` (the defaults, then the user
+    /// file under the project's): what it is when `source` does not set it.
+    pub fn value_under(&self, source: Source, ns: &str, key: &str) -> Value {
+        let user = (source == Source::Project).then(|| self.layer_value(Source::User, ns, key)).flatten();
+        user.or_else(|| self.defaults.get(ns)?.get(key)).cloned().unwrap_or(Value::Null)
     }
 
     pub fn clear_layer(&mut self, source: Source) {
@@ -418,6 +464,39 @@ pub fn set_value(src: &str, ns: &str, key: &str, value: &Value) -> Result<String
     }
 }
 
+/// Removes `ns.key` from a settings file's text, with its comma and, when it
+/// had the line to itself, its line. Every other character stays. A file
+/// without it comes back as it was.
+pub fn remove_value(src: &str, ns: &str, key: &str) -> Result<String, String> {
+    let toks = tokens(src);
+    let Some(first) = toks.first() else { return Ok(src.to_string()) };
+    if !first.is('{') {
+        return Err("the file must hold one { … } object".into());
+    }
+    let (top, _) = members(src, &toks, 0)?;
+    let Some(section) = top.iter().rev().find(|m| m.key == ns) else { return Ok(src.to_string()) };
+    if !toks[section.value.0].is('{') {
+        return Ok(src.to_string());
+    }
+    let (inner, _) = members(src, &toks, section.value.0)?;
+    let Some(m) = inner.iter().rev().find(|m| m.key == key) else { return Ok(src.to_string()) };
+    let mut start = toks[m.value.0 - 2].start();
+    let mut end = toks[m.value.1].end();
+    match toks.get(m.value.1 + 1) {
+        Some(t) if t.is(',') => end = t.end(),
+        // The last member: its comma is the one before it.
+        _ if m.value.0 >= 3 && toks[m.value.0 - 3].is(',') => start = toks[m.value.0 - 3].start(),
+        _ => {}
+    }
+    // Alone on its line: the line goes too.
+    let line_start = src[..start].rfind('\n').map_or(0, |n| n + 1);
+    let line_end = src[end..].find('\n').map_or(src.len(), |n| end + n + 1);
+    if line_start > 0 && src[line_start..start].trim().is_empty() && src[end..line_end].trim().is_empty() {
+        return Ok(format!("{}{}", &src[..line_start], &src[line_end..]));
+    }
+    Ok(format!("{}{}", src[..start].trim_end_matches(' '), &src[end..]))
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
@@ -540,6 +619,35 @@ mod tests {
         // A section of the wrong type is replaced.
         let out = set_value("{ \"appearance\": 3 }", "appearance", "theme", &"light".into()).unwrap();
         assert_eq!(parsed(&out)["appearance"]["theme"], "light");
+    }
+
+    #[test]
+    fn remove_value_takes_the_key_its_comma_and_its_line() {
+        let src = "{\n  \"editor\": {\n    \"font_size\": 15,\n    // keep me\n    \"motion\": 2\n  },\n}\n";
+        let out = remove_value(src, "editor", "font_size").unwrap();
+        assert_eq!(out, "{\n  \"editor\": {\n    // keep me\n    \"motion\": 2\n  },\n}\n");
+        // The last one takes the comma before it (none here), then its line.
+        let out = remove_value(&out, "editor", "motion").unwrap();
+        assert_eq!(parsed(&out), serde_json::json!({ "editor": {} }));
+        assert!(out.contains("// keep me"), "{out}");
+        // On one line.
+        let out = remove_value("{ \"a\": { \"x\": 1, \"y\": 2 } }", "a", "y").unwrap();
+        assert_eq!(out, "{ \"a\": { \"x\": 1 } }");
+        let out = remove_value("{ \"a\": { \"x\": 1, \"y\": 2 } }", "a", "x").unwrap();
+        assert_eq!(parsed(&out), serde_json::json!({ "a": { "y": 2 } }));
+        // Nothing to remove.
+        assert_eq!(remove_value("// hi\n", "a", "x").unwrap(), "// hi\n");
+        assert_eq!(remove_value("{ \"a\": 3 }", "a", "x").unwrap(), "{ \"a\": 3 }");
+    }
+
+    #[test]
+    fn value_under_reads_the_layers_below() {
+        let mut s = store();
+        assert_eq!(s.value_under(Source::User, "editor", "font_size"), serde_json::json!(14.0));
+        s.set_layer(Source::User, r#"{ "editor": { "font_size": 15 } }"#).unwrap();
+        assert_eq!(s.value_under(Source::Project, "editor", "font_size"), serde_json::json!(15));
+        assert_eq!(s.value_under(Source::User, "editor", "font_size"), serde_json::json!(14.0));
+        assert_eq!(s.layer_value(Source::User, "editor", "font_size"), Some(&serde_json::json!(15)));
     }
 
     #[test]

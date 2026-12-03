@@ -63,6 +63,30 @@ impl Default for EditorSettings {
 
 impl scroll_core::settings::Settings for EditorSettings {
     const NAMESPACE: &'static str = "editor";
+    const FIELDS: &'static [scroll_core::settings::Field] = {
+        use scroll_core::settings::{Field, Kind};
+        &[
+            Field { key: "font_family", title: "Font", help: "", kind: Kind::Text { placeholder: fonts::CODE } },
+            Field {
+                key: "font_size",
+                title: "Font size",
+                help: "",
+                kind: Kind::Number { min: 6., max: 72., step: 1., from: fonts::CODE_SIZE as f64 },
+            },
+            Field {
+                key: "line_height",
+                title: "Line height",
+                help: "Row height in pixels; scrolling snaps to it.",
+                kind: Kind::Number { min: 10., max: 60., step: 1., from: 22. },
+            },
+            Field {
+                key: "motion",
+                title: "Text motion",
+                help: "How long text motion takes: 1 as designed, 2 twice as long, 0 off.",
+                kind: Kind::Number { min: 0., max: 4., step: 0.25, from: 1. },
+            },
+        ]
+    };
 }
 
 pub struct EditorModule;

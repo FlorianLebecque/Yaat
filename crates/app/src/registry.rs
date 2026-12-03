@@ -307,6 +307,10 @@ impl Registry {
             self.viewers.retain(|v| v.id != viewer.id);
         }
         self.viewers.push(viewer);
+        // No extensions: only its module's own commands open it.
+        if extensions.is_empty() {
+            return;
+        }
         self.command(&command, title, move |w, _, cx| w.open_target_with(Some(&viewer_id), cx))
             .when(&condition);
         self.menu_command(OPEN_WITH, &command).group("2_viewers");

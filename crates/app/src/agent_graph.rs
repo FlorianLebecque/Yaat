@@ -10,7 +10,7 @@ use gpui::{
     PathBuilder, Pixels, Point, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 use scroll_ui::{
-    Theme,
+    Theme, motion,
     theme::{fonts, metrics},
 };
 
@@ -84,10 +84,12 @@ fn origin((col, depth): (f32, usize)) -> Point<Pixels> {
 
 /// The modal. `on_close` runs on a click outside the panel, on Escape and on ×.
 /// `on_pick` gets the index of a clicked node; `side` is drawn beside the graph
-/// (a node's transcript), if any. `selected` is outlined.
+/// (a node's transcript), if any. `selected` is outlined. It opens with
+/// emphDecel; `closing` plays it out with emphAccel over `motion::CLOSE`.
 pub fn modal(
     nodes: &[Node],
     selected: Option<usize>,
+    closing: bool,
     side: Option<AnyElement>,
     focus: &FocusHandle,
     theme: Theme,
@@ -246,8 +248,23 @@ pub fn modal(
                 ),
         )
         .child(div().flex_1().min_h_0().flex().child(graph).children(side.map(|s| {
-            div().flex_1().min_w_0().h_full().border_l_1().border_color(t.hairline).child(s)
-        })));
+            // A picked node's transcript slides in from the right, again for each pick.
+            div().flex_1().min_w_0().h_full().border_l_1().border_color(t.hairline).child(s).with_animation(
+                ElementId::NamedInteger("graph-side".into(), selected.unwrap_or(0) as u64),
+                Animation::new(motion::OPEN).with_easing(motion::emph_decel()),
+                |d, p| d.opacity(p).ml(px(24. * (1. - p))),
+            )
+        })))
+        // Rises into place as the scrim fades in; sinks back as it closes.
+        .with_animation(
+            if closing { "agent-graph-panel-out" } else { "agent-graph-panel-in" },
+            Animation::new(if closing { motion::CLOSE } else { motion::OPEN })
+                .with_easing(move |p| if closing { motion::emph_accel()(p) } else { motion::emph_decel()(p) }),
+            move |d, p| {
+                let shown = if closing { 1. - p } else { p };
+                d.mt(px(16. * (1. - shown)))
+            },
+        );
 
     deferred(
         anchored().position(Point::default()).child(
@@ -262,7 +279,13 @@ pub fn modal(
                 .bg(t.shadow)
                 .occlude()
                 .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| on_close(window, cx))
-                .child(panel),
+                .child(panel)
+                .with_animation(
+                    if closing { "agent-graph-out" } else { "agent-graph-in" },
+                    Animation::new(if closing { motion::CLOSE } else { motion::OPEN })
+                        .with_easing(move |p| if closing { motion::emph_accel()(p) } else { motion::emph_decel()(p) }),
+                    move |d, p| d.opacity(if closing { 1. - p } else { p }),
+                ),
         ),
     )
     .with_priority(2)

@@ -62,6 +62,23 @@ pub enum OpenIn {
 
 impl scroll_core::settings::Settings for AgentSettings {
     const NAMESPACE: &'static str = "agent";
+    const FIELDS: &'static [scroll_core::settings::Field] = {
+        use scroll_core::settings::{Field, Kind};
+        &[
+            Field {
+                key: "permission_mode",
+                title: "Permission mode",
+                help: "What a new agent starts in. Unset: Claude Code's own default.",
+                kind: Kind::Choice(&MODES),
+            },
+            Field {
+                key: "open_in",
+                title: "Open agents in",
+                help: "New and reopened agents open in the right dock, or a split shared by later agents.",
+                kind: Kind::Choice(&["right_dock", "split"]),
+            },
+        ]
+    };
 }
 
 pub struct AgentModule;
@@ -286,6 +303,8 @@ pub struct AgentView {
     tasks: Vec<Task>,
     /// The agent graph modal, while open: the picked node, if any.
     graph: Option<Option<usize>>,
+    /// The graph is playing out; it goes when that ends.
+    graph_closing: bool,
     graph_focus: FocusHandle,
     busy: bool,
     /// What the main thread is doing while busy: "Thinking", "Writing", "Running Bash"…
@@ -369,6 +388,7 @@ impl AgentView {
             background: Vec::new(),
             tasks: Vec::new(),
             graph: None,
+            graph_closing: false,
             graph_focus: cx.focus_handle(),
             busy: false,
             activity: THINKING.into(),
@@ -689,6 +709,7 @@ impl AgentView {
 
     fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.graph = Some(None);
+        self.graph_closing = false;
         // Escape closes the graph, not the turn: take focus from the prompt.
         window.focus(&self.graph_focus, cx);
         cx.notify();
@@ -713,10 +734,26 @@ impl AgentView {
         e.parent.is_none() || matches!(e.kind, EntryKind::Permission { .. } | EntryKind::Questions { .. })
     }
 
+    /// Plays the graph out, then drops it (unless it was reopened meanwhile).
     fn close_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.graph = None;
+        if self.graph.is_none() || self.graph_closing {
+            return;
+        }
+        self.graph_closing = true;
         window.focus(&self.prompt.read(cx).focus_handle(), cx);
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::CLOSE).await;
+            this.update(cx, |this, cx| {
+                if this.graph_closing {
+                    this.graph_closing = false;
+                    this.graph = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn pick_node(&mut self, node: usize, cx: &mut Context<Self>) {
@@ -1771,7 +1808,7 @@ impl Render for AgentView {
                     let _ = this.update(cx, |v, cx| v.pick_node(node, cx));
                 });
                 let side = picked.map(|node| self.render_node_transcript(node, cx));
-                agent_graph::modal(&self.graph_nodes(), picked, side, &self.graph_focus, t, close, pick, window)
+                agent_graph::modal(&self.graph_nodes(), picked, self.graph_closing, side, &self.graph_focus, t, close, pick, window)
             }))
     }
 }

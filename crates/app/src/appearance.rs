@@ -57,6 +57,12 @@ pub struct AppearanceSettings {
 
 impl Settings for AppearanceSettings {
     const NAMESPACE: &'static str = "appearance";
+    const FIELDS: &'static [scroll_core::settings::Field] = &[scroll_core::settings::Field {
+        key: "theme",
+        title: "Theme",
+        help: "Light, dark, or follow the desktop.",
+        kind: scroll_core::settings::Kind::Choice(&["system", "light", "dark"]),
+    }];
 }
 
 pub struct AppearanceModule;

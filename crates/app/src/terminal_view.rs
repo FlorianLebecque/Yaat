@@ -44,6 +44,24 @@ pub struct TerminalSettings {
 
 impl scroll_core::settings::Settings for TerminalSettings {
     const NAMESPACE: &'static str = "terminal";
+    const FIELDS: &'static [scroll_core::settings::Field] = {
+        use scroll_core::settings::{Field, Kind};
+        &[
+            Field { key: "font_family", title: "Font", help: "", kind: Kind::Text { placeholder: "The editor's font" } },
+            Field {
+                key: "font_size",
+                title: "Font size",
+                help: "Unset: the editor's.",
+                kind: Kind::Number { min: 6., max: 72., step: 1., from: 14. },
+            },
+            Field {
+                key: "line_height",
+                title: "Line height",
+                help: "A multiple of the font size.",
+                kind: Kind::Number { min: 1., max: 3., step: 0.1, from: 1.3 },
+            },
+        ]
+    };
 }
 
 pub struct TerminalModule;

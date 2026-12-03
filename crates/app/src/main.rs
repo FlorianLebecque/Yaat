@@ -9,6 +9,7 @@ mod layout;
 mod registry;
 mod sessions_view;
 mod settings;
+mod settings_view;
 mod markdown;
 mod markdown_view;
 mod terminal_view;
@@ -35,7 +36,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule, &settings_view::SettingsModule],
             settings::user_path().as_deref(),
             cx,
         );
