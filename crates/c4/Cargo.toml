@@ -1,0 +1,9 @@
+[package]
+name = "scroll-c4"
+description = "Scroll's LikeC4 pipeline: parser, view computation, Graphviz layout. No GPUI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
