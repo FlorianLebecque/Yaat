@@ -9,6 +9,7 @@ mod registry;
 mod settings;
 mod markdown;
 mod markdown_view;
+mod mermaid;
 mod viewers;
 mod workspace;
 
