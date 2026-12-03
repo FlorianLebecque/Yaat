@@ -27,7 +27,7 @@ use scroll_c4::{
 };
 use scroll_ui::{
     Theme, motion,
-    theme::{fonts, metrics},
+    theme::{fonts, metrics, space},
 };
 
 use crate::{
@@ -59,6 +59,36 @@ const CROSSFADE: Duration = Duration::from_millis(220);
 const GHOST: f32 = 0.32;
 /// Space around a view's diagram inside the card it was opened from.
 const FRAME_PAD: f32 = 36.;
+/// Pixels one wheel line scrolls.
+const SCROLL_LINE: f32 = 20.;
+/// The views menu: its width and the height it scrolls past.
+const MENU_W: f32 = 300.;
+const MENU_MAX_H: f32 = 420.;
+/// Height the problem list scrolls past.
+const PROBLEMS_MAX_H: f32 = 160.;
+
+// Diagram text and its boxes, at zoom 1 (scaled by the zoom).
+/// An edge label's padding, corner radius, text size and line height.
+const EDGE_LABEL_PAD_X: f32 = 6.;
+const EDGE_LABEL_PAD_Y: f32 = 2.;
+const EDGE_LABEL_RADIUS: f32 = 4.;
+const EDGE_LABEL_SIZE: f32 = 13.;
+const EDGE_LABEL_LINE: f32 = 18.;
+/// A boundary box's title size.
+const BOX_TITLE_SIZE: f32 = 12.;
+/// A card's row gap and side padding.
+const CARD_GAP: f32 = 5.;
+const CARD_PAD_X: f32 = 18.;
+/// A card's title size and line height.
+const CARD_TITLE_SIZE: f32 = 19.;
+const CARD_TITLE_LINE: f32 = 23.;
+/// A card's `[technology]` size.
+const CARD_TECH_SIZE: f32 = 12.;
+/// A card's description size and line height.
+const CARD_DESC_SIZE: f32 = 13.5;
+const CARD_DESC_LINE: f32 = 18.;
+/// A card's "open view ›" size.
+const CARD_LINK_SIZE: f32 = 11.;
 
 struct Shown {
     view: ComputedView,
@@ -495,7 +525,7 @@ impl C4View {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(px(20.));
+        let delta = event.delta.pixel_delta(px(SCROLL_LINE));
         let (dx, dy) = (delta.x.as_f32(), delta.y.as_f32());
         let smooth = matches!(event.delta, ScrollDelta::Pixels(_));
         if event.modifiers.control || event.modifiers.platform {
@@ -589,8 +619,8 @@ impl C4View {
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
-                .px(px(8.))
-                .py(px(2.))
+                .px(px(space::S8))
+                .py(px(space::S2))
                 .rounded(px(metrics::ROW_RADIUS - 4.))
                 .cursor_pointer()
                 .text_color(t.text_muted)
@@ -608,7 +638,7 @@ impl C4View {
             .h(px(HEADER_H))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(space::S6))
             .px(px(metrics::GAP))
             .border_b_1()
             .border_color(t.hairline)
@@ -625,8 +655,8 @@ impl C4View {
                 d.child(
                     div()
                         .id("c4-problems")
-                        .px(px(8.))
-                        .py(px(2.))
+                        .px(px(space::S8))
+                        .py(px(space::S2))
                         .rounded(px(metrics::ROW_RADIUS - 4.))
                         .cursor_pointer()
                         .text_color(t.origin.agent)
@@ -657,8 +687,8 @@ impl C4View {
             .absolute()
             .top(px(HEADER_H + 4.))
             .right(px(metrics::GAP))
-            .w(px(300.))
-            .max_h(px(420.))
+            .w(px(MENU_W))
+            .max_h(px(MENU_MAX_H))
             .overflow_y_scroll()
             .p(px(metrics::ROW_INSET))
             .rounded(px(metrics::PANEL_RADIUS))
@@ -674,9 +704,9 @@ impl C4View {
                 div()
                     .id(("c4-view", i))
                     .flex()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .py(px(5.))
+                    .gap(px(space::S8))
+                    .px(px(space::S8))
+                    .py(px(space::S6))
                     .rounded(px(metrics::ROW_RADIUS))
                     .cursor_pointer()
                     .when(current, |d| d.bg(t.accent_fill))
@@ -708,10 +738,10 @@ impl C4View {
         div()
             .id("c4-problem-list")
             .flex_none()
-            .max_h(px(160.))
+            .max_h(px(PROBLEMS_MAX_H))
             .overflow_y_scroll()
             .px(px(metrics::GAP * 1.5))
-            .py(px(6.))
+            .py(px(space::S6))
             .border_t_1()
             .border_color(t.hairline)
             .font_family(fonts::CODE)
@@ -868,12 +898,12 @@ impl C4View {
                     .opacity(alpha)
                     .child(
                         div()
-                            .px(px(6. * z))
-                            .py(px(2. * z))
-                            .rounded(px(4. * z))
+                            .px(px(EDGE_LABEL_PAD_X * z))
+                            .py(px(EDGE_LABEL_PAD_Y * z))
+                            .rounded(px(EDGE_LABEL_RADIUS * z))
                             .bg(Hsla { a: 0.85, ..t.editor })
-                            .text_size(px(13. * z))
-                            .line_height(px(18. * z))
+                            .text_size(px(EDGE_LABEL_SIZE * z))
+                            .line_height(px(EDGE_LABEL_LINE * z))
                             .text_color(t.text_muted)
                             .flex()
                             .flex_col()
@@ -898,7 +928,7 @@ impl C4View {
                     .absolute()
                     .left(px(r.x + 14. * z))
                     .top(px(r.y + 10. * z))
-                    .text_size(px(12. * z))
+                    .text_size(px(BOX_TITLE_SIZE * z))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(Hsla { a: 0.9, ..colors[i] })
                     .opacity(alpha)
@@ -926,15 +956,15 @@ impl C4View {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(5. * z))
-                .px(px(18. * z))
+                .gap(px(CARD_GAP * z))
+                .px(px(CARD_PAD_X * z))
                 .pt(px(inset * z))
                 .overflow_hidden()
                 .opacity(alpha)
                 .child(
                     div()
-                        .text_size(px(19. * z))
-                        .line_height(px(23. * z))
+                        .text_size(px(CARD_TITLE_SIZE * z))
+                        .line_height(px(CARD_TITLE_LINE * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text)
                         .text_center()
@@ -942,14 +972,14 @@ impl C4View {
                         .child(n.title.clone()),
                 )
                 .when_some(n.technology.clone(), |d, tech| {
-                    d.child(div().text_size(px(12. * z)).text_color(t.text_faint).text_center().child(format!("[{tech}]")))
+                    d.child(div().text_size(px(CARD_TECH_SIZE * z)).text_color(t.text_faint).text_center().child(format!("[{tech}]")))
                 })
                 .when(z >= DETAIL_ZOOM, |d| {
                     d.when_some(n.description.clone(), |d, desc| {
                         d.child(
                             div()
-                                .text_size(px(13.5 * z))
-                                .line_height(px(18. * z))
+                                .text_size(px(CARD_DESC_SIZE * z))
+                                .line_height(px(CARD_DESC_LINE * z))
                                 .text_color(t.text_muted)
                                 .text_center()
                                 .line_clamp(4)
@@ -958,7 +988,7 @@ impl C4View {
                     })
                 })
                 .when(navigable && z >= DETAIL_ZOOM, |d| {
-                    d.child(div().text_size(px(11. * z)).text_color(t.text_muted).child("open view ›"))
+                    d.child(div().text_size(px(CARD_LINK_SIZE * z)).text_color(t.text_muted).child("open view ›"))
                 });
             if !interactive {
                 out.push(card.into_any_element());

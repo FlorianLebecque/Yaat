@@ -26,7 +26,7 @@ use scroll_ui::{
     Theme,
     components::{glass, icon_button},
     motion::{self, GLIDE_TAU, Glide},
-    theme::{fonts, metrics},
+    theme::{fonts, metrics, space},
 };
 
 use crate::{
@@ -190,7 +190,20 @@ const TAB_H: f32 = 28.;
 const TAB_GAP: f32 = 2.;
 const STRIP_PAD: f32 = metrics::ROW_INSET + 1.;
 /// Tab width beyond its title: left padding, gap, close button, right padding.
-const TAB_CHROME: f32 = 12. + 6. + 18. + 6.;
+const TAB_CHROME: f32 = space::S12 + space::S6 + TAB_CLOSE + space::S6;
+/// A tab's close button.
+const TAB_CLOSE: f32 = 18.;
+/// A tab's unsaved dot, full size (it grows in from half).
+const UNSAVED_DOT: f32 = 8.;
+/// The title bar's small text buttons (settings problems, theme switch).
+const TITLE_BUTTON_H: f32 = 24.;
+/// The theme switch's disc.
+const THEME_DISC: f32 = 10.;
+/// A resize handle's grip: length and thickness.
+const GRIP_LEN: f32 = 40.;
+const GRIP_W: f32 = 2.;
+/// A hidden dock's edge hint: thickness, and its inset from the window edge.
+const EDGE_HINT: f32 = 3.;
 /// How close to the window edge a dragged tab opens a hidden dock.
 const EDGE_ZONE: f32 = 44.;
 const SAVE_AFTER: Duration = Duration::from_millis(400);
@@ -239,7 +252,7 @@ impl Render for TabChip {
         let t = self.theme;
         div()
             .h(px(TAB_H))
-            .px(px(12.))
+            .px(px(space::S12))
             .flex()
             .items_center()
             .rounded(px(metrics::ROW_RADIUS))
@@ -254,7 +267,7 @@ impl Render for TabChip {
             .with_animation(
                 "chip-lift",
                 Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p).mt(px(6. * (1. - p))),
+                |d, p| d.opacity(p).mt(px(space::S6 * (1. - p))),
             )
     }
 }
@@ -1699,8 +1712,8 @@ impl Workspace {
                 let percent = |w: &Option<scroll_agent::LimitWindow>| w.as_ref().map(|w| w.utilization * 100.);
                 div()
                     .flex()
-                    .gap(px(12.))
-                    .text_size(px(12.))
+                    .gap(px(space::S12))
+                    .text_size(px(fonts::CAPTION))
                     .child(agent_view::gauge(t, "5h", percent(&l.five_hour)))
                     .child(agent_view::gauge(t, "Week", percent(&l.seven_day)))
             }))
@@ -1712,15 +1725,15 @@ impl Workspace {
                         .id("settings-problems")
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .h(px(24.))
+                        .gap(px(space::S6))
+                        .px(px(space::S8))
+                        .h(px(TITLE_BUTTON_H))
                         .rounded(px(metrics::ROW_RADIUS - 2.))
                         .cursor_pointer()
                         .hover(|d| d.bg(t.card_hover))
                         .text_size(px(fonts::SECONDARY))
                         .text_color(t.text_muted)
-                        .child(div().size(px(6.)).rounded_full().bg(t.origin.system))
+                        .child(div().size(px(metrics::DOT)).rounded_full().bg(t.origin.system))
                         .child(match self.settings_problems.len() {
                             1 => first.clone(),
                             n => format!("{first} (+{} more)", n - 1),
@@ -1754,9 +1767,9 @@ impl Workspace {
             .id("theme-switch")
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .h(px(24.))
+            .gap(px(space::S6))
+            .px(px(space::S8))
+            .h(px(TITLE_BUTTON_H))
             .rounded(px(metrics::ROW_RADIUS - 2.))
             .cursor_pointer()
             .hover(|d| d.bg(t.card_hover))
@@ -1764,7 +1777,7 @@ impl Workspace {
             .text_color(t.text_muted)
             .child(
                 div()
-                    .size(px(10.))
+                    .size(px(THEME_DISC))
                     .rounded_full()
                     .border_1()
                     .border_color(t.text_muted)
@@ -1817,11 +1830,11 @@ impl Workspace {
             .opacity(edge_dim)
             .w(px(width))
             .h(px(TAB_H))
-            .pl(px(12.))
-            .pr(px(6.))
+            .pl(px(space::S12))
+            .pr(px(space::S6))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(space::S6))
             .rounded(px(metrics::ROW_RADIUS))
             .cursor_pointer()
             .text_size(px(fonts::BODY))
@@ -1835,13 +1848,13 @@ impl Workspace {
             .child(
                 div()
                     .id(ElementId::NamedInteger("tab-close".into(), tab))
-                    .size(px(18.))
+                    .size(px(TAB_CLOSE))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .relative()
-                    .rounded(px(5.))
+                    .rounded(px(metrics::SMALL_RADIUS))
                     .text_color(t.text_faint)
                     .hover(|d| d.bg(t.card_hover).text_color(t.text))
                     // Unsaved: a dot in the close button's place, which the
@@ -1857,7 +1870,7 @@ impl Workspace {
                             .group_hover(group.clone(), |s| s.opacity(0.))
                             .child(
                                 div()
-                                    .size(px(4. + 4. * unsaved))
+                                    .size(px(UNSAVED_DOT * (1. + unsaved) / 2.))
                                     .rounded_full()
                                     .bg(if active { t.text } else { t.text_muted }),
                             ),
@@ -1946,7 +1959,7 @@ impl Workspace {
                     .left(px(l.x - self.strip_offset(pane_id)))
                     .w(px(l.w.value))
                     .h(px(TAB_H))
-                    .pl(px(12.))
+                    .pl(px(space::S12))
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -1978,8 +1991,8 @@ impl Workspace {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child("Scroll"))
+                .gap(px(space::S8))
+                .child(div().text_size(px(fonts::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child("Scroll"))
                 .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child("Open a file from the tree"))
                 .into_any_element(),
             None => div().into_any_element(),
@@ -2131,7 +2144,7 @@ impl Workspace {
             .child(
                 div()
                     .rounded_full()
-                    .map(|d| if vertical_bar { d.w(px(2.)).h(px(40.)) } else { d.h(px(2.)).w(px(40.)) })
+                    .map(|d| if vertical_bar { d.w(px(GRIP_W)).h(px(GRIP_LEN)) } else { d.h(px(GRIP_W)).w(px(GRIP_LEN)) })
                     .group_hover(group, |s| s.bg(t.hairline)),
             )
             .on_drag(value, move |_, _, _, cx| {
@@ -2208,9 +2221,9 @@ impl Workspace {
                     .rounded_full()
                     .bg(t.accent_fill_strong)
                     .map(|d| match side {
-                        DockSide::Left => d.left(px(3.)).top(relative(0.3)).bottom(relative(0.3)).w(px(3.)),
-                        DockSide::Right => d.right(px(3.)).top(relative(0.3)).bottom(relative(0.3)).w(px(3.)),
-                        DockSide::Bottom => d.bottom(px(gap / 2. - 1.5)).left(relative(0.35)).right(relative(0.35)).h(px(3.)),
+                        DockSide::Left => d.left(px(EDGE_HINT)).top(relative(0.3)).bottom(relative(0.3)).w(px(EDGE_HINT)),
+                        DockSide::Right => d.right(px(EDGE_HINT)).top(relative(0.3)).bottom(relative(0.3)).w(px(EDGE_HINT)),
+                        DockSide::Bottom => d.bottom(px((gap - EDGE_HINT) / 2.)).left(relative(0.35)).right(relative(0.35)).h(px(EDGE_HINT)),
                     })
                     .with_animation(
                         ElementId::NamedInteger("edge-hint".into(), side as u64),

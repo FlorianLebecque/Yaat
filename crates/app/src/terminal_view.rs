@@ -28,9 +28,15 @@ use scroll_ui::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    editor::EditorSettings,
+    editor::{CARET_W, EditorSettings},
     registry::{self, Module, Registry},
 };
+
+/// Cell size until the font is measured on first paint.
+const FALLBACK_CELL_W: f32 = 8.;
+const FALLBACK_CELL_H: f32 = 18.;
+/// Thickness of the underline cursor.
+const UNDERLINE_CURSOR_H: f32 = 2.;
 
 /// `"terminal"` settings. Font and size default to the editor's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -166,7 +172,7 @@ impl TerminalView {
             scroll: SmoothScroll::new(18.),
             follow: true,
             wheel_rest: 0.,
-            cell: gpui::size(px(8.), px(18.)),
+            cell: gpui::size(px(FALLBACK_CELL_W), px(FALLBACK_CELL_H)),
             area: Rc::default(),
             selecting: false,
         }
@@ -548,9 +554,10 @@ fn paint(
                     fill(Bounds::new(origin, cell), t.text)
                 }
                 (true, CursorStyle::Block) => continue,
-                (true, CursorStyle::Beam) => fill(Bounds::new(origin, size(px(1.5), cell.height)), t.accent),
+                (true, CursorStyle::Beam) => fill(Bounds::new(origin, size(px(CARET_W), cell.height)), t.accent),
                 (true, CursorStyle::Underline) => {
-                    fill(Bounds::new(origin + point(px(0.), cell.height - px(2.)), size(cell.width, px(2.))), t.accent)
+                    let h = px(UNDERLINE_CURSOR_H);
+                    fill(Bounds::new(origin + point(px(0.), cell.height - h), size(cell.width, h)), t.accent)
                 }
                 // Unfocused: an outline, whatever the program asked for.
                 _ => outline(Bounds::new(origin, cell), t.text_muted, gpui::BorderStyle::Solid),

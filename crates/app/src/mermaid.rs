@@ -25,7 +25,7 @@ use scroll_mermaid::{
 };
 use scroll_ui::{
     Theme,
-    theme::{fonts, metrics},
+    theme::{fonts, metrics, space},
 };
 
 /// Label text size, in points (the layout's unit).
@@ -35,6 +35,12 @@ const LINE_H: f32 = LABEL_SIZE * 1.35;
 const PAD: f32 = 4.;
 /// Layouts kept; the oldest go first.
 const KEEP: usize = 48;
+/// Height held by a diagram before its first layout lands.
+const PLACEHOLDER_H: f32 = 80.;
+/// Width of the box a label is centred in; wider than any label.
+const LABEL_BOX_W: f32 = 800.;
+/// Dash and gap of a dotted flowchart edge.
+const DOTTED: [f32; 2] = [3., 3.];
 
 enum Drawn {
     Flow(FlowLayout),
@@ -98,7 +104,7 @@ pub fn render(src: &str, theme: Theme, cx: &mut App) -> AnyElement {
     };
     match drawn {
         Some(d) => draw(&d, theme, if stale { 0.55 } else { 1. }),
-        None => div().h(px(80.)).into_any_element(),
+        None => div().h(px(PLACEHOLDER_H)).into_any_element(),
     }
 }
 
@@ -149,7 +155,7 @@ fn source_with_note(src: &str, note: &str, t: Theme) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(space::S6))
         .p(px(metrics::GAP))
         .rounded(px(metrics::ROW_RADIUS))
         .bg(t.card)
@@ -207,8 +213,8 @@ fn label(text: &str, at: (f32, f32), color: Hsla, backing: Option<Hsla>) -> AnyE
     let h = lines.len() as f32 * LINE_H;
     div()
         .absolute()
-        .left(px(at.0 - 400.))
-        .w(px(800.))
+        .left(px(at.0 - LABEL_BOX_W / 2.))
+        .w(px(LABEL_BOX_W))
         .top(px(at.1 - h / 2.))
         .h(px(h))
         .flex()
@@ -218,8 +224,8 @@ fn label(text: &str, at: (f32, f32), color: Hsla, backing: Option<Hsla>) -> AnyE
                 .flex()
                 .flex_col()
                 .items_center()
-                .px(px(3.))
-                .rounded(px(3.))
+                .px(px(space::S2))
+                .rounded(px(metrics::SMALL_RADIUS))
                 .when_some(backing, |d, b| d.bg(b))
                 .text_color(color)
                 .children(lines.into_iter().map(|l| div().whitespace_nowrap().child(l))),
@@ -401,7 +407,7 @@ fn paint_flow(l: &FlowLayout, origin: Point<Pixels>, t: Theme, window: &mut Wind
     for e in l.edges.iter().filter(|e| e.style != LineStyle::Invisible && e.points.len() >= 4) {
         let mut p = PathBuilder::stroke(px(if e.style == LineStyle::Thick { 2.5 } else { 1.25 }));
         if e.style == LineStyle::Dotted {
-            p = p.dash_array(&[px(3.), px(3.)]);
+            p = p.dash_array(&DOTTED.map(px));
         }
         p.move_to(pen.at(e.points[0].0, e.points[0].1));
         for c in e.points[1..].chunks_exact(3) {

@@ -68,8 +68,8 @@ impl ScrollArea {
             .child(
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
+                    .left(px(0.))
+                    .right(px(0.))
                     .top(px(-offset))
                     .child(content)
                     .child(canvas(move |b, _, _| content_h.set(b.size.height.as_f32()), |_, _, _, _| {}).absolute().size_full()),
@@ -113,7 +113,7 @@ pub fn glass(theme: &Theme) -> Div {
             // Top highlight: a brighter 1 px line just inside the edge.
             div()
                 .absolute()
-                .top_0()
+                .top(px(0.))
                 .left(px(metrics::PANEL_RADIUS))
                 .right(px(metrics::PANEL_RADIUS))
                 .h(px(1.))

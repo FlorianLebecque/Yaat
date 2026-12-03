@@ -11,7 +11,7 @@ use gpui::{
 };
 use scroll_ui::{
     Theme, motion,
-    theme::{fonts, metrics},
+    theme::{fonts, metrics, space},
 };
 
 const NODE_W: f32 = 220.;
@@ -19,6 +19,12 @@ const NODE_H: f32 = 74.;
 const GAP_X: f32 = 24.;
 const GAP_Y: f32 = 56.;
 const PAD: f32 = 32.;
+/// Stroke width of a parent-to-child edge.
+const EDGE_W: f32 = 1.5;
+/// How far a picked node's transcript slides in from.
+const SIDE_SLIDE: f32 = 24.;
+/// How far the panel rises as it opens.
+const RISE: f32 = 16.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum NodeState {
@@ -122,7 +128,7 @@ pub fn modal(
             for (from, to) in &edges {
                 let (from, to) = (b.origin + *from, b.origin + *to);
                 let mid = (from.y + to.y) / 2.;
-                let mut p = PathBuilder::stroke(px(1.5));
+                let mut p = PathBuilder::stroke(px(EDGE_W));
                 p.move_to(from);
                 p.cubic_bezier_to(to, point(from.x, mid), point(to.x, mid));
                 if let Ok(p) = p.build() {
@@ -151,23 +157,23 @@ pub fn modal(
             .h(px(NODE_H))
             .flex()
             .flex_col()
-            .gap(px(3.))
-            .p(px(10.))
+            .gap(px(space::S2))
+            .p(px(space::S10))
             .rounded(px(metrics::ROW_RADIUS))
             .bg(t.card)
             .border_1()
             .border_color(if selected == Some(i) { t.accent_fill_strong } else { t.hairline })
             .cursor_pointer()
             .hover(|d| d.bg(t.card_hover))
-            .text_size(px(12.))
+            .text_size(px(fonts::CAPTION))
             .on_click(move |_, window, cx| pick(i, window, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(space::S6))
                     .child({
-                        let d = div().flex_none().size(px(7.)).rounded_full().bg(dot);
+                        let d = div().flex_none().size(px(metrics::DOT)).rounded_full().bg(dot);
                         if n.state == NodeState::Running {
                             d.with_animation(
                                 ElementId::NamedInteger("graph-pulse".into(), i as u64),
@@ -185,7 +191,7 @@ pub fn modal(
             .child(
                 div()
                     .flex()
-                    .gap(px(6.))
+                    .gap(px(space::S6))
                     .text_color(t.text_muted)
                     .child(div().flex_1().min_w_0().truncate().child(n.detail.clone().unwrap_or_default()))
                     .children(n.stats.clone().map(|s| div().flex_none().text_color(t.text_faint).child(s))),
@@ -230,7 +236,7 @@ pub fn modal(
                 .flex()
                 .items_center()
                 .px(px(metrics::GAP * 1.5))
-                .py(px(10.))
+                .py(px(space::S10))
                 .border_b_1()
                 .border_color(t.hairline)
                 .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child("Agents"))
@@ -238,8 +244,8 @@ pub fn modal(
                 .child(
                     div()
                         .id("agent-graph-close")
-                        .px(px(8.))
-                        .rounded(px(4.))
+                        .px(px(space::S8))
+                        .rounded(px(metrics::SMALL_RADIUS))
                         .cursor_pointer()
                         .text_color(t.text_muted)
                         .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -252,7 +258,7 @@ pub fn modal(
             div().flex_1().min_w_0().h_full().border_l_1().border_color(t.hairline).child(s).with_animation(
                 ElementId::NamedInteger("graph-side".into(), selected.unwrap_or(0) as u64),
                 Animation::new(motion::OPEN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p).ml(px(24. * (1. - p))),
+                |d, p| d.opacity(p).ml(px(SIDE_SLIDE * (1. - p))),
             )
         })))
         // Rises into place as the scrim fades in; sinks back as it closes.
@@ -262,7 +268,7 @@ pub fn modal(
                 .with_easing(move |p| if closing { motion::emph_accel()(p) } else { motion::emph_decel()(p) }),
             move |d, p| {
                 let shown = if closing { 1. - p } else { p };
-                d.mt(px(16. * (1. - shown)))
+                d.mt(px(RISE * (1. - shown)))
             },
         );
 

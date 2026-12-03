@@ -27,7 +27,7 @@ use scroll_ui::{
     Theme,
     components::ScrollArea,
     motion::{self, Reveal},
-    theme::{fonts, metrics},
+    theme::{fonts, metrics, space},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -179,14 +179,19 @@ fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla) -> gpui::Stat
     div()
         .id(id)
         .flex_none()
-        .size(px(26.))
+        .size(px(metrics::ROW_H))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
         .cursor_pointer()
-        .child(gpui::svg().data(icon).size(px(15.)).text_color(color))
+        .child(gpui::svg().data(icon).size(px((metrics::ROW_H * metrics::ICON_SCALE).round())).text_color(color))
 }
+
+/// A gauge's bar width.
+const GAUGE_W: f32 = 30.;
+/// A gauge's bar height.
+const GAUGE_H: f32 = 4.;
 
 /// A labelled bar for a percentage; "–" while unknown.
 pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
@@ -195,15 +200,15 @@ pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
     div()
         .flex()
         .items_center()
-        .gap(px(5.))
+        .gap(px(space::S4))
         .child(div().text_color(t.text_faint).child(label))
         .child(
             div()
-                .w(px(30.))
-                .h(px(4.))
+                .w(px(GAUGE_W))
+                .h(px(GAUGE_H))
                 .rounded_full()
                 .bg(t.card)
-                .child(div().h_full().rounded_full().w(px(30. * v as f32 / 100.)).bg(color)),
+                .child(div().h_full().rounded_full().w(px(GAUGE_W * v as f32 / 100.)).bg(color)),
         )
         .child(div().text_color(t.text_muted).child(match value {
             Some(v) => format!("{v:.0}\u{202f}%"),
@@ -854,7 +859,7 @@ impl AgentView {
                     None if task.status == TaskStatus::Running => "The output shows when the command ends.".into(),
                     None => "No output.".into(),
                 };
-                vec![div().font_family(fonts::CODE).text_size(px(12.)).text_color(t.text_muted).child(text).into_any_element()]
+                vec![div().font_family(fonts::CODE).text_size(px(fonts::CAPTION)).text_color(t.text_muted).child(text).into_any_element()]
             }
             _ => {
                 let parent = task.and_then(|t| t.tool_use_id.clone());
@@ -869,7 +874,7 @@ impl AgentView {
             .p(px(metrics::GAP * 1.5))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(space::S10))
             .when(body.is_empty(), |d| d.child(div().text_color(t.text_faint).child("Nothing yet.")))
             .children(body)
             .into_any_element()
@@ -1222,8 +1227,8 @@ impl AgentView {
         let t = self.theme;
         let mode = div()
             .id("permission-mode")
-            .px(px(6.))
-            .rounded(px(4.))
+            .px(px(space::S6))
+            .rounded(px(metrics::SMALL_RADIUS))
             .cursor_pointer()
             .bg(t.card)
             .hover(|d| d.bg(t.card_hover))
@@ -1233,8 +1238,8 @@ impl AgentView {
         let running = self.tasks.iter().filter(|t| t.status == TaskStatus::Running).count();
         let agents = div()
             .id("open-agent-graph")
-            .px(px(6.))
-            .rounded(px(4.))
+            .px(px(space::S6))
+            .rounded(px(metrics::SMALL_RADIUS))
             .cursor_pointer()
             .bg(t.card)
             .hover(|d| d.bg(t.card_hover))
@@ -1253,14 +1258,14 @@ impl AgentView {
             };
             div()
                 .flex()
-                .gap(px(5.))
+                .gap(px(space::S4))
                 .child(div().text_color(t.text_faint).child("Cache"))
                 .child(div().text_color(color).child(text))
         });
         let compacted = (self.compactions > 0).then(|| {
             div()
                 .flex()
-                .gap(px(5.))
+                .gap(px(space::S4))
                 .child(div().text_color(t.text_faint).child("Compacted"))
                 .child(div().text_color(t.text_muted).child(format!("×{}", self.compactions)))
         });
@@ -1269,17 +1274,17 @@ impl AgentView {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(12.))
-            .gap_y(px(4.))
+            .gap_x(px(space::S12))
+            .gap_y(px(space::S4))
             .px(px(metrics::GAP * 1.5))
-            .py(px(8.))
-            .text_size(px(12.))
+            .py(px(space::S8))
+            .text_size(px(fonts::CAPTION))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .child(div().size(px(7.)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
+                    .gap(px(space::S6))
+                    .child(div().size(px(metrics::DOT)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
                     .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| "Claude".into()))),
             )
             .child(mode)
@@ -1305,7 +1310,7 @@ impl AgentView {
             })
             .collect();
         let dot = |state: ToolState| {
-            div().flex_none().size(px(6.)).rounded_full().bg(match state {
+            div().flex_none().size(px(metrics::DOT)).rounded_full().bg(match state {
                 ToolState::Running => t.accent,
                 ToolState::Done => t.text_faint,
                 ToolState::Failed => t.warning,
@@ -1331,7 +1336,7 @@ impl AgentView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(space::S6))
                 .min_w_0()
                 .child(dot(state))
                 .child(div().flex_none().text_color(t.text_muted).child(name))
@@ -1340,14 +1345,14 @@ impl AgentView {
         div()
             .flex()
             .flex_col()
-            .gap(px(3.))
+            .gap(px(space::S4))
             .text_size(px(fonts::SECONDARY))
             .child(
                 row(state, label, detail)
                     .id(ElementId::NamedInteger("steps".into(), id))
-                    .px(px(6.))
-                    .py(px(3.))
-                    .mx(px(-6.))
+                    .px(px(space::S6))
+                    .py(px(space::S4))
+                    .mx(px(-space::S6))
                     .rounded(px(metrics::ROW_RADIUS - 2.))
                     .cursor_pointer()
                     .hover(|d| d.bg(t.card))
@@ -1362,14 +1367,14 @@ impl AgentView {
                     })),
             )
             .when(open, |d| {
-                d.child(div().flex().flex_col().gap(px(4.)).pl(px(13.)).children(tools.iter().map(|(name, summary, state, output)| {
+                d.child(div().flex().flex_col().gap(px(space::S4)).pl(px(metrics::DOT + space::S6)).children(tools.iter().map(|(name, summary, state, output)| {
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(1.))
                         .child(row(*state, name.to_string(), summary.to_string()))
                         .when_some((*output).clone(), |d, out| {
-                            d.child(div().pl(px(13.)).truncate().font_family(fonts::CODE).text_color(t.text_faint).child(out))
+                            d.child(div().pl(px(metrics::DOT + space::S6)).truncate().font_family(fonts::CODE).text_color(t.text_faint).child(out))
                         })
                 })))
             })
@@ -1401,11 +1406,11 @@ impl AgentView {
         let e = &self.entries[ix];
         let body: AnyElement = match &e.kind {
             EntryKind::User(text, files) => div()
-                .ml(px(32.))
+                .ml(px(space::S24 + space::S8))
                 .p(px(metrics::GAP))
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(space::S6))
                 .rounded(px(metrics::ROW_RADIUS))
                 .bg(t.card)
                 .text_color(t.text)
@@ -1439,9 +1444,9 @@ impl AgentView {
                     .id(ElementId::NamedInteger("subagent-card".into(), e.id))
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
-                    .px(px(10.))
-                    .py(px(8.))
+                    .gap(px(space::S4))
+                    .px(px(space::S10))
+                    .py(px(space::S8))
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(t.card)
                     .border_1()
@@ -1454,8 +1459,8 @@ impl AgentView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(7.))
-                            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                            .gap(px(space::S6))
+                            .child(div().flex_none().size(px(metrics::DOT)).rounded_full().bg(dot))
                             .child(div().flex_none().text_color(t.text_faint).child(node.kind))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(t.text).child(node.title))
                             .child(div().flex_1())
@@ -1464,7 +1469,7 @@ impl AgentView {
                     )
                     .children(node.detail.map(|d| {
                         let first = d.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
-                        div().pl(px(13.)).truncate().text_color(t.text_muted).child(first)
+                        div().pl(px(metrics::DOT + space::S6)).truncate().text_color(t.text_muted).child(first)
                     }))
                     .into_any_element()
             }
@@ -1472,9 +1477,9 @@ impl AgentView {
             EntryKind::Edit { path, added, removed } => div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .py(px(6.))
+                .gap(px(space::S8))
+                .px(px(space::S8))
+                .py(px(space::S6))
                 .rounded(px(metrics::ROW_RADIUS))
                 .bg(t.accent_fill)
                 .text_size(px(fonts::SECONDARY))
@@ -1490,9 +1495,9 @@ impl AgentView {
                     div()
                         .id(id)
                         .flex()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .py(px(3.))
+                        .gap(px(space::S6))
+                        .px(px(space::S10))
+                        .py(px(space::S4))
                         .rounded(px(metrics::ROW_RADIUS - 2.))
                         .border_1()
                         .border_color(if picked { t.accent_fill_strong } else { t.hairline })
@@ -1509,7 +1514,7 @@ impl AgentView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .gap(px(space::S10))
                     .p(px(metrics::GAP))
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(if pending { t.glass_raised } else { t.card })
@@ -1519,12 +1524,12 @@ impl AgentView {
                     .children(questions.iter().enumerate().map(|(qi, q)| {
                         let title = div()
                             .flex()
-                            .gap(px(6.))
+                            .gap(px(space::S6))
                             .child(div().text_color(t.text_faint).child(q.header.clone()))
                             .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(q.question.clone()));
                         if !pending {
                             let answer = q.answer(cx).unwrap_or_else(|| "–".into());
-                            return div().flex().flex_col().gap(px(2.)).child(title).child(div().text_color(t.text_muted).child(answer));
+                            return div().flex().flex_col().gap(px(space::S2)).child(title).child(div().text_color(t.text_muted).child(answer));
                         }
                         let options = q.options.iter().enumerate().map(|(oi, (label, description))| {
                             chip(format!("q-{}-{qi}-{oi}", e.id).into(), q.picked[oi])
@@ -1537,13 +1542,13 @@ impl AgentView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
+                            .gap(px(space::S6))
                             .child(title)
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
-                                    .gap(px(6.))
+                                    .gap(px(space::S6))
                                     .children(options)
                                     .child(
                                         chip(format!("q-{}-{qi}-other", e.id).into(), q.other.is_some())
@@ -1568,12 +1573,12 @@ impl AgentView {
                         d.child(
                             div()
                                 .flex()
-                                .gap(px(6.))
+                                .gap(px(space::S6))
                                 .child(
                                     div()
                                         .id(ElementId::NamedInteger("q-send".into(), e.id))
-                                        .px(px(12.))
-                                        .py(px(4.))
+                                        .px(px(space::S12))
+                                        .py(px(space::S4))
                                         .rounded(px(metrics::ROW_RADIUS - 2.))
                                         .bg(if complete { t.accent_fill_strong } else { t.card })
                                         .text_color(if complete { t.text } else { t.text_faint })
@@ -1584,8 +1589,8 @@ impl AgentView {
                                 .child(
                                     div()
                                         .id(ElementId::NamedInteger("q-decline".into(), e.id))
-                                        .px(px(12.))
-                                        .py(px(4.))
+                                        .px(px(space::S12))
+                                        .py(px(space::S4))
                                         .rounded(px(metrics::ROW_RADIUS - 2.))
                                         .cursor_pointer()
                                         .bg(t.card)
@@ -1606,9 +1611,9 @@ impl AgentView {
                     div()
                         .id(ElementId::NamedInteger(id.into(), e.id))
                         .flex()
-                        .gap(px(6.))
-                        .px(px(12.))
-                        .py(px(4.))
+                        .gap(px(space::S6))
+                        .px(px(space::S12))
+                        .py(px(space::S4))
                         .rounded(px(metrics::ROW_RADIUS - 2.))
                         .cursor_pointer()
                         .bg(if primary { t.accent_fill_strong } else { t.card })
@@ -1628,7 +1633,7 @@ impl AgentView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(space::S8))
                     .p(px(metrics::GAP))
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(if pending { t.glass_raised } else { t.card })
@@ -1638,7 +1643,7 @@ impl AgentView {
                     .child(
                         div()
                             .flex()
-                            .gap(px(6.))
+                            .gap(px(space::S6))
                             .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(format!("Allow {tool}?")))
                             .when_some(status, |d, s| d.child(div().flex_1()).child(div().text_color(t.text_faint).child(s))),
                     )
@@ -1648,7 +1653,7 @@ impl AgentView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(space::S6))
                                 .child(button("allow", "Allow", "alt-y", true, PermState::Allowed))
                                 .when(!always.is_empty(), |d| d.child(button("always", "Always", "alt-a", false, PermState::AlwaysAllowed)))
                                 .child(button("deny", "Deny", "alt-n", false, PermState::Denied))
@@ -1662,12 +1667,12 @@ impl AgentView {
             }
         };
         div()
-            .when(e.parent.is_some(), |d| d.ml(px(10.)).pl(px(10.)).border_l_1().border_color(t.hairline))
+            .when(e.parent.is_some(), |d| d.ml(px(space::S10)).pl(px(space::S10)).border_l_1().border_color(t.hairline))
             .child(body)
             .with_animation(
                 ElementId::NamedInteger("entry-in".into(), e.id),
                 Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p).mt(px(4. * (1. - p))),
+                |d, p| d.opacity(p).mt(px(space::S4 * (1. - p))),
             )
             .into_any_element()
     }
@@ -1683,7 +1688,7 @@ impl AgentView {
         let secs = self.busy_since.map_or(0, |s| s.elapsed().as_secs());
         let elapsed = if secs < 60 { format!("{secs}s") } else { format!("{}m {:02}s", secs / 60, secs % 60) };
         const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 6"><circle cx="3" cy="3" r="3"/></svg>"#;
-        let dot = gpui::svg().data(DOT).flex_none().size(px(6.)).text_color(if waiting { t.warning } else { t.accent });
+        let dot = gpui::svg().data(DOT).flex_none().size(px(metrics::DOT)).text_color(if waiting { t.warning } else { t.accent });
         // Working breathes; waiting on the user holds still. The breath runs in the
         // GPU scene (drawn once, then only moved): no view re-renders for it.
         let dot = if waiting {
@@ -1702,7 +1707,7 @@ impl AgentView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(space::S6))
                 .text_size(px(fonts::SECONDARY))
                 .child(dot)
                 .child(div().text_color(t.text_muted).child(label))
@@ -1720,9 +1725,9 @@ impl AgentView {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(space::S4))
                 .mx(px(metrics::GAP))
-                .text_size(px(12.))
+                .text_size(px(fonts::CAPTION))
                 .children(self.background.iter().enumerate().map(|(i, task)| {
                     let id = task.task_id.clone();
                     let kind = if task.task_type == "local_agent" { "Subagent" } else { "Background" };
@@ -1733,12 +1738,12 @@ impl AgentView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
+                        .gap(px(space::S6))
+                        .px(px(space::S8))
+                        .py(px(space::S4))
                         .rounded(px(metrics::ROW_RADIUS))
                         .bg(t.card)
-                        .child(div().size(px(6.)).rounded_full().bg(t.accent))
+                        .child(div().size(px(metrics::DOT)).rounded_full().bg(t.accent))
                         .child(div().text_color(t.text_muted).child(kind))
                         .child(div().flex_1().min_w_0().truncate().text_color(t.text_faint).child(match activity {
                             Some(a) => format!("{} · {a}", task.description),
@@ -1748,8 +1753,8 @@ impl AgentView {
                         .child(
                             div()
                                 .id(ElementId::NamedInteger("stop-task".into(), i as u64))
-                                .px(px(6.))
-                                .rounded(px(4.))
+                                .px(px(space::S6))
+                                .rounded(px(metrics::SMALL_RADIUS))
                                 .cursor_pointer()
                                 .text_color(t.text_faint)
                                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -1763,13 +1768,13 @@ impl AgentView {
     /// File chips: a prompt's attachments (removable), or the files a sent one carried.
     fn render_files(&self, names: impl Iterator<Item = SharedString>, removable: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        div().flex().flex_wrap().gap(px(4.)).text_size(px(fonts::SECONDARY)).children(names.enumerate().map(|(i, name)| {
+        div().flex().flex_wrap().gap(px(space::S4)).text_size(px(fonts::SECONDARY)).children(names.enumerate().map(|(i, name)| {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .px(px(8.))
-                .py(px(2.))
+                .gap(px(space::S6))
+                .px(px(space::S8))
+                .py(px(space::S2))
                 .rounded(px(metrics::ROW_RADIUS - 2.))
                 .bg(t.accent_fill)
                 .text_color(t.text_muted)
@@ -1802,7 +1807,7 @@ impl AgentView {
             .m(px(metrics::GAP))
             .flex()
             .items_end()
-            .gap(px(8.))
+            .gap(px(space::S8))
             .child(
                 div()
                     .id("prompt-box")
@@ -1816,7 +1821,7 @@ impl AgentView {
                     // Files dropped from a file manager attach like pasted ones.
                     .drag_over::<ExternalPaths>(move |d, _, _, _| d.border_color(t.accent))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_paths(paths.paths(), cx)))
-                    .when(!files.is_empty(), |d| d.child(div().pt(px(8.)).child(self.render_files(files.into_iter(), Some("unattach"), cx))))
+                    .when(!files.is_empty(), |d| d.child(div().pt(px(space::S8)).child(self.render_files(files.into_iter(), Some("unattach"), cx))))
                     .child(self.prompt.clone())
                     // Attach on the left; stop (while a turn runs) and send on the right.
                     // Sending during a turn queues the prompt; stop interrupts the turn.
@@ -1824,8 +1829,8 @@ impl AgentView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.))
-                            .pb(px(6.))
+                            .gap(px(space::S4))
+                            .pb(px(space::S6))
                             .child(
                                 icon_button("attach", ATTACH, t.text_muted)
                                     .hover(|d| d.bg(t.card_hover))
@@ -1836,7 +1841,7 @@ impl AgentView {
                                 div()
                                     .id("send-stop")
                                     .flex_none()
-                                    .size(px(26.))
+                                    .size(px(metrics::ROW_H))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1889,7 +1894,7 @@ impl Render for AgentView {
                             .py(px(metrics::GAP))
                             .flex()
                             .flex_col()
-                            .gap(px(10.))
+                            .gap(px(space::S10))
                             .when(entries.is_empty(), |d| {
                                 d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(
                                     "Claude Code works in this project. Its edits show in the editor as changes to keep or revert.",

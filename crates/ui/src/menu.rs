@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
-use crate::{Theme, motion, theme::fonts};
+use crate::{Theme, motion, theme::{fonts, space}};
 
 pub const ROW_H: f32 = 26.;
 const INSET: f32 = 4.;
@@ -20,6 +20,8 @@ const ROW_RADIUS: f32 = RADIUS - INSET;
 const MIN_W: f32 = 220.;
 /// How far from the window edge a menu keeps.
 const MARGIN: f32 = 8.;
+/// The backdrop's side: larger than any window.
+const BACKDROP: f32 = 100_000.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuRow {
@@ -111,10 +113,10 @@ impl Menu {
             .id(ix)
             .relative()
             .h(px(ROW_H))
-            .px(px(10.))
+            .px(px(space::S10))
             .flex()
             .items_center()
-            .gap(px(24.))
+            .gap(px(space::S24))
             .rounded(px(ROW_RADIUS))
             .text_color(if row.enabled { t.text } else { t.text_faint })
             .when(lit, |d| d.bg(t.accent_fill))
@@ -143,8 +145,8 @@ pub fn backdrop(top: Pixels, on_dismiss: Rc<dyn Fn(&mut Window, &mut App)>) -> A
             div()
                 .id("menu-backdrop")
                 .mt(top)
-                .w(px(100_000.))
-                .h(px(100_000.))
+                .w(px(BACKDROP))
+                .h(px(BACKDROP))
                 .occlude()
                 .on_mouse_down(gpui::MouseButton::Left, {
                     let on_dismiss = on_dismiss.clone();
@@ -214,6 +216,9 @@ mod tests {
 
     use super::*;
 
+    /// The test submenu's side.
+    const SUB: f32 = 200.;
+
     fn pt(x: f32, y: f32) -> Point<Pixels> {
         point(px(x), px(y))
     }
@@ -221,7 +226,7 @@ mod tests {
     #[test]
     fn safe_zone_covers_the_way_to_the_submenu() {
         // Left the row at (100, 50); the submenu spans x 200..400, y 30..230.
-        let sub = bounds(pt(200., 30.), size(px(200.), px(200.)));
+        let sub = bounds(pt(200., 30.), size(px(SUB), px(SUB)));
         let from = pt(100., 50.);
         // Heading diagonally down toward the submenu: safe.
         assert!(in_safe_zone(from, sub, pt(150., 90.)));
@@ -237,7 +242,7 @@ mod tests {
     #[test]
     fn safe_zone_works_for_a_submenu_flipped_left() {
         // The submenu opened on the left (no room on the right).
-        let sub = bounds(pt(0., 30.), size(px(200.), px(200.)));
+        let sub = bounds(pt(0., 30.), size(px(SUB), px(SUB)));
         let from = pt(300., 50.);
         assert!(in_safe_zone(from, sub, pt(250., 90.)));
         assert!(!in_safe_zone(from, sub, pt(320., 90.)));
