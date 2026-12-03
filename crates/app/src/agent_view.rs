@@ -6,16 +6,17 @@
 use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, FontWeight, Hsla, ScrollHandle, ScrollEvent, SharedString,
-    Subscription, Window, div, point, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, FontWeight, Hsla, ScrollEvent, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use scroll_agent::{
-    AgentEvent, AgentSession, FileEdit, PermissionDecision, RateLimits, TaskInfo,
+    AgentEvent, AgentSession, Attachment, AttachmentContent, FileEdit, PermissionDecision, RateLimits, TaskInfo,
     claude::{ClaudeConfig, ClaudeSession},
 };
 use scroll_ui::{
     Theme,
+    components::ScrollArea,
     motion::{self, Reveal},
     theme::{fonts, metrics},
 };
@@ -51,7 +52,8 @@ enum PermState {
 }
 
 enum EntryKind {
-    User(SharedString),
+    /// A prompt and the names of the files sent with it.
+    User(SharedString, Vec<SharedString>),
     /// A reply, shown at an even pace as it streams.
     /// Rendered as Markdown; `doc` is parsed from `text` whenever it grows.
     Assistant { text: String, doc: Doc, reveal: Reveal },
@@ -81,18 +83,28 @@ pub struct AgentView {
     permissions: HashMap<String, usize>,
     background: Vec<TaskInfo>,
     busy: bool,
+    /// What the main thread is doing while busy: "Thinking", "Writing", "Running Bash"…
+    activity: SharedString,
+    /// When the current turn started, for the elapsed time.
+    busy_since: Option<Instant>,
+    /// Redraws once a second while busy; replaced (so cancelled) each turn.
+    _clock: Option<gpui::Task<()>>,
     cost_usd: f64,
     context_percent: Option<f64>,
     limits: RateLimits,
     /// The prompt: the same text field as a file tab, in prompt mode.
     prompt: Entity<Editor>,
+    /// Files pasted or dropped on the prompt, sent with it.
+    attachments: Vec<Attachment>,
     _prompt_events: Subscription,
-    scroll: ScrollHandle,
+    scroll: ScrollArea,
     /// The transcript keeps its end in view; scrolling up stops that,
     /// scrolling back to the end resumes it.
     follow: bool,
     /// The reply entry each thread (main, or a subagent's tool-use id) is streaming into.
     streaming: HashMap<Option<String>, usize>,
+    /// Runs of steps shown in full, by their first entry's id.
+    expanded: std::collections::HashSet<u64>,
     /// Content changed: look at the new layout on the next frame.
     measure: bool,
     /// The last frame something moved on.
@@ -123,6 +135,8 @@ impl AgentView {
             EditorEvent::Submit => this.submit(cx),
             EditorEvent::Cancel if this.busy => this.stop(cx),
             EditorEvent::Cancel => {}
+            EditorEvent::PasteImage(image) => this.attach_image(image, cx),
+            EditorEvent::PasteFiles(paths) => this.attach_paths(paths, cx),
         });
         Self {
             root,
@@ -135,14 +149,19 @@ impl AgentView {
             permissions: HashMap::new(),
             background: Vec::new(),
             busy: false,
+            activity: THINKING.into(),
+            busy_since: None,
+            _clock: None,
             cost_usd: 0.,
             context_percent: None,
             limits: RateLimits::default(),
             prompt,
+            attachments: Vec::new(),
             _prompt_events: prompt_events,
-            scroll: ScrollHandle::new(),
+            scroll: ScrollArea::new(20.),
             follow: true,
             streaming: HashMap::new(),
+            expanded: Default::default(),
             measure: false,
             last_frame: None,
             theme,
@@ -160,8 +179,7 @@ impl AgentView {
     }
 
     fn near_bottom(&self) -> bool {
-        let (offset, max) = (self.scroll.offset().y.as_f32(), self.scroll.max_offset().y.as_f32());
-        -offset >= max - 48.
+        self.scroll.scroll.target() >= self.scroll.max() - 48.
     }
 
     fn start(&mut self, cx: &mut Context<Self>) -> anyhow::Result<ClaudeSession> {
@@ -181,18 +199,47 @@ impl AgentView {
         Ok(session)
     }
 
+    /// Attaches files pasted or dropped on the prompt. What can't be sent as a
+    /// file (a folder, a binary) goes in the text as its path, for the agent to read.
+    fn attach_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        for path in paths {
+            match load_attachment(path) {
+                Some(a) => self.attachments.push(a),
+                None => {
+                    let text = format!("{} ", path.display());
+                    self.prompt.update(cx, |p, cx| p.insert(&text, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn attach_image(&mut self, image: &gpui::Image, cx: &mut Context<Self>) {
+        self.attachments.push(Attachment {
+            name: "Pasted image".into(),
+            content: AttachmentContent::Image { media_type: image.format.mime_type().into(), data: image.bytes.clone() },
+        });
+        cx.notify();
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         let text = self.prompt.read(cx).text(cx).trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
+        let attachments = std::mem::take(&mut self.attachments);
         self.prompt.update(cx, |p, cx| p.clear(cx));
-        if !self.entries.iter().any(|e| matches!(e.kind, EntryKind::User(_))) {
-            cx.emit(AgentViewEvent::Titled(text.clone().into()));
+        if !self.entries.iter().any(|e| matches!(e.kind, EntryKind::User(..))) {
+            let title = if text.is_empty() { attachments[0].name.clone() } else { text.clone() };
+            cx.emit(AgentViewEvent::Titled(title.into()));
         }
-        self.push(None, EntryKind::User(text.clone().into()));
-        match self.start(cx).and_then(|s| s.prompt(&text)) {
-            Ok(()) => self.busy = true,
+        let files = attachments.iter().map(|a| SharedString::from(a.name.clone())).collect();
+        self.push(None, EntryKind::User(text.clone().into(), files));
+        match self.start(cx).and_then(|s| s.prompt(&text, &attachments)) {
+            Ok(()) => {
+                self.activity = THINKING.into();
+                self.set_busy(cx);
+            }
             Err(e) => {
                 self.push(None, EntryKind::Notice(format!("Could not start Claude Code: {e}").into()));
             }
@@ -200,6 +247,27 @@ impl AgentView {
         self.follow = true;
         self.measure = true;
         cx.notify();
+    }
+
+    /// A turn started: time it, redrawing once a second for the elapsed time
+    /// until it ends (not every frame).
+    fn set_busy(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.busy_since = Some(Instant::now());
+        self._clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let ticking = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.busy
+                    })
+                    .unwrap_or(false);
+                if !ticking {
+                    break;
+                }
+            }
+        }));
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
@@ -233,6 +301,26 @@ impl AgentView {
     }
 
     fn on_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
+        // What the main thread is up to; a subagent's work shows in its own entries.
+        let doing: Option<SharedString> = match &event {
+            AgentEvent::TextDelta { parent: None, .. } => Some("Writing".into()),
+            AgentEvent::ToolCall { name, parent: None, .. } if name != "ToolSearch" => {
+                Some(format!("Running {}", tool_label(name)).into())
+            }
+            AgentEvent::Text { parent: None, .. }
+            | AgentEvent::Thinking { parent: None }
+            | AgentEvent::ToolResult { parent: None, .. }
+            | AgentEvent::Status(None) => Some(THINKING.into()),
+            AgentEvent::Status(Some(s)) => Some(capitalize(s).into()),
+            _ => None,
+        };
+        if let Some(doing) = doing {
+            self.activity = doing;
+            // Background work can start a turn on its own; a status can come between turns.
+            if !self.busy && !matches!(event, AgentEvent::Status(_)) {
+                self.set_busy(cx);
+            }
+        }
         match event {
             AgentEvent::SessionInfo(info) => {
                 let first = self.session_id.is_none();
@@ -386,18 +474,12 @@ impl AgentView {
                 }
             }
         }
-        if self.follow {
-            let max = self.scroll.max_offset().y.as_f32();
-            let offset = self.scroll.offset();
-            let y = -offset.y.as_f32();
-            if max - y > 0.5 && !reduce {
-                let y = y + (max - y) * (1. - (-dt / motion::GLIDE_TAU).exp());
-                self.scroll.set_offset(point(offset.x, px(-y)));
-                moving = true;
-            } else if y != max {
-                self.scroll.set_offset(point(offset.x, px(-max)));
-            }
+        // The same glide as every other view; following keeps its target at the end.
+        self.scroll.scroll.set_max(self.scroll.max());
+        if self.follow && self.scroll.scroll.target() != self.scroll.max() {
+            self.scroll.scroll.glide_to(self.scroll.max(), now);
         }
+        self.scroll.tick(window, reduce);
         if moving || std::mem::take(&mut self.measure) {
             self.last_frame = Some(now);
             window.request_animation_frame();
@@ -453,17 +535,108 @@ impl AgentView {
             .child(gauge("Week", self.limits.seven_day.as_ref().map(|w| w.utilization * 100.)))
     }
 
-    fn render_entry(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// A run of tool calls between replies, as one quiet line: what runs now,
+    /// or how many steps ran. Clicking it lists them. The replies are the
+    /// conversation; the steps are how the agent got there.
+    fn render_steps(&self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let id = self.entries[range.start].id;
+        let open = self.expanded.contains(&id);
+        let tools: Vec<_> = self.entries[range]
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntryKind::Tool { name, summary, state, output } => Some((name, summary, *state, output)),
+                _ => None,
+            })
+            .collect();
+        let dot = |state: ToolState| {
+            div().flex_none().size(px(6.)).rounded_full().bg(match state {
+                ToolState::Running => t.accent,
+                ToolState::Done => t.text_faint,
+                ToolState::Failed => t.warning,
+            })
+        };
+        let running = tools.iter().rev().find(|x| x.2 == ToolState::Running);
+        let failed = tools.iter().any(|x| x.2 == ToolState::Failed);
+        let (state, label, detail): (ToolState, String, String) = match running {
+            Some((name, summary, ..)) => (ToolState::Running, name.to_string(), summary.to_string()),
+            None => {
+                let mut names: Vec<&str> = Vec::new();
+                for (name, ..) in &tools {
+                    if !names.contains(&name.as_ref()) {
+                        names.push(name);
+                    }
+                }
+                let n = tools.len();
+                let state = if failed { ToolState::Failed } else { ToolState::Done };
+                (state, format!("{n} step{}", if n == 1 { "" } else { "s" }), names.join(", "))
+            }
+        };
+        let row = |state, name: String, summary: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .min_w_0()
+                .child(dot(state))
+                .child(div().flex_none().text_color(t.text_muted).child(name))
+                .child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_faint).child(summary))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .text_size(px(fonts::SECONDARY))
+            .child(
+                row(state, label, detail)
+                    .id(ElementId::NamedInteger("steps".into(), id))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .mx(px(-6.))
+                    .rounded(px(metrics::ROW_RADIUS - 2.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.card))
+                    .child(div().flex_1())
+                    .child(div().flex_none().text_color(t.text_faint).child(if open { "Hide" } else { "Show" }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(&id) {
+                            this.expanded.insert(id);
+                        }
+                        this.measure = true;
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| {
+                d.child(div().flex().flex_col().gap(px(4.)).pl(px(13.)).children(tools.iter().map(|(name, summary, state, output)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(row(*state, name.to_string(), summary.to_string()))
+                        .when_some((*output).clone(), |d, out| {
+                            d.child(div().pl(px(13.)).truncate().font_family(fonts::CODE).text_color(t.text_faint).child(out))
+                        })
+                })))
+            })
+            .into_any_element()
+    }
+
+    /// One entry; a tool call stands for the run of them up to `steps_end`.
+    fn render_entry(&self, ix: usize, steps_end: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let e = &self.entries[ix];
         let body: AnyElement = match &e.kind {
-            EntryKind::User(text) => div()
+            EntryKind::User(text, files) => div()
                 .ml(px(32.))
                 .p(px(metrics::GAP))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
                 .rounded(px(metrics::ROW_RADIUS))
                 .bg(t.card)
                 .text_color(t.text)
-                .child(text.clone())
+                .when(!files.is_empty(), |d| d.child(self.render_files(files.iter().cloned(), None, cx)))
+                .when(!text.is_empty(), |d| d.child(text.clone()))
                 .into_any_element(),
             // Laid out whole, unrevealed text hidden: lines don't reflow as words surface.
             EntryKind::Assistant { text, doc, reveal } => markdown::render(
@@ -480,36 +653,7 @@ impl AgentView {
             EntryKind::Notice(text) => {
                 div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(text.clone()).into_any_element()
             }
-            EntryKind::Tool { name, summary, state, output } => {
-                let mark = match state {
-                    ToolState::Running => div().size(px(6.)).rounded_full().bg(t.accent),
-                    ToolState::Done => div().size(px(6.)).rounded_full().bg(t.text_faint),
-                    ToolState::Failed => div().size(px(6.)).rounded_full().bg(t.warning),
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(metrics::ROW_RADIUS))
-                    .border_1()
-                    .border_color(t.hairline)
-                    .text_size(px(fonts::SECONDARY))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .child(mark)
-                            .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(name.clone()))
-                            .child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_faint).child(summary.clone())),
-                    )
-                    .when_some(output.clone(), |d, out| {
-                        d.child(div().pl(px(13.)).truncate().font_family(fonts::CODE).text_color(t.text_faint).child(out))
-                    })
-                    .into_any_element()
-            }
+            EntryKind::Tool { .. } => self.render_steps(ix..steps_end, cx),
             EntryKind::Edit { path, added, removed } => div()
                 .flex()
                 .items_center()
@@ -587,6 +731,44 @@ impl AgentView {
             .into_any_element()
     }
 
+    /// While a turn runs: what the agent is doing and for how long, under the last entry.
+    fn render_activity(&self) -> Option<impl IntoElement> {
+        if !self.busy {
+            return None;
+        }
+        let t = self.theme;
+        let waiting = self.entries.iter().any(|e| matches!(e.kind, EntryKind::Permission { state: PermState::Pending, .. }));
+        let label = if waiting { "Waiting for you".into() } else { self.activity.clone() };
+        let secs = self.busy_since.map_or(0, |s| s.elapsed().as_secs());
+        let elapsed = if secs < 60 { format!("{secs}s") } else { format!("{}m {:02}s", secs / 60, secs % 60) };
+        const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 6"><circle cx="3" cy="3" r="3"/></svg>"#;
+        let dot = gpui::svg().data(DOT).flex_none().size(px(6.)).text_color(if waiting { t.warning } else { t.accent });
+        // Working breathes; waiting on the user holds still. The breath runs in the
+        // GPU scene (drawn once, then only moved): no view re-renders for it.
+        let dot = if waiting {
+            dot
+        } else {
+            dot.with_timed_transformation(
+                gpui::TimedTransformation::new(std::time::Duration::from_millis(1400))
+                    .from(gpui::Transformation::alpha(0.3))
+                    .to(gpui::Transformation::alpha(1.))
+                    .with_alpha_easing(gpui::Easing::EaseInOut)
+                    .alternate()
+                    .with_max_fps(30.),
+            )
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .text_size(px(fonts::SECONDARY))
+                .child(dot)
+                .child(div().text_color(t.text_muted).child(label))
+                .child(div().text_color(t.text_faint).child(elapsed)),
+        )
+    }
+
     fn render_tasks(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let t = self.theme;
         if self.background.is_empty() {
@@ -629,9 +811,43 @@ impl AgentView {
         )
     }
 
+    /// File chips: a prompt's attachments (removable), or the files a sent one carried.
+    fn render_files(&self, names: impl Iterator<Item = SharedString>, removable: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div().flex().flex_wrap().gap(px(4.)).text_size(px(fonts::SECONDARY)).children(names.enumerate().map(|(i, name)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(metrics::ROW_RADIUS - 2.))
+                .bg(t.accent_fill)
+                .text_color(t.text_muted)
+                .child(name)
+                .when_some(removable, |d, id| {
+                    d.child(
+                        div()
+                            .id(ElementId::NamedInteger(SharedString::from(id.to_string()), i as u64))
+                            .cursor_pointer()
+                            .text_color(t.text_faint)
+                            .hover(|d| d.text_color(t.text))
+                            .child("×")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if i < this.attachments.len() {
+                                    this.attachments.remove(i);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
+        }))
+    }
+
     fn render_input(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let focused = self.prompt.read(cx).focus_handle().is_focused(window);
+        let files: Vec<SharedString> = self.attachments.iter().map(|a| a.name.clone().into()).collect();
         div()
             .flex_none()
             .m(px(metrics::GAP))
@@ -640,6 +856,7 @@ impl AgentView {
             .gap(px(8.))
             .child(
                 div()
+                    .id("prompt-box")
                     .flex_1()
                     .min_w_0()
                     .px(px(metrics::GAP))
@@ -647,6 +864,10 @@ impl AgentView {
                     .bg(t.card)
                     .border_1()
                     .border_color(if focused { t.accent_fill_strong } else { t.hairline })
+                    // Files dropped from a file manager attach like pasted ones.
+                    .drag_over::<ExternalPaths>(move |d, _, _, _| d.border_color(t.accent))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_paths(paths.paths(), cx)))
+                    .when(!files.is_empty(), |d| d.child(div().pt(px(8.)).child(self.render_files(files.into_iter(), Some("unattach"), cx))))
                     .child(self.prompt.clone()),
             )
             .when(self.busy, |d| {
@@ -674,7 +895,22 @@ impl Render for AgentView {
         self.theme = *cx.global::<Theme>();
         self.animate(window, cx);
         let t = self.theme;
-        let entries: Vec<AnyElement> = (0..self.entries.len()).map(|ix| self.render_entry(ix, cx)).collect();
+        // Consecutive tool calls of one thread draw as one run of steps.
+        let mut entries: Vec<AnyElement> = Vec::new();
+        let mut ix = 0;
+        while ix < self.entries.len() {
+            let mut end = ix + 1;
+            if matches!(self.entries[ix].kind, EntryKind::Tool { .. }) {
+                while end < self.entries.len()
+                    && matches!(self.entries[end].kind, EntryKind::Tool { .. })
+                    && self.entries[end].parent == self.entries[ix].parent
+                {
+                    end += 1;
+                }
+            }
+            entries.push(self.render_entry(ix, end, cx));
+            ix = end;
+        }
         div()
             .size_full()
             .flex()
@@ -683,12 +919,27 @@ impl Render for AgentView {
             .text_size(px(fonts::BODY))
             .child(self.render_header())
             .child(
-                div()
-                    .id("transcript")
-                    .track_scroll(&self.scroll)
+                self.scroll
+                    .render(
+                        "transcript",
+                        window,
+                        div()
+                            .px(px(metrics::GAP * 1.5))
+                            .py(px(metrics::GAP))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .when(entries.is_empty(), |d| {
+                                d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(
+                                    "Claude Code works in this project. Its edits show in the editor as changes to keep or revert.",
+                                ))
+                            })
+                            .children(entries)
+                            .children(self.render_activity()),
+                    )
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                         // Up leaves the end; reaching it again follows it.
-                        if e.delta.pixel_delta(px(20.)).y > px(0.) {
+                        if this.scroll.wheel(e) < 0. {
                             this.follow = false;
                         } else if this.near_bottom() {
                             this.follow = true;
@@ -696,22 +947,7 @@ impl Render for AgentView {
                         cx.notify();
                     }))
                     .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(metrics::GAP * 1.5))
-                    .py(px(metrics::GAP))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .when(entries.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(fonts::SECONDARY))
-                                .text_color(t.text_faint)
-                                .child("Claude Code works in this project. Its edits show in the editor as changes to keep or revert."),
-                        )
-                    })
-                    .children(entries),
+                    .min_h_0(),
             )
             .children(self.render_tasks(cx))
             .child(self.render_input(window, cx))
@@ -741,6 +977,40 @@ fn tool_summary(name: &str, input: &Value, root: &std::path::Path) -> String {
     .or_else(|| input.as_object().and_then(|o| o.values().find_map(|v| v.as_str().map(str::to_string))))
     .unwrap_or_default();
     truncate(s.lines().next().unwrap_or(""), 200)
+}
+
+const THINKING: &str = "Thinking";
+
+/// A file as an attachment: images and PDFs as themselves, text as text.
+/// None for folders, other binaries and files past the API's sizes: those go
+/// in the prompt as a path the agent can read.
+fn load_attachment(path: &std::path::Path) -> Option<Attachment> {
+    const MB: u64 = 1 << 20;
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let image = match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    };
+    let limit = if image.is_some() { 5 * MB } else if ext == "pdf" { 32 * MB } else { MB / 2 };
+    if meta.len() > limit {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    let content = match image {
+        Some(media_type) => AttachmentContent::Image { media_type: media_type.into(), data },
+        None if ext == "pdf" => AttachmentContent::Pdf(data),
+        None => AttachmentContent::Text(String::from_utf8(data).ok()?),
+    };
+    Some(Attachment { name: path.file_name()?.to_string_lossy().into_owned(), content })
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 fn truncate(s: &str, n: usize) -> String {

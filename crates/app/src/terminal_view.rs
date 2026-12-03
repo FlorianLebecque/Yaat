@@ -22,7 +22,7 @@ use scroll_terminal::{
 };
 use scroll_ui::{
     Theme,
-    scroll::{self, SmoothScroll},
+    scroll::SmoothScroll,
     theme::metrics,
 };
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,6 @@ pub struct TerminalView {
     theme: Theme,
     /// Through history, in pixels from its top; the end is the live screen.
     scroll: SmoothScroll,
-    scroll_generation: u64,
     /// Keep the live screen in view as output arrives.
     follow: bool,
     /// Wheel movement not yet sent as arrow keys to a full-screen program.
@@ -147,7 +146,6 @@ impl TerminalView {
             focus: cx.focus_handle(),
             theme,
             scroll: SmoothScroll::new(18.),
-            scroll_generation: 0,
             follow: true,
             wheel_rest: 0.,
             cell: gpui::size(px(8.), px(18.)),
@@ -249,23 +247,8 @@ impl TerminalView {
             self.scroll.scroll_by(dy, event.delta.precise(), Instant::now());
         }
         self.follow = self.scroll.target() >= self.end() - 0.5;
-        self.scroll_generation += 1;
         if event.touch_phase == TouchPhase::Ended {
             self.scroll.settle();
-        } else {
-            // Wheels and some touchpads never say the gesture ended.
-            let generation = self.scroll_generation;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(scroll::SETTLE_AFTER).await;
-                this.update(cx, |this, cx| {
-                    if this.scroll_generation == generation {
-                        this.scroll.settle();
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
         }
         cx.notify();
     }

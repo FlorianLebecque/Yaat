@@ -162,10 +162,25 @@ impl SmoothScroll {
         self.last_input = None;
     }
 
+    /// Glides to `y`, e.g. to follow output growing at the end.
+    pub fn glide_to(&mut self, y: f32, now: Instant) {
+        self.raw = y.clamp(0., self.max);
+        self.target = self.raw;
+        self.tau = WHEEL_TAU;
+        self.last_frame.get_or_insert(now);
+    }
+
     /// Move `pos` toward the target for this frame. Returns true while the
-    /// view is still moving, so the caller asks for another frame.
+    /// view is still moving or a gesture has yet to settle, so the caller
+    /// asks for another frame.
     pub fn tick(&mut self, now: Instant) -> bool {
-        let Some(last) = self.last_frame else { return false };
+        // Wheels and some touchpads never say a gesture ended: quiet input ends it.
+        if self.last_input.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE_AFTER) {
+            self.settle();
+            self.last_frame.get_or_insert(now);
+        }
+        let waiting = self.last_input.is_some();
+        let Some(last) = self.last_frame else { return waiting };
         // A long frame (window hidden, debugger) must not teleport the view.
         let dt = (now - last).as_secs_f32().min(0.05);
         self.last_frame = Some(now);
@@ -173,7 +188,7 @@ impl SmoothScroll {
         if (self.target - self.pos).abs() < 0.25 {
             self.pos = self.target;
             self.last_frame = None;
-            return false;
+            return waiting;
         }
         true
     }
@@ -247,6 +262,19 @@ mod tests {
         run(&mut s, &mut now);
         assert_eq!(s.offset() % LINE, 0.);
         assert_eq!(s.offset(), (740. / LINE).round() * LINE);
+    }
+
+    #[test]
+    fn quiet_input_settles_on_its_own() {
+        let mut s = scroller();
+        let mut now = Instant::now();
+        for _ in 0..20 {
+            now += Duration::from_micros(8333);
+            s.scroll_by(37., true, now);
+            s.tick(now);
+        }
+        run(&mut s, &mut now);
+        assert_eq!(s.offset() % LINE, 0., "lands on a line without settle()");
     }
 
     #[test]

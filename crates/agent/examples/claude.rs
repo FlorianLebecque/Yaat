@@ -22,7 +22,7 @@ fn main() -> anyhow::Result<()> {
     let (session, events) = ClaudeSession::spawn(ClaudeConfig::new(std::fs::canonicalize(dir)?))?;
     let first = prompts.pop_front().unwrap();
     println!("> {first}");
-    session.prompt(&first)?;
+    session.prompt(&first, &[])?;
 
     let mut closing = false;
     let sub = |p: &Option<String>| p.as_ref().map(|_| "  [subagent]").unwrap_or("");
@@ -76,7 +76,7 @@ fn main() -> anyhow::Result<()> {
                 println!("· turn {} · ${:.3} total", r.subtype, r.total_cost_usd);
                 if let Some(p) = prompts.pop_front() {
                     println!("> {p}");
-                    session.prompt(&p)?;
+                    session.prompt(&p, &[])?;
                 } else if !closing {
                     session.request_usage()?;
                 }

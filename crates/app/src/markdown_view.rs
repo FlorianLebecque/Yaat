@@ -2,7 +2,8 @@
 //! buffer so unsaved edits show as you type (Stele: project/scroll/
 //! architecture/markdown-and-mermaid).
 
-use gpui::{App, Context, Entity, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px};
+use gpui::{App, Context, Entity, ScrollEvent, SharedString, Subscription, Window, div, prelude::*, px};
+use scroll_ui::components::ScrollArea;
 use scroll_core::markdown::{self, Doc};
 use scroll_ui::{
     Theme,
@@ -37,7 +38,7 @@ pub struct MarkdownView {
     doc: Doc,
     /// The buffer version `doc` was parsed from.
     version: Option<u64>,
-    scroll: ScrollHandle,
+    scroll: ScrollArea,
     theme: Theme,
     _observe: Option<Subscription>,
 }
@@ -57,7 +58,7 @@ impl MarkdownView {
             src: String::new(),
             doc: Doc::default(),
             version: None,
-            scroll: ScrollHandle::new(),
+            scroll: ScrollArea::new(22.),
             theme,
             _observe: None,
         }
@@ -85,7 +86,7 @@ impl MarkdownView {
 }
 
 impl Render for MarkdownView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
         let t = self.theme;
         let md = Markdown {
@@ -97,22 +98,26 @@ impl Render for MarkdownView {
             id: SharedString::from("md"),
         };
         let body = render(&md, cx as &mut App);
-        div()
-            .id("markdown-preview")
-            .track_scroll(&self.scroll)
-            .size_full()
-            .overflow_y_scroll()
-            .bg(t.editor)
-            .font_family(fonts::UI)
-            .text_color(t.text)
-            .child(
+        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll
+            .render(
+                "markdown-preview",
+                window,
                 div()
                     .flex()
                     .justify_center()
                     .px(px(metrics::GAP * 3.))
                     .py(px(metrics::GAP * 2.5))
-                    .child(div().w_full().max_w(px(MAX_WIDTH)).child(body)),
+                    .child(div().w_full().max_w(px(MAX_WIDTH)).child(body))
+                    .when(self.attached && self.buffer.is_none(), |d| d.child("This file could not be opened.")),
             )
-            .when(self.attached && self.buffer.is_none(), |d| d.child("This file could not be opened."))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                this.scroll.wheel(e);
+                cx.notify();
+            }))
+            .size_full()
+            .bg(t.editor)
+            .font_family(fonts::UI)
+            .text_color(t.text)
     }
 }

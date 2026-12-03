@@ -44,7 +44,7 @@ impl Module for FileTreeModule {
 }
 use scroll_ui::{
     Theme,
-    scroll::{self, SmoothScroll},
+    scroll::SmoothScroll,
     theme::{fonts, metrics},
 };
 
@@ -64,7 +64,6 @@ pub struct FileTreeView {
     /// The file shown in the last-used editor pane.
     selected: Option<PathBuf>,
     scroll: SmoothScroll,
-    scroll_generation: usize,
     /// The view's height at the last paint, for revealing rows.
     view_h: std::rc::Rc<std::cell::Cell<f32>>,
     theme: Theme,
@@ -80,7 +79,6 @@ impl FileTreeView {
             tree,
             selected: None,
             scroll: SmoothScroll::new(ROW_H),
-            scroll_generation: 0,
             view_h: Default::default(),
             theme,
         };
@@ -142,22 +140,8 @@ impl FileTreeView {
         if dy != 0. {
             self.scroll.scroll_by(dy, event.delta.precise(), Instant::now());
         }
-        self.scroll_generation += 1;
         if event.touch_phase == TouchPhase::Ended {
             self.scroll.settle();
-        } else {
-            let generation = self.scroll_generation;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(scroll::SETTLE_AFTER).await;
-                this.update(cx, |this, cx| {
-                    if this.scroll_generation == generation {
-                        this.scroll.settle();
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
         }
         cx.notify();
     }
