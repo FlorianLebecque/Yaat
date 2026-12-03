@@ -137,6 +137,21 @@ impl Module for WorkspaceModule {
             r.menu_command(menu, "file.copy_relative_path").group(group).order(1);
             r.menu_command(menu, "file.reveal_in_tree").group(group).order(2);
         }
+        r.command("file.open", "Open", |w, _, cx| w.open_target(false, cx)).when("resource.path && !resource.is_dir");
+        r.command("file.open_to_side", "Open to the Side", |w, _, cx| w.open_target(true, cx))
+            .when("resource.path && !resource.is_dir");
+        r.command("file.reveal_in_file_manager", "Reveal in File Manager", |w, _, cx| {
+            if let Some((path, _)) = w.target_path() {
+                cx.reveal_path(&path);
+            }
+        })
+        .when("resource.path");
+        r.menu_command("file_tree.entry", "file.open").group("1_open").order(0).when("!resource.is_dir");
+        r.menu_command("file_tree.entry", "file.open_to_side").group("1_open").order(1).when("!resource.is_dir");
+        r.menu_command("file_tree.entry", "file.reveal_in_file_manager").group("2_reveal");
+        r.menu_command("file_tree.entry", "file.copy_path").group("3_path").order(0);
+        r.menu_command("file_tree.entry", "file.copy_relative_path").group("3_path").order(1);
+
         r.menu_command("pane.strip", "tab.close_all").group("1_close");
         r.menu_command("pane.strip", "agent.new").group("2_new");
     }
@@ -680,6 +695,19 @@ impl Workspace {
         let Some(tab) = self.target_tab() else { return };
         self.layout.move_tab(tab, target);
         self.layout.activate(tab);
+        self.changed(cx);
+    }
+
+    /// Opens the target file; `side`: in a new pane right of the last-used
+    /// one (unless that pane would be left empty).
+    fn open_target(&mut self, side: bool, cx: &mut Context<Self>) {
+        let Some((path, false)) = self.target_path() else { return };
+        let relative = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
+        let beside = self.layout.active_center;
+        let tab = self.layout.open_file(&relative);
+        if side && self.layout.panes[&beside].tabs.len() > 1 && self.layout.pane_of(tab) == Some(beside) {
+            self.layout.move_tab(tab, Target::Split { pane: beside, edge: Edge::Right });
+        }
         self.changed(cx);
     }
 
