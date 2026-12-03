@@ -11,7 +11,7 @@ use gpui::{
     point, prelude::*, px,
 };
 use scroll_ui::{
-    menu::{self, Menu, MenuRow, RowBounds},
+    menu::{self, Menu, MenuRow, PanelBounds, RowBounds},
     motion,
     theme::{fonts, metrics},
 };
@@ -27,6 +27,8 @@ pub struct Level {
     anchor: Point<Pixels>,
     highlighted: Option<usize>,
     rows: RowBounds,
+    /// Where the panel was drawn: the target of menu aim.
+    panel: PanelBounds,
     /// Context menus leave out what does not apply; the menu bar dims it.
     unavailable: Unavailable,
     /// Distinguishes reopenings, so each plays its own animation.
@@ -84,8 +86,18 @@ pub struct MenuState {
     pub bar_bounds: RowBounds,
     /// The open context menu's target, until its command has run.
     pub target: Option<MenuTarget>,
+    /// Menu aim: where the pointer last was on an accepted row, the corner
+    /// of the safe zone toward an open submenu.
+    aim_from: Option<Point<Pixels>>,
+    /// A row hovered inside the safe zone, waiting for AIM_DELAY: the switch
+    /// to it happens only if the pointer pauses there.
+    aim_pending: Option<(usize, usize, u64)>,
     generation: u64,
 }
+
+/// How long the pointer may rest in the safe zone, short of the submenu,
+/// before the menu takes it at its word and switches rows.
+const AIM_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl MenuState {
     fn next(&mut self) -> u64 {
@@ -95,7 +107,8 @@ impl MenuState {
 
     fn level(&mut self, menu: SharedString, anchor: Point<Pixels>, unavailable: Unavailable) -> Level {
         let rows = Rc::new(RefCell::new(HashMap::new()));
-        Level { menu, anchor, highlighted: None, rows, unavailable, generation: self.next() }
+        let panel = Default::default();
+        Level { menu, anchor, highlighted: None, rows, panel, unavailable, generation: self.next() }
     }
 }
 
@@ -162,6 +175,8 @@ impl Workspace {
     /// Closes every open menu, playing them out; `chosen` stays lit.
     pub(super) fn close_menus(&mut self, chosen: Option<(usize, usize)>, cx: &mut Context<Self>) {
         let Some(open) = self.menus.open.take() else { return };
+        self.menus.aim_from = None;
+        self.menus.aim_pending = None;
         // Dismissed: the target is done with. Chosen: it stays until the
         // command has run.
         if chosen.is_none() {
@@ -179,6 +194,40 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The pointer moved over a row. With a submenu open, a move that stays
+    /// on the way to it (menu aim: inside the hull of where the pointer left
+    /// the parent row and the submenu's corners) does not switch rows; it
+    /// switches only if the pointer rests there for AIM_DELAY.
+    fn menu_pointer(&mut self, level: usize, row: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(open) = &self.menus.open else { return };
+        let parent = open.levels.get(level).and_then(|l| l.highlighted);
+        let submenu = open.levels.get(level + 1).and_then(|l| l.panel.get());
+        let aiming = match (submenu, self.menus.aim_from) {
+            (Some(sub), Some(from)) => parent != Some(row) && menu::in_safe_zone(from, sub, at),
+            _ => false,
+        };
+        if aiming {
+            let id = self.menus.next();
+            self.menus.aim_pending = Some((level, row, id));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(AIM_DELAY).await;
+                this.update(cx, |this, cx| {
+                    if this.menus.aim_pending.is_some_and(|(_, _, p)| p == id) {
+                        this.menus.aim_pending = None;
+                        this.menus.aim_from = Some(at);
+                        this.menu_hover(level, row, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        self.menus.aim_pending = None;
+        self.menus.aim_from = Some(at);
+        self.menu_hover(level, row, cx);
     }
 
     fn menu_hover(&mut self, level: usize, row: usize, cx: &mut Context<Self>) {
@@ -428,9 +477,9 @@ impl Workspace {
             groups,
             highlighted: level.highlighted,
             chosen: chosen.filter(|(l, _)| *l == ix).map(|(_, r)| r),
-            on_hover: Rc::new(move |row, _, cx| {
+            on_hover: Rc::new(move |row, at, _, cx| {
                 if !closing {
-                    hover.update(cx, |this, cx| this.menu_hover(ix, row, cx)).ok();
+                    hover.update(cx, |this, cx| this.menu_pointer(ix, row, at, cx)).ok();
                 }
             }),
             on_click: Rc::new(move |row, window, cx| {
@@ -439,6 +488,7 @@ impl Workspace {
                 }
             }),
             row_bounds: level.rows.clone(),
+            panel_bounds: level.panel.clone(),
         }
         .render(&self.theme, level.anchor, closing)
     }
