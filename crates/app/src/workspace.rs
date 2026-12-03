@@ -31,6 +31,7 @@ use scroll_ui::{
 
 use crate::{
     agent_view::{AgentView, AgentViewEvent},
+    appearance::{self, ThemeChoice},
     buffers::FileBuffer,
     editor::Editor,
     file_tree::{FileTreeEvent, FileTreeView},
@@ -214,7 +215,8 @@ struct TabChip {
 }
 
 impl Render for TabChip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = *cx.global::<Theme>();
         let t = self.theme;
         div()
             .h(px(TAB_H))
@@ -407,7 +409,10 @@ pub struct Workspace {
     settings_problems: Vec<String>,
     menus: menus::MenuState,
     focus: FocusHandle,
+    /// The theme in use, copied from the global at each render.
     theme: Theme,
+    /// The desktop asks for dark (the `"system"` theme follows it).
+    system_dark: bool,
 }
 
 impl Workspace {
@@ -461,9 +466,19 @@ impl Workspace {
             menus: menus::MenuState::default(),
             focus,
             theme: Theme::dark(),
+            system_dark: appearance::system_is_dark(window),
         };
         settings::watch(&this.root, cx);
         this.settings_problems = cx.global::<Registry>().problems();
+        appearance::apply(this.system_dark, cx);
+        this.theme = *cx.global::<Theme>();
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_dark = appearance::system_is_dark(window);
+            if appearance::apply(this.system_dark, cx) {
+                cx.refresh_windows();
+            }
+        })
+        .detach();
         this
     }
 
@@ -523,11 +538,32 @@ impl Workspace {
         for problem in &self.settings_problems {
             eprintln!("scroll: {problem}");
         }
+        appearance::apply(self.system_dark, cx);
         self.origin = Origin::System;
         for pane in self.layout.center_panes() {
             self.flash(Flash::Pane(pane));
         }
         cx.notify();
+    }
+
+    /// System, then Light, then Dark: saved in the user settings, shown at once.
+    pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        let next = appearance::choice(cx).next();
+        let problem = match appearance::save_choice(next, cx) {
+            Err(e) => Some(format!("could not save the theme: {e}")),
+            // A project file setting the theme wins over the user file.
+            Ok(()) if appearance::choice(cx) != next => {
+                Some("project settings set \"appearance.theme\"; the switch saved yours under it".to_string())
+            }
+            Ok(()) => None,
+        };
+        self.settings_problems = cx.global::<Registry>().problems();
+        if let Some(problem) = problem {
+            eprintln!("scroll: {problem}");
+            self.settings_problems.insert(0, problem);
+        }
+        appearance::apply(self.system_dark, cx);
+        cx.refresh_windows();
     }
 
     /// Opens a settings file in a tab, creating it with every setting listed
@@ -1504,6 +1540,7 @@ impl Workspace {
                     .child(title),
             )
             .child(div().flex_1())
+            .child(self.render_theme_switch(cx))
             .map(|d| match self.settings_problems.first() {
                 // A settings problem says so, and opens the file on click.
                 Some(first) => d.child(
@@ -1536,6 +1573,46 @@ impl Workspace {
                         .child("Ctrl B files · Ctrl J agent · Ctrl , settings · Ctrl W close"),
                 ),
             })
+    }
+
+    /// The theme switch: a disc (hollow light, half system, full dark) and
+    /// the current choice; a click moves to the next.
+    fn render_theme_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let choice = appearance::choice(cx);
+        let fill = match choice {
+            ThemeChoice::Light => 0.,
+            ThemeChoice::System => 0.5,
+            ThemeChoice::Dark => 1.,
+        };
+        div()
+            .id("theme-switch")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .h(px(24.))
+            .rounded(px(metrics::ROW_RADIUS - 2.))
+            .cursor_pointer()
+            .hover(|d| d.bg(t.card_hover))
+            .text_size(px(fonts::SECONDARY))
+            .text_color(t.text_muted)
+            .child(
+                div()
+                    .size(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.text_muted)
+                    .overflow_hidden()
+                    .child(div().h_full().w(relative(fill)).bg(t.text_muted)),
+            )
+            .child(choice.label())
+            // Keep the window from starting a move under the button.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.origin = Origin::User;
+                this.cycle_theme(cx);
+            }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2015,6 +2092,8 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        appearance::step(window, cx);
+        self.theme = *cx.global::<Theme>();
         let t = self.theme;
         // A drag that ended without a drop (released outside, cancelled).
         if self.drop_target.is_some() && !cx.has_active_drag() {

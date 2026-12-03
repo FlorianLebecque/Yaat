@@ -82,6 +82,11 @@ pub fn watch(root: &Path, cx: &mut Context<Workspace>) {
                 }
                 seen[i] = now;
                 let text = std::fs::read_to_string(path).ok();
+                // Scroll wrote it itself (the theme switch) and loaded it already.
+                let known = this.update(cx, |_, cx| cx.global::<Registry>().layer_text(*source) == text.as_deref());
+                if known.unwrap_or(false) {
+                    continue;
+                }
                 let alive = this
                     .update(cx, |this, cx| {
                         cx.update_global::<Registry, _>(|r, _| r.load_settings(*source, text.as_deref()));

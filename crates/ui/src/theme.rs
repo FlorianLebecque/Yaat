@@ -1,6 +1,7 @@
 //! Design tokens from the shared Interfaces design (Stele: project/interfaces/design),
 //! as Scroll applies them (project/scroll/architecture/design-follows-interfaces).
-//! Dark mode only for now; the accent is fixed until Scroll reads the wallpaper palette.
+//! Dark and light, chosen by the `appearance.theme` setting. The accent is fixed
+//! until Scroll reads the wallpaper palette.
 
 use gpui::{Hsla, Rgba, rgb};
 
@@ -11,6 +12,7 @@ fn alpha(hex: u32, a: f32) -> Hsla {
 
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub is_dark: bool,
     /// Window tint between glass islands, over the compositor blur.
     pub backdrop: Hsla,
     /// Glass panels: sidebar, agent panel, title bar.
@@ -33,6 +35,8 @@ pub struct Theme {
     /// Accent fill behind active items (16 %, strong 24 %).
     pub accent_fill: Hsla,
     pub accent_fill_strong: Hsla,
+    /// The one other hue: warnings (a nearly full context, a failed tool).
+    pub warning: Hsla,
     /// Neutral shadow; never tinted.
     pub shadow: Hsla,
     pub syntax: Syntax,
@@ -91,14 +95,39 @@ impl Syntax {
             parameter: alpha(0xe3d3bd, 1.),
         }
     }
+
+    /// The dark hues, deepened to at least 4.5:1 on the light editor
+    /// surface; comments stay quiet (about 3.5:1), as in dark.
+    fn light() -> Self {
+        Self {
+            keyword: alpha(0x7a4fd0, 1.),
+            function: alpha(0x2f6db3, 1.),
+            r#type: alpha(0x167a6a, 1.),
+            string: alpha(0x4f7a1f, 1.),
+            constant: alpha(0xb05a1f, 1.),
+            comment: alpha(0x80868f, 1.),
+            r#macro: alpha(0xb03a78, 1.),
+            attribute: alpha(0x8a6a10, 1.),
+            property: alpha(0x4a5566, 1.),
+            punctuation: alpha(0x6b717c, 1.),
+            escape: alpha(0x9a6700, 1.),
+            module: alpha(0x3a404a, 1.),
+            builtin_variable: alpha(0xb03a78, 1.),
+            parameter: alpha(0x7a5a3a, 1.),
+        }
+    }
 }
 
 const GLASS: u32 = 0x1c1d21;
 const ACCENT: u32 = 0xb4c5ff;
+const GLASS_LIGHT: u32 = 0xfafafb;
+/// The same hue as `ACCENT` at Material tone 40 (design/accent).
+const ACCENT_LIGHT: u32 = 0x4a5c92;
 
 impl Theme {
     pub fn dark() -> Self {
         Self {
+            is_dark: true,
             backdrop: alpha(GLASS, 0.30),
             glass: alpha(GLASS, 0.62),
             glass_raised: alpha(GLASS, 0.72),
@@ -113,6 +142,7 @@ impl Theme {
             accent: alpha(ACCENT, 1.),
             accent_fill: alpha(ACCENT, 0.16),
             accent_fill_strong: alpha(ACCENT, 0.24),
+            warning: alpha(0xe0a84a, 1.),
             shadow: alpha(0x000000, 0.35),
             syntax: Syntax::dark(),
             origin: Origins {
@@ -122,7 +152,106 @@ impl Theme {
             },
         }
     }
+
+    /// Light values from design/glass, design/hairline and design/accent.
+    /// No top highlight in light mode; editor, shadow and origins are Scroll's.
+    pub fn light() -> Self {
+        Self {
+            is_dark: false,
+            // Above dark's 0.30: over a dark wallpaper, thinner light glass
+            // turns mid-grey and the title bar's dark text loses contrast.
+            backdrop: alpha(GLASS_LIGHT, 0.66),
+            glass: alpha(GLASS_LIGHT, 0.58),
+            glass_raised: alpha(GLASS_LIGHT, 0.70),
+            editor: alpha(0xfbfbfc, 0.94),
+            card: alpha(0x000000, 0.045),
+            card_hover: alpha(0x000000, 0.08),
+            hairline: alpha(0x000000, 0.10),
+            highlight: alpha(0x000000, 0.),
+            // Muted and faint are darker than design/glass's #5b626d and
+            // #9aa1ac: over a dark wallpaper the light glass turns grey, and
+            // those read washed out. Faint stays at 4.5:1 on the editor.
+            text: alpha(0x1c1f24, 1.),
+            text_muted: alpha(0x434852, 1.),
+            text_faint: alpha(0x6b727d, 1.),
+            accent: alpha(ACCENT_LIGHT, 1.),
+            accent_fill: alpha(ACCENT_LIGHT, 0.12),
+            accent_fill_strong: alpha(ACCENT_LIGHT, 0.18),
+            warning: alpha(0x9a6700, 1.),
+            shadow: alpha(0x000000, 0.14),
+            syntax: Syntax::light(),
+            origin: Origins {
+                user: alpha(ACCENT_LIGHT, 1.),
+                system: alpha(0x000000, 0.55),
+                agent: alpha(0xc0602a, 1.),
+            },
+        }
+    }
 }
+
+/// `a` to `b` by `t` (0 to 1), channel by channel in RGB: no hue swings
+/// through other colours on the way.
+fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    Hsla::from(Rgba { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) })
+}
+
+impl Syntax {
+    fn mix(&self, to: &Self, t: f32) -> Self {
+        Self {
+            keyword: mix(self.keyword, to.keyword, t),
+            function: mix(self.function, to.function, t),
+            r#type: mix(self.r#type, to.r#type, t),
+            string: mix(self.string, to.string, t),
+            constant: mix(self.constant, to.constant, t),
+            comment: mix(self.comment, to.comment, t),
+            r#macro: mix(self.r#macro, to.r#macro, t),
+            attribute: mix(self.attribute, to.attribute, t),
+            property: mix(self.property, to.property, t),
+            punctuation: mix(self.punctuation, to.punctuation, t),
+            escape: mix(self.escape, to.escape, t),
+            module: mix(self.module, to.module, t),
+            builtin_variable: mix(self.builtin_variable, to.builtin_variable, t),
+            parameter: mix(self.parameter, to.parameter, t),
+        }
+    }
+}
+
+impl Theme {
+    /// A theme part way from `self` to `to`, for the switch between them.
+    pub fn mix(&self, to: &Self, t: f32) -> Self {
+        let m = |a: Hsla, b: Hsla| mix(a, b, t);
+        Self {
+            is_dark: if t < 0.5 { self.is_dark } else { to.is_dark },
+            backdrop: m(self.backdrop, to.backdrop),
+            glass: m(self.glass, to.glass),
+            glass_raised: m(self.glass_raised, to.glass_raised),
+            editor: m(self.editor, to.editor),
+            card: m(self.card, to.card),
+            card_hover: m(self.card_hover, to.card_hover),
+            hairline: m(self.hairline, to.hairline),
+            highlight: m(self.highlight, to.highlight),
+            text: m(self.text, to.text),
+            text_muted: m(self.text_muted, to.text_muted),
+            text_faint: m(self.text_faint, to.text_faint),
+            accent: m(self.accent, to.accent),
+            accent_fill: m(self.accent_fill, to.accent_fill),
+            accent_fill_strong: m(self.accent_fill_strong, to.accent_fill_strong),
+            warning: m(self.warning, to.warning),
+            shadow: m(self.shadow, to.shadow),
+            syntax: self.syntax.mix(&to.syntax, t),
+            origin: Origins {
+                user: m(self.origin.user, to.origin.user),
+                system: m(self.origin.system, to.origin.system),
+                agent: m(self.origin.agent, to.origin.agent),
+            },
+        }
+    }
+}
+
+/// The theme in use, for views to read as they render.
+impl gpui::Global for Theme {}
 
 /// Spacing grid and concentric radii: outer radius = inner radius + inset.
 pub mod metrics {
@@ -142,4 +271,26 @@ pub mod fonts {
     /// Panel titles.
     pub const TITLE: f32 = 15.;
     pub const CODE_SIZE: f32 = 14.;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_switch_starts_and_ends_on_the_themes() {
+        let (dark, light) = (Theme::dark(), Theme::light());
+        let close = |a: Hsla, b: Hsla| {
+            let (a, b) = (a.to_rgb(), b.to_rgb());
+            [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|d| d.abs() < 1e-3)
+        };
+        let start = dark.mix(&light, 0.);
+        let end = dark.mix(&light, 1.);
+        assert!(close(start.text, dark.text) && close(start.syntax.keyword, dark.syntax.keyword));
+        assert!(close(end.text, light.text) && close(end.origin.agent, light.origin.agent));
+        assert!(start.is_dark && !end.is_dark);
+        // Halfway is between the two, not off through another hue.
+        let mid = dark.mix(&light, 0.5).editor.to_rgb();
+        assert!(mid.r > dark.editor.to_rgb().r && mid.r < light.editor.to_rgb().r);
+    }
 }

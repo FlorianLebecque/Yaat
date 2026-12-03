@@ -679,6 +679,7 @@ impl C4View {
 
 impl Render for C4View {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = *cx.global::<Theme>();
         let t = self.theme;
         let b = self.canvas.get();
         if let (Some(shown), None) = (&self.shown, self.camera)

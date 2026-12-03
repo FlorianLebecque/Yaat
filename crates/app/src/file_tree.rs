@@ -165,6 +165,7 @@ impl FileTreeView {
 
 impl Render for FileTreeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = *cx.global::<Theme>();
         let settings: FileTreeSettings = registry::settings(cx, None);
         self.tree.set_options(ListOptions { show_hidden: settings.show_hidden, exclude: settings.exclude });
         self.update_bounds();
