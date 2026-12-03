@@ -20,9 +20,9 @@ pub fn spline(points: &[(f32, f32)], to: Option<(f32, f32)>, stroke: &Stroke, at
         p = p.dash_array(&dash.map(px));
     }
     p.move_to(at(x, y));
-    for c in points[1..].chunks_exact(3) {
+    for [a, b, c] in points[1..].as_chunks::<3>().0 {
         // GPUI takes the end point first, then the two controls.
-        p.cubic_bezier_to(at(c[2].0, c[2].1), at(c[0].0, c[0].1), at(c[1].0, c[1].1));
+        p.cubic_bezier_to(at(c.0, c.1), at(a.0, a.1), at(b.0, b.1));
     }
     if let Some((x, y)) = to {
         p.line_to(at(x, y));
