@@ -8,7 +8,11 @@
 //! one-text-edit-widget): selections from `core::editing`, a caret, mouse
 //! selection.
 
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontStyle,
@@ -45,11 +49,14 @@ pub struct EditorSettings {
     pub font_size: f32,
     /// Row height in pixels; scrolling snaps to it.
     pub line_height: f32,
+    /// How long text motion takes (fades, gaps, slides, the caret's glide):
+    /// 1 as designed, 2 twice as long, 0 off.
+    pub motion: f32,
 }
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: fonts::CODE.into(), font_size: fonts::CODE_SIZE, line_height: 22. }
+        Self { font_family: fonts::CODE.into(), font_size: fonts::CODE_SIZE, line_height: 22., motion: 1. }
     }
 }
 
@@ -226,6 +233,8 @@ pub struct Editor {
     carets: Vec<[Glide; 2]>,
     /// The last frame a caret moved on; None once they all rest.
     caret_frame: Option<Instant>,
+    /// `editor.motion` at the last render, 0 under reduce-motion.
+    motion_scale: f32,
     focus: FocusHandle,
     /// The lines area's bounds at the last paint, for mouse hit tests.
     area: Rc<Cell<Bounds<Pixels>>>,
@@ -309,6 +318,7 @@ impl Editor {
             fresh,
             carets: Vec::new(),
             caret_frame: None,
+            motion_scale: 1.,
             focus: cx.focus_handle(),
             area: Rc::new(Cell::new(Bounds::default())),
             dragging: false,
@@ -485,7 +495,7 @@ impl Editor {
         let version = b.version();
         // Selections follow changes made by others (agents, other views).
         self.edit.sync(b);
-        self.fresh.sync(b, Instant::now(), motion::TEXT_IN);
+        self.fresh.sync(b, Instant::now(), motion::TEXT_IN.mul_f32(self.motion_scale));
         self.lines = (0..b.line_count()).map(|i| SharedString::from(b.slice(b.line_start(i)..b.line_end(i)))).collect();
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
@@ -771,12 +781,16 @@ impl Render for Editor {
         }
         // New text fades in, whoever wrote it.
         let now = Instant::now();
-        self.fresh.expire(now, motion::TEXT_IN);
-        let fading = !self.fresh.is_empty() && !cx.reduce_motion();
+        self.motion_scale = if cx.reduce_motion() { 0. } else { settings.motion.clamp(0., 4.) };
+        let (text_in, text_out) = (motion::TEXT_IN.mul_f32(self.motion_scale), motion::TEXT_OUT.mul_f32(self.motion_scale));
+        self.fresh.expire(now, text_in);
+        let fading = !self.fresh.is_empty() && self.motion_scale > 0.;
         if fading {
             window.request_animation_frame();
         }
-        let fade_curve = motion::emph_decel();
+        // Text moving aside is reflow: the `standard` curve, which keeps
+        // easing to the end instead of jumping most of the way at once.
+        let fade_curve = motion::standard();
         let t = self.theme;
         let gutter_w = px(self.gutter_w());
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
@@ -787,7 +801,7 @@ impl Render for Editor {
         let focused = self.focus.is_focused(window);
         let selection_bg = if focused { t.accent_fill_strong } else { t.accent_fill };
         let b = &self.buffer.read(cx).buffer;
-        let fx = if fading { self.text_motion(b, now, window) } else { TextMotion::default() };
+        let fx = if fading { self.text_motion(b, now, text_in, text_out, window) } else { TextMotion::default() };
         // Rows sliding in from outside the view are drawn too.
         let reach = (fx.slides.iter().map(|s| s.dy.abs()).sum::<f32>() / line_h).ceil() as usize;
         let first = (((offset - pad) / line_h).floor().max(0.) as usize).saturating_sub(reach);
@@ -816,7 +830,8 @@ impl Render for Editor {
         }
         let dt = self.caret_frame.map_or(0., |t| (now - t).as_secs_f32().min(0.05));
         let far = self.area.get().size.height.as_f32().max(line_h * 4.);
-        let snap = cx.reduce_motion();
+        let snap = self.motion_scale == 0.;
+        let caret_tau = motion::CARET_TAU * self.motion_scale;
         let mut moving = false;
         for (g, &(x, y)) in self.carets.iter_mut().zip(&targets) {
             if snap || (g[1].value - y).abs() > far {
@@ -824,7 +839,7 @@ impl Render for Editor {
             }
             g[0].target = x;
             g[1].target = y;
-            moving |= g[0].tick(dt, motion::CARET_TAU) | g[1].tick(dt, motion::CARET_TAU);
+            moving |= g[0].tick(dt, caret_tau) | g[1].tick(dt, caret_tau);
         }
         if moving {
             self.caret_frame = Some(now);
@@ -842,7 +857,7 @@ impl Render for Editor {
             if fading {
                 for (r, age) in self.fresh.spans(now) {
                     if r.start < le && r.end > ls {
-                        let shown = fade_curve(age.as_secs_f32() / motion::TEXT_IN.as_secs_f32());
+                        let shown = fade_curve(age.as_secs_f32() / text_in.as_secs_f32());
                         marks.fades.push((r.start.max(ls) - ls..r.end.min(le) - ls, shown));
                     }
                 }
@@ -1159,14 +1174,14 @@ const MAX_SLIDE_LINES: usize = 40;
 
 impl Editor {
     /// Slides, fades and gaps for text inserted or deleted a moment ago.
-    fn text_motion(&self, b: &scroll_core::buffer::Buffer, now: Instant, window: &Window) -> TextMotion {
-        let curve = motion::emph_decel();
+    fn text_motion(&self, b: &scroll_core::buffer::Buffer, now: Instant, text_in: Duration, text_out: Duration, window: &Window) -> TextMotion {
+        let curve = motion::standard();
         let h = self.line_h;
         let mut fx = TextMotion::default();
         let row_of = |line: usize| self.line_rows.get(line).copied();
         for (r, age) in self.fresh.spans(now) {
             let k = b.slice(r.clone()).matches('\n').count();
-            let p = curve(age.as_secs_f32() / motion::TEXT_IN.as_secs_f32());
+            let p = curve(age.as_secs_f32() / text_in.as_secs_f32());
             let line = b.line_of(r.start);
             if k == 0 {
                 // Within a line: the text after it moves aside as it opens.
@@ -1189,7 +1204,7 @@ impl Editor {
             }
         }
         for (g, age) in self.fresh.ghosts(now) {
-            let q = age.as_secs_f32() / motion::TEXT_OUT.as_secs_f32();
+            let q = age.as_secs_f32() / text_out.as_secs_f32();
             if q >= 1. || g.at > b.len() {
                 continue;
             }
