@@ -687,8 +687,17 @@ impl Workspace {
                         this.tab_titles.insert(tab, short.into());
                         cx.notify();
                     }
+                    AgentViewEvent::Session(id) => {
+                        if this.layout.sessions.get(&tab) != Some(id) {
+                            this.layout.sessions.insert(tab, id.clone());
+                            this.changed(cx);
+                        }
+                    }
                 });
                 self.subscriptions.insert(tab, sub);
+                if let Some(id) = self.layout.sessions.get(&tab).cloned() {
+                    view.update(cx, |v, cx| v.reopen(id, cx));
+                }
                 Item::Agent(view)
             }
             TabKind::Agents => {
