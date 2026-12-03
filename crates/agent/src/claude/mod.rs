@@ -23,7 +23,7 @@ use anyhow::{Context as _, anyhow};
 use async_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 
-use crate::{AgentEvent, AgentSession, PermissionDecision, PermissionRequest};
+use crate::{AgentEvent, AgentSession, Attachment, PermissionDecision, PermissionRequest};
 
 /// How to start a Claude Code session.
 #[derive(Debug, Clone)]
@@ -309,11 +309,11 @@ impl ClaudeSession {
 }
 
 impl AgentSession for ClaudeSession {
-    fn prompt(&self, text: &str) -> anyhow::Result<()> {
+    fn prompt(&self, text: &str, attachments: &[Attachment]) -> anyhow::Result<()> {
         self.inner.state.lock().unwrap().busy = true;
         self.write(&json!({
             "type": "user",
-            "message": { "role": "user", "content": text },
+            "message": { "role": "user", "content": protocol::user_content(text, attachments) },
             "parent_tool_use_id": null,
             "session_id": ""
         }))

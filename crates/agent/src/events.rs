@@ -51,6 +51,22 @@ pub enum AgentEvent {
     Exited { code: Option<i32> },
 }
 
+/// A file sent with a prompt (pasted or dropped on it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attachment {
+    /// What the user sees: the file name, or "Pasted image".
+    pub name: String,
+    pub content: AttachmentContent,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttachmentContent {
+    /// Encoded image bytes; `media_type` such as `image/png`.
+    Image { media_type: String, data: Vec<u8> },
+    Pdf(Vec<u8>),
+    Text(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionInfo {
     pub session_id: String,

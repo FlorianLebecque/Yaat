@@ -1,8 +1,81 @@
 //! Shared building blocks.
 
-use gpui::{Div, Styled, div, prelude::*, px};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
-use crate::{Theme, theme::metrics};
+use gpui::{Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
+
+use crate::{Theme, scroll::SmoothScroll, theme::metrics};
+
+/// A view of content of any height that scrolls like the editor: the same
+/// `SmoothScroll` glide and line snapping. Views whose rows are not fixed
+/// (agent transcripts, Markdown) use it; fixed rows drive `SmoothScroll`
+/// directly.
+pub struct ScrollArea {
+    pub scroll: SmoothScroll,
+    line_h: f32,
+    /// Heights from the last layout: the view's and its content's.
+    view_h: Rc<Cell<f32>>,
+    content_h: Rc<Cell<f32>>,
+}
+
+impl ScrollArea {
+    pub fn new(line_h: f32) -> Self {
+        Self { scroll: SmoothScroll::new(line_h), line_h, view_h: Rc::default(), content_h: Rc::default() }
+    }
+
+    /// The furthest the content scrolls, as last laid out.
+    pub fn max(&self) -> f32 {
+        (self.content_h.get() - self.view_h.get()).max(0.)
+    }
+
+    /// Feeds a wheel or touchpad event. Returns how far it asked to move,
+    /// positive down.
+    pub fn wheel(&mut self, e: &ScrollEvent) -> f32 {
+        let dy = -e.delta.pixel_delta(px(self.line_h)).y.as_f32();
+        if dy != 0. {
+            self.scroll.scroll_by(dy, e.delta.precise(), Instant::now());
+        }
+        if e.touch_phase == TouchPhase::Ended {
+            self.scroll.settle();
+        }
+        dy
+    }
+
+    /// Advances the glide. Call at the start of each render.
+    pub fn tick(&mut self, window: &mut Window, reduce_motion: bool) {
+        self.scroll.set_max(self.max());
+        if self.scroll.tick(Instant::now()) {
+            if reduce_motion {
+                self.scroll.finish();
+            } else {
+                window.request_animation_frame();
+            }
+        }
+    }
+
+    /// The view: `content` drawn at the scroll offset, clipped. Add the
+    /// `on_scroll` listener that calls `wheel`.
+    pub fn render(&self, id: impl Into<ElementId>, window: &Window, content: impl IntoElement) -> Stateful<Div> {
+        let (view_h, content_h) = (self.view_h.clone(), self.content_h.clone());
+        // Whole device pixels, so text stays crisp mid-glide.
+        let scale = window.scale_factor();
+        let offset = (self.scroll.offset() * scale).round() / scale;
+        div()
+            .id(id)
+            .relative()
+            .overflow_hidden()
+            .child(canvas(move |b, _, _| view_h.set(b.size.height.as_f32()), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-offset))
+                    .child(content)
+                    .child(canvas(move |b, _, _| content_h.set(b.size.height.as_f32()), |_, _, _, _| {}).absolute().size_full()),
+            )
+    }
+}
 
 /// A glass island: translucent fill, 1 px hairline, dark-mode top highlight,
 /// neutral shadow, panel radius. Children go inside with `.child(..)`.

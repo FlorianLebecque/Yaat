@@ -1,12 +1,44 @@
 //! Maps Claude Code stream-json messages (everything except the control
 //! protocol) to `AgentEvent`s. Pure functions, tested on recorded output.
 
-use serde_json::Value;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde_json::{Value, json};
 
 use crate::{
-    AgentEvent, LimitWindow, PlanLimit, PlanUsage, RateLimits, SessionInfo,
-    TaskFinished, TaskInfo, TaskProgress, TaskStarted, TurnResult,
+    AgentEvent, Attachment, AttachmentContent, LimitWindow, PlanLimit, PlanUsage, RateLimits,
+    SessionInfo, TaskFinished, TaskInfo, TaskProgress, TaskStarted, TurnResult,
 };
+
+/// A user message's content: the text alone, or the files as content blocks
+/// (images, PDF and text documents) followed by the text.
+pub fn user_content(text: &str, attachments: &[Attachment]) -> Value {
+    if attachments.is_empty() {
+        return json!(text);
+    }
+    let mut blocks: Vec<Value> = attachments
+        .iter()
+        .map(|a| match &a.content {
+            AttachmentContent::Image { media_type, data } => json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": media_type, "data": BASE64.encode(data) },
+            }),
+            AttachmentContent::Pdf(data) => json!({
+                "type": "document",
+                "title": a.name,
+                "source": { "type": "base64", "media_type": "application/pdf", "data": BASE64.encode(data) },
+            }),
+            AttachmentContent::Text(t) => json!({
+                "type": "document",
+                "title": a.name,
+                "source": { "type": "text", "media_type": "text/plain", "data": t },
+            }),
+        })
+        .collect();
+    if !text.is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    Value::Array(blocks)
+}
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
@@ -201,7 +233,21 @@ pub(crate) fn context_usage(r: &Value) -> AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    #[test]
+    fn attachments_go_before_the_text() {
+        assert_eq!(user_content("hi", &[]), json!("hi"));
+        let image = Attachment {
+            name: "Pasted image".into(),
+            content: AttachmentContent::Image { media_type: "image/png".into(), data: b"png".to_vec() },
+        };
+        let notes = Attachment { name: "notes.txt".into(), content: AttachmentContent::Text("a".into()) };
+        let c = user_content("look", &[image, notes]);
+        assert_eq!(c[0]["source"], json!({ "type": "base64", "media_type": "image/png", "data": "cG5n" }));
+        assert_eq!(c[1]["title"], "notes.txt");
+        assert_eq!(c[1]["source"]["data"], "a");
+        assert_eq!(c[2], json!({ "type": "text", "text": "look" }));
+    }
 
     fn fixture() -> Vec<Value> {
         include_str!("../../tests/fixtures/stream.jsonl")

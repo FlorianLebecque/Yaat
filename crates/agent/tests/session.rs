@@ -12,7 +12,7 @@ fn edits_permissions_modes_and_shutdown_wait_for_background_work() {
     let mut config = ClaudeConfig::new(&dir);
     config.program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_claude.py").into();
     let (session, events) = ClaudeSession::spawn(config).unwrap();
-    session.prompt("go").unwrap();
+    session.prompt("go", &[]).unwrap();
     session.set_permission_mode("plan").unwrap();
 
     let mut seen = Vec::new();

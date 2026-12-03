@@ -31,7 +31,7 @@ use scroll_core::{
 use scroll_ui::{
     Theme,
     motion::{self, Glide},
-    scroll::{self, SmoothScroll},
+    scroll::SmoothScroll,
     theme::{Syntax, fonts, metrics},
 };
 
@@ -156,6 +156,8 @@ pub enum Mode {
 }
 
 const PROMPT_MAX_ROWS: usize = 8;
+/// Room kept right of a prompt's wrapped text for the caret.
+const CARET_ROOM: f32 = 4.;
 
 /// What a prompt asks of whoever holds it.
 pub enum EditorEvent {
@@ -163,6 +165,10 @@ pub enum EditorEvent {
     Submit,
     /// Escape.
     Cancel,
+    /// A prompt was pasted an image, for its owner to attach.
+    PasteImage(gpui::Image),
+    /// A prompt was pasted files (copied in a file manager).
+    PasteFiles(Vec<std::path::PathBuf>),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -193,6 +199,33 @@ struct LineMarks {
     fades: Vec<(std::ops::Range<usize>, f32)>,
 }
 
+/// The path of a `file://` URI, percent-decoded (`%20` is a space).
+fn file_uri_path(uri: &str) -> Option<std::path::PathBuf> {
+    let s = uri.strip_prefix("file://")?.as_bytes();
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let hex = (s[i] == b'%').then(|| s.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match hex {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(s[i]);
+                i += 1;
+            }
+        }
+    }
+    Some(String::from_utf8(out).ok()?.into())
+}
+
+#[test]
+fn file_uris_decode() {
+    assert_eq!(file_uri_path("file:///tmp/a%20b.png"), Some("/tmp/a b.png".into()));
+    assert_eq!(file_uri_path("/tmp/x"), None);
+}
+
 fn to_utf16(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].encode_utf16().count()
 }
@@ -211,7 +244,9 @@ fn from_utf16(text: &str, units: usize) -> usize {
 /// One drawn row.
 enum Row {
     /// A line of the file, by index; `changed` when an agent hunk covers it.
-    Line { ix: usize, changed: bool },
+    /// `start..end`: the bytes of the line on this row: all of it, or one
+    /// piece of a prompt line wrapped to the field's width.
+    Line { ix: usize, changed: bool, start: usize, end: usize },
     /// A baseline line the agent removed or replaced.
     Removed(SharedString),
     /// The Keep / Revert bar above a hunk, by index into `hunks`.
@@ -224,8 +259,10 @@ pub struct Editor {
     /// Lines as the buffer splits them (on `\n`), without line breaks.
     lines: Vec<SharedString>,
     rows: Vec<Row>,
-    /// The row each line is drawn on.
+    /// The row each line is drawn on (its first, when wrapped).
     line_rows: Vec<usize>,
+    /// The width a prompt's rows were wrapped to.
+    wrap_w: f32,
     edit: EditState,
     /// Text inserted a moment ago; it fades in.
     fresh: Fresh,
@@ -252,8 +289,6 @@ pub struct Editor {
     /// The buffer version the spans were parsed from.
     parsed_version: Option<u64>,
     scroll: SmoothScroll,
-    /// Bumped on each scroll input: only the latest idle timer settles.
-    scroll_generation: usize,
     /// Row height, from settings.
     line_h: f32,
     /// The file's language id, for per-language settings.
@@ -315,6 +350,7 @@ impl Editor {
             lines: Vec::new(),
             rows: Vec::new(),
             line_rows: Vec::new(),
+            wrap_w: 0.,
             edit,
             fresh,
             carets: Vec::new(),
@@ -330,7 +366,6 @@ impl Editor {
             spans: Vec::new(),
             parsed_version: None,
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
-            scroll_generation: 0,
             line_h: EditorSettings::default().line_height,
             language: None,
             theme,
@@ -406,7 +441,25 @@ impl Editor {
 
     /// With as many lines as carets, each caret gets one line.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        let Some(item) = cx.read_from_clipboard() else { return };
+        // A prompt takes images and files as attachments; a file takes text only.
+        if self.mode == Mode::Prompt {
+            for entry in item.entries() {
+                match entry {
+                    gpui::ClipboardEntry::Image(image) => return cx.emit(EditorEvent::PasteImage(image.clone())),
+                    gpui::ClipboardEntry::ExternalPaths(paths) => return cx.emit(EditorEvent::PasteFiles(paths.paths().to_vec())),
+                    gpui::ClipboardEntry::String(_) => {}
+                }
+            }
+            // File managers put copied files on the clipboard as `file://` lines.
+            if let Some(text) = item.text() {
+                let paths: Option<Vec<_>> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| file_uri_path(l.trim())).collect();
+                if let Some(paths) = paths.filter(|p| !p.is_empty()) {
+                    return cx.emit(EditorEvent::PasteFiles(paths));
+                }
+            }
+        }
+        let Some(text) = item.text() else { return };
         let lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(&text).split('\n').collect();
         let carets = self.edit.selections().len();
         if carets > 1 && lines.len() == carets {
@@ -501,32 +554,26 @@ impl Editor {
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
 
-        let mut rows = Vec::with_capacity(self.lines.len() + hunks.len() * 3);
+        let lines = &self.lines;
+        let line = |ix: usize, changed| Row::Line { ix, changed, start: 0, end: lines[ix].len() };
+        let mut rows = Vec::with_capacity(lines.len() + hunks.len() * 3);
         let mut next_line = 0;
         for (hi, h) in hunks.iter().enumerate() {
-            let start = h.current_lines.start.min(self.lines.len());
-            rows.extend((next_line..start.max(next_line)).map(|ix| Row::Line { ix, changed: false }));
+            let start = h.current_lines.start.min(lines.len());
+            rows.extend((next_line..start.max(next_line)).map(|ix| line(ix, false)));
             next_line = next_line.max(start);
             rows.push(Row::Bar(hi));
             if let Some(base) = b.baseline(&h.session) {
                 rows.extend(base[h.base.clone()].lines().map(|l| Row::Removed(l.to_string().into())));
             }
-            let end = h.current_lines.end.min(self.lines.len());
-            rows.extend((next_line..end).map(|ix| Row::Line { ix, changed: true }));
+            let end = h.current_lines.end.min(lines.len());
+            rows.extend((next_line..end).map(|ix| line(ix, true)));
             next_line = next_line.max(end);
         }
-        rows.extend((next_line..self.lines.len()).map(|ix| Row::Line { ix, changed: false }));
-        let mut line_rows = vec![0; self.lines.len()];
-        for (r, row) in rows.iter().enumerate() {
-            if let Row::Line { ix, .. } = row {
-                line_rows[*ix] = r;
-            }
-        }
-        self.line_rows = line_rows;
-        self.rows = rows;
+        rows.extend((next_line..lines.len()).map(|ix| line(ix, false)));
         self.hunks = hunks;
         self.language = Language::for_path(&file.path).map(Language::id);
-        self.scroll.set_max(self.rows.len().saturating_sub(1) as f32 * self.line_h);
+        self.set_rows(rows, cx);
 
         if self.parsed_version != Some(version) {
             self.parsed_version = Some(version);
@@ -598,6 +645,82 @@ impl Editor {
         self.focus.clone()
     }
 
+    /// Takes the rows `refresh` built, a row per line. A prompt wraps its
+    /// lines to the field's width; a file keeps a row per line.
+    fn set_rows(&mut self, rows: Vec<Row>, cx: &App) {
+        let width = self.area.get().size.width.as_f32() - self.gutter_w() - CARET_ROOM;
+        self.wrap_w = width;
+        self.rows = if self.mode == Mode::Prompt && width > 0. {
+            let mut wrapper = cx.text_system().line_wrapper(font(self.font_family.clone()), px(self.font_size));
+            let mut wrapped = Vec::with_capacity(rows.len());
+            for row in rows {
+                let Row::Line { ix, changed, .. } = row else {
+                    wrapped.push(row);
+                    continue;
+                };
+                let text = &self.lines[ix];
+                let mut start = 0;
+                for b in wrapper.wrap_line(&[gpui::LineFragment::text(text)], px(width), gpui::IndentAdjustment::NoIndent) {
+                    wrapped.push(Row::Line { ix, changed, start, end: b.ix });
+                    start = b.ix;
+                }
+                wrapped.push(Row::Line { ix, changed, start, end: text.len() });
+            }
+            wrapped
+        } else {
+            rows
+        };
+        let mut line_rows = vec![0; self.lines.len()];
+        for (r, row) in self.rows.iter().enumerate().rev() {
+            if let Row::Line { ix, .. } = row {
+                line_rows[*ix] = r;
+            }
+        }
+        self.line_rows = line_rows;
+        // A file scrolls its last line to the top; a prompt only what overflows
+        // its rows, or a second line scrolls the first out of a box that shows both.
+        let hidden = match self.mode {
+            Mode::File => self.rows.len().saturating_sub(1),
+            Mode::Prompt => self.rows.len().saturating_sub(PROMPT_MAX_ROWS),
+        };
+        self.scroll.set_max(hidden as f32 * self.line_h);
+    }
+
+    /// The row a column of a line is drawn on, and where that row starts in the line.
+    /// At a wrap, the caret sits at the start of the next row.
+    fn row_of(&self, line: usize, col: usize) -> (usize, usize) {
+        let Some(&first) = self.line_rows.get(line) else { return (0, 0) };
+        let mut r = first;
+        while let Some(Row::Line { ix, start, .. }) = self.rows.get(r + 1)
+            && *ix == line
+            && *start <= col
+        {
+            r += 1;
+        }
+        match self.rows.get(r) {
+            Some(Row::Line { start, .. }) => (r, *start),
+            _ => (r, 0),
+        }
+    }
+
+    /// The line takes more than one row.
+    fn wrapped(&self, line: usize) -> bool {
+        matches!(self.line_rows.get(line).and_then(|&r| self.rows.get(r)), Some(Row::Line { end, .. }) if *end < self.lines[line].len())
+    }
+
+    /// Where a column of a line is drawn: its row and x, before motion.
+    fn place(&self, line: usize, col: usize, window: &Window) -> (usize, f32) {
+        let (row, start) = self.row_of(line, col);
+        let end = match self.rows.get(row) {
+            Some(Row::Line { end, .. }) => *end,
+            _ => start,
+        };
+        let Some(text) = self.lines.get(line) else { return (row, 0.) };
+        let piece = if start == 0 && end == text.len() { text.clone() } else { SharedString::from(text[start..end].to_string()) };
+        let x = if piece.is_empty() { 0. } else { self.shape(&piece, window).x_for_index(col.saturating_sub(start).min(piece.len())).as_f32() };
+        (row, x)
+    }
+
     fn gutter_w(&self) -> f32 {
         match self.mode {
             Mode::File => 9. * (self.lines.len().max(1).ilog10() as f32 + 1.) + 28.,
@@ -633,18 +756,22 @@ impl Editor {
         let y = (position.y - area.origin.y).as_f32() - self.pad() + self.scroll.offset();
         let row = ((y / self.line_h).floor().max(0.) as usize).min(self.rows.len().saturating_sub(1));
         // A review row (removed lines, bar) resolves to the next line, else the one before.
-        let line = (row..self.rows.len())
+        let (line, start, end) = (row..self.rows.len())
             .chain((0..row).rev())
             .find_map(|r| match self.rows[r] {
-                Row::Line { ix, .. } => Some(ix),
+                Row::Line { ix, start, end, .. } => Some((ix, start, end)),
                 _ => None,
             })
-            .unwrap_or(0);
+            .unwrap_or((0, 0, 0));
         let b = &self.buffer.read(cx).buffer;
-        let text = &self.lines[line];
+        let Some(text) = self.lines.get(line) else { return 0 };
+        let piece = SharedString::from(text[start..end.min(text.len())].to_string());
         let x = (position.x - area.origin.x).as_f32() - self.gutter_w();
-        let column = if text.is_empty() { 0 } else { self.shape(text, window).closest_index_for_x(px(x.max(0.))) };
-        b.line_start(line) + column.min(text.len())
+        let column = if piece.is_empty() { 0 } else { self.shape(&piece, window).closest_index_for_x(px(x.max(0.))) };
+        // A click past a wrapped row's end lands before the wrap, not on the next row.
+        let wrapped = end < text.len();
+        let column = if wrapped && column >= piece.len() { piece.char_indices().last().map_or(0, |(i, _)| i) } else { column };
+        b.line_start(line) + start + column.min(piece.len())
     }
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -690,8 +817,12 @@ impl Editor {
     }
 
     fn reveal_offset(&mut self, at: usize, cx: &gpui::App) {
-        let line = self.buffer.read(cx).buffer.line_of(at);
-        let Some(&row) = self.line_rows.get(line) else { return };
+        let b = &self.buffer.read(cx).buffer;
+        let line = b.line_of(at);
+        if line >= self.line_rows.len() {
+            return;
+        }
+        let (row, _) = self.row_of(line, at - b.line_start(line));
         let height = self.area.get().size.height.as_f32() - 2. * self.pad();
         if height > 0. {
             self.scroll.reveal(row as f32 * self.line_h, height, self.line_h, Instant::now());
@@ -703,24 +834,8 @@ impl Editor {
         if dy != 0. {
             self.scroll.scroll_by(dy, event.delta.precise(), Instant::now());
         }
-        self.scroll_generation += 1;
         if event.touch_phase == TouchPhase::Ended {
             self.scroll.settle();
-        } else {
-            // Wheels and some touchpads never say the gesture ended: settle
-            // once the input has been quiet for a moment.
-            let generation = self.scroll_generation;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(scroll::SETTLE_AFTER).await;
-                this.update(cx, |this, cx| {
-                    if this.scroll_generation == generation {
-                        this.scroll.settle();
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
         }
         cx.notify();
     }
@@ -772,6 +887,11 @@ impl Render for Editor {
             self.font_family = settings.font_family.clone().into();
             self.font_size = settings.font_size;
         }
+        // A prompt rewraps when its width changes (first paint, resized pane).
+        if self.mode == Mode::Prompt && self.area.get().size.width.as_f32() - self.gutter_w() - CARET_ROOM != self.wrap_w {
+            let rows = self.lines.iter().enumerate().map(|(ix, l)| Row::Line { ix, changed: false, start: 0, end: l.len() }).collect();
+            self.set_rows(rows, cx);
+        }
         let line_h = self.line_h;
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
@@ -818,9 +938,10 @@ impl Render for Editor {
                 .map(|s| {
                     let line = b.line_of(s.head).min(self.lines.len().saturating_sub(1));
                     let col = s.head - b.line_start(line);
-                    let x = self.shape(&self.lines[line], window).x_for_index(col).as_f32() + fx.shift_x(line, col);
-                    let row = self.line_rows.get(line).copied().unwrap_or(0);
-                    (x, row as f32 * line_h + fx.row_offset(row))
+                    let (row, x) = self.place(line, col, window);
+                    // Wrapped lines don't slide text aside (see the rows below).
+                    let shift = if self.wrapped(line) { 0. } else { fx.shift_x(line, col) };
+                    (x + shift, row as f32 * line_h + fx.row_offset(row))
                 })
                 .collect()
         } else {
@@ -879,7 +1000,7 @@ impl Render for Editor {
             }
             marks
         };
-        let mut decorations: std::collections::HashMap<usize, LineMarks> = (first..last)
+        let decorations: std::collections::HashMap<usize, LineMarks> = (first..last)
             .filter_map(|r| match self.rows[r] {
                 Row::Line { ix, .. } => Some((ix, decorate(ix))),
                 _ => None,
@@ -908,8 +1029,16 @@ impl Render for Editor {
                         .child(label)
                 };
                 match &self.rows[r] {
-                    Row::Line { ix, changed } => {
-                        let text = self.lines[*ix].clone();
+                    Row::Line { ix, changed, start: seg_start, end: seg_end } => {
+                        let full = &self.lines[*ix];
+                        let (seg_start, seg_end) = (*seg_start, (*seg_end).min(full.len()));
+                        // A wrapped line draws one piece per row, its marks clipped to it.
+                        let whole = seg_start == 0 && seg_end == full.len();
+                        let text = if whole { full.clone() } else { SharedString::from(full[seg_start..seg_end].to_string()) };
+                        let clip = |r: std::ops::Range<usize>| {
+                            let (a, z) = (r.start.max(seg_start), r.end.min(seg_end));
+                            (a < z).then(|| a - seg_start..z - seg_start)
+                        };
                         let highlights = self
                             .spans
                             .get(*ix)
@@ -917,20 +1046,33 @@ impl Render for Editor {
                                 spans
                                     .iter()
                                     // `lines()` drops a trailing `\r`; clip spans that ran onto it.
-                                    .map(|(r, k)| (r.start..r.end.min(text.len()), *k))
-                                    .filter(|(r, _)| r.start < r.end)
-                                    .map(|(r, k)| (r, highlight_style(&t.syntax, k)))
+                                    .filter_map(|(r, k)| Some((clip(r.clone())?, highlight_style(&t.syntax, *k))))
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default();
-                        let LineMarks { selections: spans, fades } = decorations.remove(ix).unwrap_or_default();
-                        let fades = fades.into_iter().filter(|(r, _)| r.end <= text.len()).map(|(r, shown)| {
-                            (r, HighlightStyle { fade_out: Some(1. - shown), ..Default::default() })
+                        let marks = decorations.get(ix);
+                        let spans: Vec<_> = marks
+                            .map(|m| m.selections.as_slice())
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|&(s, e, past, glide)| {
+                                if whole {
+                                    return Some((s, e, past, glide));
+                                }
+                                let past = past && seg_end == full.len();
+                                let (a, z) = (s.max(seg_start), e.min(seg_end));
+                                (a < z || (past && e >= seg_end)).then(|| (a.min(z) - seg_start, z - seg_start, past, None))
+                            })
+                            .collect();
+                        let fades = marks.map(|m| m.fades.clone()).unwrap_or_default().into_iter().filter_map(|(r, shown)| {
+                            Some((clip(r)?, HighlightStyle { fade_out: Some(1. - shown), ..Default::default() }))
                         });
                         let highlights: Vec<_> = gpui::combine_highlights(highlights, fades).collect();
                         let shaped = (!spans.is_empty()).then(|| self.shape(&text, window));
                         let line_ix = *ix;
-                        let x = |i: usize| shaped.as_ref().map_or(0., |l| l.x_for_index(i).as_f32()) + fx.shift_x(line_ix, i);
+                        let shift = |i: usize| if whole { fx.shift_x(line_ix, i) } else { 0. };
+                        let x = |i: usize| shaped.as_ref().map_or(0., |l| l.x_for_index(i).as_f32()) + shift(i);
+                        let inline = if whole { fx.inline.get(ix).map(Vec::as_slice).unwrap_or(&[]) } else { &[] };
                         // A selection that takes the line break shows half a space past the end.
                         let past_w = self.font_size * 0.3;
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
@@ -953,7 +1095,7 @@ impl Render for Editor {
                                         let right = right.max(left) + if past { past_w } else { 0. };
                                         div().absolute().top_0().bottom_0().left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
-                                    .child(line_text(text, highlights, fx.inline.get(ix).map(Vec::as_slice).unwrap_or(&[]), t.text_muted)),
+                                    .child(line_text(text, highlights, inline, t.text_muted)),
                             )
                     }
                     Row::Removed(text) => row
@@ -1196,7 +1338,10 @@ impl Editor {
                 // Within a line: the text after it moves aside as it opens.
                 let (ls, text) = (b.line_start(line), &self.lines[line.min(self.lines.len().saturating_sub(1))]);
                 let (start, end) = (r.start - ls, r.end - ls);
-                if end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
+                // At the line's end nothing moves aside: the text only fades in, drawn
+                // whole. Opening it would draw it as separate pieces, each snapped to the
+                // pixel grid and unkerned, which shift when it lands (typing wobbles).
+                if end < text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
                     let w = self.shape(&SharedString::from(text[start..end].to_string()), window).width.as_f32();
                     fx.inline.entry(line).or_default().push(Inline::Opening { start, end, open: p, w });
                 }
@@ -1396,10 +1541,8 @@ impl EntityInputHandler for Editor {
         let b = &self.buffer.read(cx).buffer;
         let at = from_utf16(&b.text(), range.start);
         let line = b.line_of(at);
-        let row = *self.line_rows.get(line)?;
-        let text = self.lines.get(line)?.clone();
-        let column = at - b.line_start(line);
-        let x = if text.is_empty() { 0. } else { self.shape(&text, window).x_for_index(column).as_f32() };
+        self.lines.get(line)?;
+        let (row, x) = self.place(line, at - b.line_start(line), window);
         let area = self.area.get();
         let y = self.pad() + row as f32 * self.line_h - self.scroll.offset();
         Some(Bounds::new(

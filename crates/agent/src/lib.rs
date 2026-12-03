@@ -12,8 +12,8 @@ pub use events::*;
 
 /// One running agent session, whatever the backend.
 pub trait AgentSession: Send + Sync {
-    /// Send a user message. Allowed while a turn runs; it is queued.
-    fn prompt(&self, text: &str) -> anyhow::Result<()>;
+    /// Send a user message, with files. Allowed while a turn runs; it is queued.
+    fn prompt(&self, text: &str, attachments: &[Attachment]) -> anyhow::Result<()>;
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) -> anyhow::Result<()>;
     /// Switch the permission mode; confirmed by `AgentEvent::PermissionMode`.
     fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()>;
