@@ -255,6 +255,169 @@ fn drop_trailing_commas(src: &str) -> String {
     out
 }
 
+/// A JSONC token: its kind and byte range in the source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tok {
+    Str(usize, usize),
+    Punct(u8, usize),
+    /// Numbers, `true`, `false`, `null`.
+    Atom(usize, usize),
+}
+
+impl Tok {
+    fn start(self) -> usize {
+        match self {
+            Tok::Str(s, _) | Tok::Atom(s, _) | Tok::Punct(_, s) => s,
+        }
+    }
+    fn end(self) -> usize {
+        match self {
+            Tok::Str(_, e) | Tok::Atom(_, e) => e,
+            Tok::Punct(_, s) => s + 1,
+        }
+    }
+    fn is(self, c: char) -> bool {
+        matches!(self, Tok::Punct(p, _) if p as char == c)
+    }
+}
+
+/// Splits JSONC into tokens, skipping whitespace and comments.
+fn tokens(src: &str) -> Vec<Tok> {
+    let b = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            c if c.is_ascii_whitespace() => i += 1,
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i = (i + 2).min(b.len());
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(b.len());
+                out.push(Tok::Str(start, i));
+            }
+            c @ (b'{' | b'}' | b'[' | b']' | b':' | b',') => {
+                out.push(Tok::Punct(c, i));
+                i += 1;
+            }
+            _ => {
+                let start = i;
+                while i < b.len() && !b[i].is_ascii_whitespace() && !b"{}[]:,\"/".contains(&b[i]) {
+                    i += 1;
+                }
+                out.push(Tok::Atom(start, i.max(start + 1)));
+                i = i.max(start + 1);
+            }
+        }
+    }
+    out
+}
+
+/// One `"key": value` of an object: the key, and the value's first and last tokens.
+struct Member {
+    key: String,
+    value: (usize, usize),
+}
+
+/// The members of the object opening at token `open`, and the token
+/// closing it.
+fn members(src: &str, toks: &[Tok], open: usize) -> Result<(Vec<Member>, usize), String> {
+    let bad = || "the file is not valid JSON with comments".to_string();
+    let mut out = Vec::new();
+    let mut i = open + 1;
+    loop {
+        match toks.get(i) {
+            Some(t) if t.is('}') => return Ok((out, i)),
+            Some(t) if t.is(',') => i += 1,
+            Some(&Tok::Str(s, e)) => {
+                let key: String = serde_json::from_str(&src[s..e]).map_err(|_| bad())?;
+                if !toks.get(i + 1).is_some_and(|t| t.is(':')) {
+                    return Err(bad());
+                }
+                let first = i + 2;
+                // A value is one token, or a bracketed run.
+                let mut last = first;
+                let mut depth = 0i32;
+                loop {
+                    let t = *toks.get(last).ok_or_else(bad)?;
+                    if t.is('{') || t.is('[') {
+                        depth += 1;
+                    } else if t.is('}') || t.is(']') {
+                        depth -= 1;
+                    }
+                    if depth <= 0 {
+                        break;
+                    }
+                    last += 1;
+                }
+                out.push(Member { key, value: (first, last) });
+                i = last + 1;
+            }
+            _ => return Err(bad()),
+        }
+    }
+}
+
+/// Sets `ns.key` to `value` in a settings file's text, leaving every other
+/// character (comments, layout, other settings) as it was.
+pub fn set_value(src: &str, ns: &str, key: &str, value: &Value) -> Result<String, String> {
+    let quote = |s: &str| serde_json::to_string(s).expect("string serializes");
+    let value = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    let pair = format!("{}: {value}", quote(key));
+    let toks = tokens(src);
+    let Some(first) = toks.first() else {
+        // Empty, or only comments: add the object after them.
+        let sep = if src.is_empty() || src.ends_with('\n') { "" } else { "\n" };
+        return Ok(format!("{src}{sep}{{\n  {}: {{ {pair} }},\n}}\n", quote(ns)));
+    };
+    if !first.is('{') {
+        return Err("the file must hold one { … } object".into());
+    }
+    let (top, _) = members(src, &toks, 0)?;
+    let splice = |at: (usize, usize), with: &str| format!("{}{with}{}", &src[..at.0], &src[at.1..]);
+    // The last occurrence is the one that counts.
+    let Some(section) = top.iter().rev().find(|m| m.key == ns) else {
+        let at = first.end();
+        return Ok(splice((at, at), &format!("\n  {}: {{ {pair} }},", quote(ns))));
+    };
+    let (vs, ve) = section.value;
+    if !toks[vs].is('{') {
+        return Ok(splice((toks[vs].start(), toks[ve].end()), &format!("{{ {pair} }}")));
+    }
+    let (inner, close) = members(src, &toks, vs)?;
+    if let Some(m) = inner.iter().rev().find(|m| m.key == key) {
+        return Ok(splice((toks[m.value.0].start(), toks[m.value.1].end()), &value));
+    }
+    let open = toks[vs].end();
+    if inner.is_empty() {
+        return Ok(splice((open, toks[close].start()), &format!(" {pair} ")));
+    }
+    // Before the first member, on its own line if the object spans lines.
+    let first_key = toks[inner[0].value.0 - 2].start();
+    let line_start = src[..first_key].rfind('\n').map(|n| n + 1);
+    match line_start {
+        Some(ls) if ls > open => {
+            let indent = &src[ls..first_key];
+            Ok(splice((ls, ls), &format!("{indent}{pair},\n")))
+        }
+        _ => Ok(splice((open, open), &format!(" {pair},"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
@@ -343,5 +506,45 @@ mod tests {
         assert!(problems.contains("unknown section \"terminal\""), "{problems}");
         assert!(problems.contains("unknown setting \"editor.colour\""), "{problems}");
         assert!(problems.contains("[rust]: \"editor\""), "{problems}");
+    }
+
+    fn parsed(text: &str) -> Value {
+        serde_json::from_str(&strip_jsonc(text)).unwrap()
+    }
+
+    #[test]
+    fn set_value_replaces_in_place_and_keeps_comments() {
+        let src = "{\n  // pick one\n  \"appearance\": { \"theme\": \"dark\" /* was light */ },\n  \"x\": \"{ \\\"theme\\\": 1 }\",\n}\n";
+        let out = set_value(src, "appearance", "theme", &"light".into()).unwrap();
+        assert_eq!(out, src.replace("\"dark\"", "\"light\""));
+    }
+
+    #[test]
+    fn set_value_adds_what_is_missing() {
+        // No file yet.
+        let out = set_value("", "appearance", "theme", &"light".into()).unwrap();
+        assert_eq!(parsed(&out)["appearance"]["theme"], "light");
+
+        // The template: every section commented out.
+        let template = "// Scroll settings.\n{\n  // \"appearance\":\n  // {\"theme\": \"system\"},\n}\n";
+        let out = set_value(template, "appearance", "theme", &"dark".into()).unwrap();
+        assert_eq!(parsed(&out)["appearance"]["theme"], "dark");
+        assert!(out.contains("// {\"theme\": \"system\"},"), "comments stay: {out}");
+
+        // The section is there, without the key: it joins the others.
+        let src = "{\n  \"appearance\": {\n    \"other\": 1\n  }\n}";
+        let out = set_value(src, "appearance", "theme", &"light".into()).unwrap();
+        assert_eq!(out, "{\n  \"appearance\": {\n    \"theme\": \"light\",\n    \"other\": 1\n  }\n}");
+        assert_eq!(parsed(&set_value("{ \"appearance\": {} }", "appearance", "theme", &"light".into()).unwrap())["appearance"]["theme"], "light");
+
+        // A section of the wrong type is replaced.
+        let out = set_value("{ \"appearance\": 3 }", "appearance", "theme", &"light".into()).unwrap();
+        assert_eq!(parsed(&out)["appearance"]["theme"], "light");
+    }
+
+    #[test]
+    fn set_value_refuses_what_it_cannot_read() {
+        assert!(set_value("[1]", "a", "b", &1.into()).is_err());
+        assert!(set_value("{ \"a\": ", "a", "b", &1.into()).is_err());
     }
 }

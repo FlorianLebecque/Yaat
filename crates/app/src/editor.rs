@@ -703,6 +703,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = *cx.global::<Theme>();
         let settings: EditorSettings = registry::settings(cx, self.language);
         if self.mode == Mode::File && settings.line_height != self.line_h && settings.line_height > 0. {
             // Keeps the same line at the top.

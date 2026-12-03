@@ -39,6 +39,8 @@ pub const CLOSE: Duration = Duration::from_millis(150);
 pub const FADE_IN: Duration = Duration::from_millis(140);
 pub const FADE_OUT: Duration = Duration::from_millis(100);
 pub const RESIZE: Duration = Duration::from_millis(220);
+/// Light to dark and back: every colour crossfades, on `standard`.
+pub const THEME: Duration = Duration::from_millis(320);
 /// New text (typed, pasted, streamed, written by an agent) fading in.
 pub const TEXT_IN: Duration = Duration::from_millis(240);
 

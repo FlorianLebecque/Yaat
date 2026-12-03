@@ -113,6 +113,8 @@ pub struct Registry {
     pub settings: SettingsStore,
     /// Bumped whenever a settings layer changes; drops the cache.
     settings_generation: u64,
+    /// Each file's text as last loaded.
+    layer_texts: BTreeMap<Source, String>,
     cache: RefCell<HashMap<(TypeId, Option<String>), (u64, Rc<dyn Any>)>>,
     /// Problems found while registering (bad `when` conditions).
     problems: Vec<String>,
@@ -350,6 +352,10 @@ impl Registry {
     /// Loads a settings file's text into its layer (`None`: the file is gone).
     pub fn load_settings(&mut self, source: Source, text: Option<&str>) {
         match text {
+            Some(text) => self.layer_texts.insert(source, text.to_string()),
+            None => self.layer_texts.remove(&source),
+        };
+        match text {
             Some(text) => {
                 if let Err(e) = self.settings.set_layer(source, text) {
                     eprintln!("scroll: {source:?} settings: {e}");
@@ -358,6 +364,11 @@ impl Registry {
             None => self.settings.clear_layer(source),
         }
         self.settings_generation += 1;
+    }
+
+    /// A settings file's text as last loaded.
+    pub fn layer_text(&self, source: Source) -> Option<&str> {
+        self.layer_texts.get(&source).map(String::as_str)
     }
 
     pub fn problems(&self) -> Vec<String> {

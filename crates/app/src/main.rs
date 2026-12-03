@@ -1,4 +1,5 @@
 mod agent_view;
+mod appearance;
 mod buffers;
 mod editor;
 mod file_tree;
@@ -12,6 +13,7 @@ use gpui::{
     WindowDecorations, WindowOptions, prelude::*, px, size,
 };
 
+use appearance::AppearanceModule;
 use editor::EditorModule;
 use file_tree::FileTreeModule;
 use registry::Registry;
@@ -21,7 +23,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &EditorModule, &FileTreeModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule],
             settings::user_path().as_deref(),
             cx,
         );

@@ -8,7 +8,7 @@ use std::{collections::HashMap, path::PathBuf, time::Instant};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
     FocusHandle, FontWeight, HighlightStyle, Hsla, ScrollHandle, ScrollEvent, SharedString,
-    StyledText, Subscription, Window, div, point, prelude::*, px, rgb,
+    StyledText, Subscription, Window, div, point, prelude::*, px,
 };
 use scroll_agent::{
     AgentEvent, AgentSession, FileEdit, PermissionDecision, RateLimits, TaskInfo,
@@ -105,8 +105,6 @@ impl Drop for AgentView {
         }
     }
 }
-
-const AMBER: u32 = 0xe0a84a;
 
 impl AgentView {
     pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
@@ -400,7 +398,7 @@ impl AgentView {
         let t = self.theme;
         let gauge = |label: &'static str, value: Option<f64>| {
             let v = value.unwrap_or(0.).clamp(0., 100.);
-            let color: Hsla = if v >= 80. { rgb(AMBER).into() } else { t.text_muted };
+            let color: Hsla = if v >= 80. { t.warning } else { t.text_muted };
             div()
                 .flex()
                 .items_center()
@@ -473,7 +471,7 @@ impl AgentView {
                 let mark = match state {
                     ToolState::Running => div().size(px(6.)).rounded_full().bg(t.accent),
                     ToolState::Done => div().size(px(6.)).rounded_full().bg(t.text_faint),
-                    ToolState::Failed => div().size(px(6.)).rounded_full().bg(rgb(AMBER)),
+                    ToolState::Failed => div().size(px(6.)).rounded_full().bg(t.warning),
                 };
                 div()
                     .flex()
@@ -660,6 +658,7 @@ impl AgentView {
 
 impl Render for AgentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = *cx.global::<Theme>();
         self.animate(window, cx);
         let t = self.theme;
         let entries: Vec<AnyElement> = (0..self.entries.len()).map(|ix| self.render_entry(ix, cx)).collect();
