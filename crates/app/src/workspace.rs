@@ -40,6 +40,8 @@ use crate::{
 };
 use scroll_core::{settings::Source, when};
 
+mod menus;
+
 /// The workspace's own commands: docks, tabs, agents, settings, quitting.
 pub struct WorkspaceModule;
 
@@ -69,6 +71,20 @@ impl Module for WorkspaceModule {
             w.open_settings(Source::Project, cx)
         });
         r.command("app.quit", "Quit Scroll", |_, _, cx| cx.quit()).key("ctrl-q");
+
+        // The application menu bar.
+        r.menu_bar("app.file", "File", 0);
+        r.menu_bar("app.view", "View", 1);
+        r.menu_bar("app.agent", "Agent", 2);
+        r.submenu("app.file", "app.file.settings", "Settings").group("1_settings");
+        r.menu_command("app.file.settings", "settings.open_user").order(0);
+        r.menu_command("app.file.settings", "settings.open_project").order(1);
+        r.menu_command("app.file", "workspace.close_tab").group("2_close");
+        r.menu_command("app.file", "app.quit").group("9_quit");
+        r.menu_command("app.view", "workspace.toggle_left_dock").group("1_docks").order(0);
+        r.menu_command("app.view", "workspace.toggle_right_dock").group("1_docks").order(1);
+        r.menu_command("app.view", "workspace.toggle_bottom_dock").group("1_docks").order(2);
+        r.menu_command("app.agent", "agent.new").group("1_new");
     }
 }
 
@@ -299,6 +315,7 @@ pub struct Workspace {
     save_generation: usize,
     /// What is wrong in the settings files, shown in the title bar.
     settings_problems: Vec<String>,
+    menus: menus::MenuState,
     focus: FocusHandle,
     theme: Theme,
 }
@@ -348,6 +365,7 @@ impl Workspace {
             last_frame: None,
             save_generation: 0,
             settings_problems: Vec::new(),
+            menus: menus::MenuState::default(),
             focus,
             theme: Theme::dark(),
         };
@@ -1123,6 +1141,8 @@ impl Workspace {
             .gap(px(metrics::GAP))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(div().size(px(8.)).rounded_full().bg(t.accent))
+            .child(self.render_menu_bar(cx))
+            .child(div().flex_1())
             .child(
                 div()
                     .text_size(px(fonts::BODY))
@@ -1683,6 +1703,7 @@ impl Render for Workspace {
                     .when(dragging, |d| d.children(self.render_edge_hints(&shown)))
                     .children(self.render_ghost()),
             )
+            .children(self.render_menus(cx))
     }
 }
 

@@ -175,6 +175,7 @@ impl MenuItemBuilder<'_> {
 
     /// Shown (or enabled) only when the condition holds, on top of the
     /// command's own condition.
+    #[allow(dead_code)] // Context menus (#28) are its first users.
     pub fn when(mut self, condition: &str) -> Self {
         match When::parse(condition) {
             Ok(w) => self.item().when = Some(w),

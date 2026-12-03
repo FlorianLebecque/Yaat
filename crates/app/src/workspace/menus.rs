@@ -1,0 +1,275 @@
+//! Open menus: the application menu bar's menus and their submenus. Each
+//! open level is resolved from the registry every frame, so items enable
+//! and disable live; a chosen item runs its command as the user's.
+
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+use gpui::{
+    Context, ElementId, IntoElement, MouseButton, Pixels, Point, SharedString, Window, canvas, div,
+    point, prelude::*, px,
+};
+use scroll_ui::{
+    menu::{self, Menu, MenuRow, RowBounds},
+    motion,
+    theme::{fonts, metrics},
+};
+
+use super::{Origin, TITLEBAR_H, Workspace};
+use crate::registry::{self, MenuEntry, Registry, ShownItem, Unavailable};
+
+/// One open menu: the root, or a submenu of the level before it.
+pub struct Level {
+    menu: SharedString,
+    /// Top-left corner, in window coordinates.
+    anchor: Point<Pixels>,
+    highlighted: Option<usize>,
+    rows: RowBounds,
+    /// Distinguishes reopenings, so each plays its own animation.
+    generation: u64,
+}
+
+pub enum MenuSource {
+    /// The menu bar title at this index.
+    Bar(usize),
+}
+
+pub struct OpenMenus {
+    pub source: MenuSource,
+    pub levels: Vec<Level>,
+    /// The item just chosen (level, row): lit while the menu closes.
+    chosen: Option<(usize, usize)>,
+}
+
+/// Menus playing their close animation.
+pub struct Closing {
+    levels: Vec<Level>,
+    chosen: Option<(usize, usize)>,
+}
+
+#[derive(Default)]
+pub struct MenuState {
+    pub open: Option<OpenMenus>,
+    closing: Vec<(u64, Closing)>,
+    /// Where each menu bar title was drawn, by index.
+    pub bar_bounds: RowBounds,
+    generation: u64,
+}
+
+impl MenuState {
+    fn next(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    fn level(&mut self, menu: SharedString, anchor: Point<Pixels>) -> Level {
+        Level { menu, anchor, highlighted: None, rows: Rc::new(RefCell::new(HashMap::new())), generation: self.next() }
+    }
+}
+
+/// A menu's rows as the registry resolves them now, flattened with their
+/// entries.
+fn resolve(ws: &Workspace, menu: &str, cx: &Context<Workspace>) -> (Vec<Vec<MenuRow>>, Vec<ShownItem>) {
+    let keys = ws.context_keys(cx);
+    let groups = cx.global::<Registry>().menu(menu, &keys, Unavailable::Disable);
+    let flat = groups.iter().flatten().cloned().collect();
+    let rows = groups
+        .into_iter()
+        .map(|g| {
+            g.into_iter()
+                .map(|i| MenuRow {
+                    submenu: matches!(i.entry, MenuEntry::Submenu { .. }),
+                    title: i.title,
+                    keys: i.keys,
+                    enabled: i.enabled,
+                })
+                .collect()
+        })
+        .collect();
+    (rows, flat)
+}
+
+impl Workspace {
+    /// Opens the menu under menu bar title `index`.
+    pub(super) fn open_bar_menu(&mut self, index: usize, cx: &mut Context<Self>) {
+        let entries = cx.global::<Registry>().menu_bar_entries().to_vec();
+        let Some(entry) = entries.get(index) else { return };
+        let bounds = self.menus.bar_bounds.borrow().get(&index).copied();
+        let anchor = bounds.map_or(point(px(0.), px(TITLEBAR_H)), |b| point(b.left(), b.bottom() + px(4.)));
+        if self.menus.open.is_some() {
+            self.close_menus(None, cx);
+        }
+        let level = self.menus.level(entry.menu.clone(), anchor);
+        self.menus.open = Some(OpenMenus { source: MenuSource::Bar(index), levels: vec![level], chosen: None });
+        cx.notify();
+    }
+
+    /// Closes every open menu, playing them out; `chosen` stays lit.
+    pub(super) fn close_menus(&mut self, chosen: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        let Some(open) = self.menus.open.take() else { return };
+        let id = self.menus.next();
+        self.menus.closing.push((id, Closing { levels: open.levels, chosen: chosen.or(open.chosen) }));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::FADE_OUT).await;
+            this.update(cx, |this, cx| {
+                this.menus.closing.retain(|(c, _)| *c != id);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn menu_hover(&mut self, level: usize, row: usize, cx: &mut Context<Self>) {
+        let Some(open) = &self.menus.open else { return };
+        let Some(l) = open.levels.get(level) else { return };
+        if l.highlighted == Some(row) && open.levels.len() > level + 1 {
+            return;
+        }
+        let (_, items) = resolve(self, &l.menu, cx);
+        let bounds = l.rows.borrow().get(&row).copied();
+        let open = self.menus.open.as_mut().unwrap();
+        open.levels[level].highlighted = Some(row);
+        let item = items.get(row);
+        // A submenu opens beside its row; anything else closes deeper levels.
+        let submenu = match item.map(|i| (&i.entry, i.enabled)) {
+            Some((MenuEntry::Submenu { menu, .. }, true)) => Some(menu.clone()),
+            _ => None,
+        };
+        let already = open.levels.get(level + 1).map(|l| l.menu.clone());
+        if submenu.is_some() && submenu == already {
+            return;
+        }
+        open.levels.truncate(level + 1);
+        if let (Some(menu), Some(b)) = (submenu, bounds) {
+            let anchor = point(b.right() + px(6.), b.top() - px(5.));
+            let next = self.menus.level(menu, anchor);
+            self.menus.open.as_mut().unwrap().levels.push(next);
+        }
+        cx.notify();
+    }
+
+    fn menu_click(&mut self, level: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.menus.open else { return };
+        let Some(l) = open.levels.get(level) else { return };
+        let (_, items) = resolve(self, &l.menu, cx);
+        match items.get(row).map(|i| i.entry.clone()) {
+            Some(MenuEntry::Command(id)) => {
+                self.close_menus(Some((level, row)), cx);
+                if let Err(e) = registry::run(&id, Origin::User, self, window, cx) {
+                    eprintln!("scroll: command {id}: {e:?}");
+                }
+            }
+            Some(MenuEntry::Submenu { .. }) => self.menu_hover(level, row, cx),
+            None => {}
+        }
+    }
+
+    /// The menu bar titles, for the title bar.
+    pub(super) fn render_menu_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let entries = cx.global::<Registry>().menu_bar_entries().to_vec();
+        let open_index = match &self.menus.open {
+            Some(OpenMenus { source: MenuSource::Bar(i), .. }) => Some(*i),
+            _ => None,
+        };
+        div().flex().items_center().gap(px(2.)).children(entries.into_iter().enumerate().map(|(ix, entry)| {
+            let open = open_index == Some(ix);
+            let bounds = self.menus.bar_bounds.clone();
+            div()
+                .id(ElementId::NamedInteger("menu-bar".into(), ix as u64))
+                .relative()
+                .h(px(26.))
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .rounded(px(metrics::ROW_RADIUS - 2.))
+                .text_size(px(fonts::BODY))
+                .text_color(if open { t.text } else { t.text_muted })
+                .when(open, |d| d.bg(t.accent_fill))
+                .when(!open, |d| d.hover(|d| d.bg(t.card_hover)))
+                .child(
+                    canvas(move |b, _, _| { bounds.borrow_mut().insert(ix, b); }, |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .child(entry.title)
+                // Not a window drag: the title bar's own handler must not see it.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if open {
+                            this.close_menus(None, cx);
+                        } else {
+                            this.open_bar_menu(ix, cx);
+                        }
+                    }),
+                )
+                // While a menu is open, pointing at another title switches to it.
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.menus.open.is_some() && !open {
+                        this.open_bar_menu(ix, cx);
+                    }
+                }))
+        }))
+    }
+
+    /// Open and closing menus, drawn above everything.
+    pub(super) fn render_menus(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut out = Vec::new();
+        let this = cx.entity().downgrade();
+        if let Some(open) = &self.menus.open {
+            let top = match open.source {
+                MenuSource::Bar(_) => px(TITLEBAR_H),
+            };
+            let dismiss = this.clone();
+            out.push(menu::backdrop(
+                top,
+                Rc::new(move |_, cx| {
+                    dismiss.update(cx, |this, cx| this.close_menus(None, cx)).ok();
+                }),
+            ));
+            for (ix, level) in open.levels.iter().enumerate() {
+                out.push(self.render_level(ix, level, open.chosen, false, cx));
+            }
+        }
+        for (_, closing) in &self.menus.closing {
+            for (ix, level) in closing.levels.iter().enumerate() {
+                out.push(self.render_level(ix, level, closing.chosen, true, cx));
+            }
+        }
+        out
+    }
+
+    fn render_level(
+        &self,
+        ix: usize,
+        level: &Level,
+        chosen: Option<(usize, usize)>,
+        closing: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (groups, _) = resolve(self, &level.menu, cx);
+        let this = cx.entity().downgrade();
+        let (hover, click) = (this.clone(), this);
+        Menu {
+            id: ElementId::Name(format!("menu-{}-{}", level.menu, level.generation).into()),
+            groups,
+            highlighted: level.highlighted,
+            chosen: chosen.filter(|(l, _)| *l == ix).map(|(_, r)| r),
+            on_hover: Rc::new(move |row, _, cx| {
+                if !closing {
+                    hover.update(cx, |this, cx| this.menu_hover(ix, row, cx)).ok();
+                }
+            }),
+            on_click: Rc::new(move |row, window, cx| {
+                if !closing {
+                    click.update(cx, |this, cx| this.menu_click(ix, row, window, cx)).ok();
+                }
+            }),
+            row_bounds: level.rows.clone(),
+        }
+        .render(&self.theme, level.anchor, closing)
+    }
+}
