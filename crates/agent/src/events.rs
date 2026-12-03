@@ -41,6 +41,9 @@ pub enum AgentEvent {
     PlanUsage(PlanUsage),
     /// Answer to `AgentSession::request_context_usage`.
     ContextUsage { total_tokens: u64, max_tokens: u64, percent: f64 },
+    /// The slash commands the session takes as prompts (`/name args`),
+    /// known as soon as it starts, before any prompt.
+    Commands(Vec<SlashCommand>),
     /// The tokens of one model request, from its assistant message.
     Usage { usage: TokenUsage, parent: Option<String> },
     /// The conversation was summarised to free context: `trigger` is `auto`
@@ -70,6 +73,15 @@ pub enum AttachmentContent {
     Image { media_type: String, data: Vec<u8> },
     Pdf(Vec<u8>),
     Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SlashCommand {
+    /// Without the slash.
+    pub name: String,
+    pub description: String,
+    /// What it takes after its name, e.g. `[target]`; may be empty.
+    pub argument_hint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

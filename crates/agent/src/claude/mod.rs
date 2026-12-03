@@ -294,7 +294,8 @@ impl ClaudeSession {
                     self.emit(AgentEvent::PermissionMode(mode.into()));
                 }
             }
-            Pending::Init | Pending::Ack(_) => {}
+            Pending::Init => self.emit(AgentEvent::Commands(protocol::commands(&r["response"]))),
+            Pending::Ack(_) => {}
         }
     }
 

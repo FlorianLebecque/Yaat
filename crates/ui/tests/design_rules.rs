@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 const BASELINE: &[(&str, usize)] = &[
     ("app/src/agent_graph.rs", 12),
-    ("app/src/agent_view.rs", 81),
+    ("app/src/agent_view.rs", 80),
     ("app/src/c4_view.rs", 27),
     ("app/src/c4_view/scene.rs", 8),
     ("app/src/editor.rs", 21),

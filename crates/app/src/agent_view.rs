@@ -17,7 +17,7 @@ use gpui::{
 };
 use scroll_agent::{
     AgentEvent, AgentSession, Attachment, AttachmentContent, FileEdit, PermissionDecision, RateLimits, TaskInfo,
-    TokenUsage,
+    SlashCommand, TokenUsage,
     claude::{
         ClaudeConfig, ClaudeSession,
         history::{self, Replay},
@@ -121,6 +121,42 @@ impl gpui::Global for AgentViews {}
 pub struct AccountLimits(pub RateLimits);
 
 impl gpui::Global for AccountLimits {}
+
+/// The slash commands Claude Code takes here, from the last session started.
+pub struct SlashCommands(pub Vec<SlashCommand>);
+
+impl gpui::Global for SlashCommands {}
+
+/// How many completions show at once.
+const SLASH_MAX: usize = 8;
+
+/// The commands matching `query` (no slash), names starting with it first,
+/// then names containing it; case-insensitive.
+fn matching<'a>(commands: &'a [SlashCommand], query: &str) -> Vec<&'a SlashCommand> {
+    let q = query.to_lowercase();
+    let (mut starts, mut contains): (Vec<_>, Vec<_>) = commands
+        .iter()
+        .filter(|c| c.name.to_lowercase().contains(&q))
+        .partition(|c| c.name.to_lowercase().starts_with(&q));
+    starts.sort_by(|a, b| a.name.cmp(&b.name));
+    contains.sort_by(|a, b| a.name.cmp(&b.name));
+    starts.extend(contains);
+    starts.truncate(SLASH_MAX);
+    starts
+}
+
+/// A step through `len` sent prompts from `at` (`None`: the draft, past the
+/// newest). `None` when the step goes nowhere.
+fn recall_step(len: usize, at: Option<usize>, up: bool) -> Option<Option<usize>> {
+    match (at, up) {
+        (None, true) => len.checked_sub(1).map(Some),
+        (Some(0), true) => None,
+        (Some(i), true) => Some(Some(i - 1)),
+        (Some(i), false) if i + 1 < len => Some(Some(i + 1)),
+        (Some(_), false) => Some(None),
+        (None, false) => None,
+    }
+}
 
 /// The prompt cache's default lifetime; requests can ask for an hour.
 const CACHE_TTL_DEFAULT: Duration = Duration::from_secs(300);
@@ -395,6 +431,12 @@ pub struct AgentView {
     /// The prompt holds no text: with a turn running, its button stops.
     prompt_empty: bool,
     _prompt_watch: Subscription,
+    /// The prompt is a slash command being typed: its name so far.
+    slash_query: Option<String>,
+    /// The highlighted completion.
+    slash_selected: usize,
+    /// Up/Down through the prompts sent, like a shell: the one shown.
+    recalled: Option<usize>,
     /// The send/stop button's shape: 0 the send arrow, 1 the stop square.
     morph: motion::Glide,
     scroll: ScrollArea,
@@ -440,9 +482,18 @@ impl AgentView {
         });
         // Redraw only when the prompt empties or fills, not on every key.
         let prompt_watch = cx.observe(&prompt, |this, prompt, cx| {
-            let empty = prompt.read(cx).text(cx).trim().is_empty();
-            if empty != this.prompt_empty {
+            let text = prompt.read(cx).text(cx);
+            let empty = text.trim().is_empty();
+            // `/name` being typed: complete it from the session's commands.
+            let query = text.strip_prefix('/').filter(|q| !q.contains(char::is_whitespace)).map(str::to_string);
+            if query.is_some() && cx.try_global::<SlashCommands>().is_none_or(|c| c.0.is_empty()) {
+                // The commands come with the session's start, before any prompt.
+                let _ = this.start(cx);
+            }
+            if empty != this.prompt_empty || query != this.slash_query {
                 this.prompt_empty = empty;
+                this.slash_query = query;
+                this.slash_selected = 0;
                 cx.notify();
             }
         });
@@ -482,6 +533,9 @@ impl AgentView {
             _prompt_events: prompt_events,
             prompt_empty: true,
             _prompt_watch: prompt_watch,
+            slash_query: None,
+            slash_selected: 0,
+            recalled: None,
             morph: motion::Glide::new(0.),
             scroll: ScrollArea::new(20.),
             follow: true,
@@ -1157,6 +1211,7 @@ impl AgentView {
                 let how = if trigger == "manual" { "Compacted" } else { "Auto-compacted" };
                 self.push(None, EntryKind::Notice(format!("{how} the conversation ({}k tokens before)", pre_tokens / 1000).into()));
             }
+            AgentEvent::Commands(c) => cx.set_global(SlashCommands(c)),
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
             AgentEvent::PermissionMode(m) => self.mode = Some(m),
             AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
@@ -1801,13 +1856,18 @@ impl AgentView {
             .flex_none()
             .m(px(metrics::GAP))
             .flex()
-            .items_end()
-            .gap(px(8.))
+            .flex_col()
+            .children(self.render_completions(cx))
             .child(
                 div()
                     .id("prompt-box")
-                    .flex_1()
                     .min_w_0()
+                    .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                        let m = &e.keystroke.modifiers;
+                        if !(m.control || m.alt || m.shift || m.platform) && this.on_prompt_key(&e.keystroke.key, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .px(px(metrics::GAP))
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(t.card)
@@ -1850,6 +1910,120 @@ impl AgentView {
                             ),
                     ),
             )
+    }
+
+    /// The completions for the slash command being typed.
+    fn completions<'a>(&self, cx: &'a App) -> Vec<&'a SlashCommand> {
+        match (&self.slash_query, cx.try_global::<SlashCommands>()) {
+            (Some(q), Some(c)) => matching(&c.0, q),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Replaces the prompt's text, the caret at its end.
+    fn set_prompt(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.prompt.update(cx, |p, cx| {
+            p.clear(cx);
+            p.insert(text, cx);
+        });
+    }
+
+    fn accept_completion(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.set_prompt(&format!("/{name} "), cx);
+    }
+
+    /// The prompts this tab sent, oldest first.
+    fn sent_prompts(&self) -> Vec<SharedString> {
+        self.entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntryKind::User(text, _) if e.parent.is_none() && !text.is_empty() => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Keys the prompt box takes before its text field: the completion list's
+    /// Up, Down, Tab, Enter and Escape; else Up and Down through the prompts
+    /// sent, while the field is empty or shows one of them unchanged.
+    fn on_prompt_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let names: Vec<String> = self.completions(cx).iter().map(|c| c.name.clone()).collect();
+        if !names.is_empty() {
+            match key {
+                "up" => self.slash_selected = self.slash_selected.checked_sub(1).unwrap_or(names.len() - 1),
+                "down" => self.slash_selected = (self.slash_selected + 1) % names.len(),
+                "tab" | "enter" => {
+                    let name = names[self.slash_selected.min(names.len() - 1)].clone();
+                    self.accept_completion(&name, cx);
+                }
+                "escape" => self.slash_query = None,
+                _ => return false,
+            }
+            cx.notify();
+            return true;
+        }
+        if key != "up" && key != "down" {
+            return false;
+        }
+        let prompts = self.sent_prompts();
+        let text = self.prompt.read(cx).text(cx);
+        // Edited since recalled: the arrows move the caret again.
+        let at = self.recalled.filter(|&i| prompts.get(i).is_some_and(|p| **p == text));
+        if at.is_none() && !text.trim().is_empty() {
+            return false;
+        }
+        let Some(next) = recall_step(prompts.len(), at, key == "up") else { return at.is_some() };
+        self.recalled = next;
+        let shown = next.map_or(SharedString::default(), |i| prompts[i].clone());
+        self.set_prompt(&shown, cx);
+        true
+    }
+
+    /// The completion list, above the prompt box.
+    fn render_completions(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let t = self.theme;
+        let commands = self.completions(cx);
+        if commands.is_empty() {
+            return None;
+        }
+        let selected = self.slash_selected.min(commands.len() - 1);
+        let rows: Vec<_> = commands
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let name = c.name.clone();
+                div()
+                    .id(ElementId::NamedInteger("slash".into(), i as u64))
+                    .flex()
+                    .items_center()
+                    .gap(px(metrics::ROW_INSET * 2.))
+                    .h(px(metrics::ROW_H))
+                    .px(px(metrics::ROW_INSET * 2.))
+                    .rounded(px(metrics::ROW_RADIUS - metrics::ROW_INSET))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.card_hover))
+                    .when(i == selected, |d| d.bg(t.accent_fill))
+                    .child(div().flex_none().text_color(t.text).child(format!("/{}", c.name)))
+                    .when(!c.argument_hint.is_empty(), |d| {
+                        d.child(div().flex_none().text_color(t.text_faint).child(c.argument_hint.clone()))
+                    })
+                    .child(div().flex_1().min_w_0().truncate().text_color(t.text_muted).child(c.description.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.accept_completion(&name, cx)))
+            })
+            .collect();
+        Some(
+            div()
+                .mb(px(metrics::PANEL_GAP))
+                .p(px(metrics::ROW_INSET))
+                .flex()
+                .flex_col()
+                .rounded(px(metrics::ROW_RADIUS))
+                .bg(t.glass_raised)
+                .border_1()
+                .border_color(t.hairline)
+                .text_size(px(fonts::SECONDARY))
+                .children(rows),
+        )
     }
 
     /// The attach button: files from a picker, attached like dropped ones.
@@ -2003,4 +2177,31 @@ fn line_delta(before: &str, after: &str) -> (usize, usize) {
         }
     }
     (added, removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completions_prefix_first() {
+        let cmd = |n: &str| SlashCommand { name: n.into(), ..Default::default() };
+        let all = [cmd("review"), cmd("code-review:code-review"), cmd("compact"), cmd("Context")];
+        let names = |q| matching(&all, q).iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("co"), ["Context", "code-review:code-review", "compact"]);
+        assert_eq!(names("review"), ["review", "code-review:code-review"]);
+        assert_eq!(names("").len(), 4);
+        assert!(names("zzz").is_empty());
+    }
+
+    #[test]
+    fn recall_walks_like_a_shell() {
+        assert_eq!(recall_step(0, None, true), None, "nothing sent");
+        assert_eq!(recall_step(3, None, true), Some(Some(2)), "newest first");
+        assert_eq!(recall_step(3, Some(2), true), Some(Some(1)));
+        assert_eq!(recall_step(3, Some(0), true), None, "stops at the oldest");
+        assert_eq!(recall_step(3, Some(1), false), Some(Some(2)));
+        assert_eq!(recall_step(3, Some(2), false), Some(None), "back to the draft");
+        assert_eq!(recall_step(3, None, false), None);
+    }
 }

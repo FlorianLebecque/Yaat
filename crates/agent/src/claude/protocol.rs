@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     AgentEvent, Attachment, AttachmentContent, LimitWindow, PlanLimit, PlanUsage, RateLimits,
-    SessionInfo, TaskFinished, TaskInfo, TaskProgress, TaskStarted, TokenUsage, TurnResult,
+    SessionInfo, SlashCommand, TaskFinished, TaskInfo, TaskProgress, TaskStarted, TokenUsage, TurnResult,
 };
 
 /// A user message's content: the text alone, or the files as content blocks
@@ -154,6 +154,17 @@ pub(crate) fn to_events(m: &Value) -> Vec<AgentEvent> {
         }
         _ => vec![AgentEvent::Other(m.clone())],
     }
+}
+
+/// The `initialize` response's slash commands.
+pub(crate) fn commands(r: &Value) -> Vec<SlashCommand> {
+    r["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| SlashCommand { name: s(&c["name"]), description: s(&c["description"]), argument_hint: s(&c["argumentHint"]) })
+        .filter(|c| !c.name.is_empty())
+        .collect()
 }
 
 /// An assistant message's `usage`, if it has one.
