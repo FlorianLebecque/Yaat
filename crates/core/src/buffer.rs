@@ -131,7 +131,10 @@ pub struct Buffer {
     next_id: u64,
     next_group: u64,
     version: u64,
-    saved_version: u64,
+    /// Length and hash of the text last saved (or loaded).
+    saved: (usize, u64),
+    /// The text differs from the saved text.
+    dirty: bool,
     /// Open reviews, one per agent session that changed this buffer.
     reviews: BTreeMap<String, Review>,
     /// While set, changes are not folded into this session's baseline (reverts).
@@ -140,13 +143,15 @@ pub struct Buffer {
 
 impl Buffer {
     pub fn new(text: &str) -> Self {
+        let rope = Rope::from_str(text);
         Self {
-            rope: Rope::from_str(text),
+            saved: (text.len(), hash_text(&rope)),
+            rope,
             history: Vec::new(),
             next_id: 1,
             next_group: 1,
             version: 0,
-            saved_version: 0,
+            dirty: false,
             reviews: BTreeMap::new(),
             suppress_fold: None,
         }
@@ -236,12 +241,13 @@ impl Buffer {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.version != self.saved_version
+        self.dirty
     }
 
     /// Call after writing `text()` to disk.
     pub fn mark_saved(&mut self) {
-        self.saved_version = self.version;
+        self.saved = (self.len(), hash_text(&self.rope));
+        self.dirty = false;
     }
 
     pub fn history(&self) -> &[Transaction] {
@@ -317,6 +323,8 @@ impl Buffer {
         let id = TxId(self.next_id);
         self.next_id += 1;
         self.version += 1;
+        // Typing changes the length, so the hash runs only when it could match.
+        self.dirty = self.len() != self.saved.0 || hash_text(&self.rope) != self.saved.1;
         let tx = Transaction { id, author: author.clone(), reverts, reverted_by: None, group, changes: applied };
         crate::review::on_transaction(self, &before, &tx);
         self.history.push(tx);
@@ -522,6 +530,16 @@ fn rebase(r: &Range<usize>, local: &[Change]) -> Result<Range<usize>, EditError>
     Ok((r.start as isize + shift) as usize..(r.end as isize + shift) as usize)
 }
 
+fn hash_text(rope: &Rope) -> u64 {
+    use std::hash::Hasher;
+    // Raw bytes stream the same however the rope splits its chunks.
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for chunk in rope.chunks() {
+        h.write(chunk.as_bytes());
+    }
+    h.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,6 +555,20 @@ mod tests {
         b.edit(Author::User, [Change::new(6..11, "there"), Change::insert(0, ">> ")]).unwrap();
         assert_eq!(b.text(), ">> hello there");
         assert!(b.is_dirty());
+        b.mark_saved();
+        assert!(!b.is_dirty());
+        // Back to the saved text by hand: clean again.
+        b.edit(Author::User, [Change::insert(0, "!")]).unwrap();
+        assert!(b.is_dirty());
+        b.edit(Author::User, [Change::delete(0..1)]).unwrap();
+        assert!(!b.is_dirty(), "the text matches what was saved");
+        // Many chunks, split differently after edits: still the same text.
+        let long: String = (0..2000).map(|i| format!("line {i}\n")).collect();
+        let mut big = Buffer::new(&long);
+        big.edit(Author::User, [Change::insert(7000, &"x".repeat(5000))]).unwrap();
+        big.edit(Author::User, [Change::delete(7000..12000)]).unwrap();
+        assert!(!big.is_dirty());
+        b.edit(Author::User, [Change::insert(0, "!")]).unwrap();
         b.mark_saved();
         assert!(!b.is_dirty());
         assert_eq!(b.edit(Author::User, [Change::new(0..4, "x"), Change::new(2..5, "y")]), Err(EditError::Overlapping));

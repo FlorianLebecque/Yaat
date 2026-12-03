@@ -351,6 +351,11 @@ pub struct Workspace {
     agent_titles: HashMap<TabId, SharedString>,
     /// Open files, shared by their editor tabs and agent writes.
     buffers: HashMap<PathBuf, Entity<FileBuffer>>,
+    /// Watches each buffer for changes not yet on disk.
+    buffer_subscriptions: HashMap<PathBuf, Subscription>,
+    /// How much each file's unsaved dot shows, 0 to 1: it fades in on the
+    /// first unsaved change and out on save.
+    unsaved: HashMap<PathBuf, Glide>,
     /// Focus the prompt of the right dock's active agent on the next frame.
     focus_agent: bool,
     /// Focus this tab's text field on the next frame (a file just opened).
@@ -417,6 +422,8 @@ impl Workspace {
             items: HashMap::new(),
             agent_titles: HashMap::new(),
             buffers: HashMap::new(),
+            buffer_subscriptions: HashMap::new(),
+            unsaved: HashMap::new(),
             focus_agent: false,
             focus_tab: None,
             subscriptions: HashMap::new(),
@@ -568,6 +575,7 @@ impl Workspace {
             TabKind::File(relative) => {
                 let path = self.root.join(relative);
                 let buffer = self.buffers.entry(path.clone()).or_insert_with(|| cx.new(|_| FileBuffer::load(&path))).clone();
+                self.watch_unsaved(path, &buffer, cx);
                 Item::Editor(cx.new(|cx| Editor::new(buffer, theme, cx)))
             }
             TabKind::Agent => {
@@ -740,6 +748,8 @@ impl Workspace {
             self.close_tab(tab, cx);
         }
         self.buffers.retain(|p, _| !p.starts_with(&path));
+        self.buffer_subscriptions.retain(|p, _| !p.starts_with(&path));
+        self.unsaved.retain(|p, _| !p.starts_with(&path));
         for item in self.items.values() {
             if let Item::Tree(tree) = item {
                 tree.update(cx, |tree, cx| tree.refresh(cx));
@@ -1131,6 +1141,49 @@ impl Workspace {
         (content - width).max(0.)
     }
 
+    /// Keeps `path`'s unsaved dot in step with its buffer. Saving flashes
+    /// its tabs: the user's change reached the disk.
+    fn watch_unsaved(&mut self, path: PathBuf, buffer: &Entity<FileBuffer>, cx: &mut Context<Self>) {
+        if self.buffer_subscriptions.contains_key(&path) {
+            return;
+        }
+        let dirty = buffer.read(cx).buffer.is_dirty();
+        self.unsaved.insert(path.clone(), Glide::new(if dirty { 1. } else { 0. }));
+        let watched = path.clone();
+        let sub = cx.observe(buffer, move |this, buffer, cx| {
+            let target = if buffer.read(cx).buffer.is_dirty() { 1. } else { 0. };
+            let Some(g) = this.unsaved.get_mut(&watched) else { return };
+            if g.target == target {
+                return;
+            }
+            g.target = target;
+            if target == 0. {
+                let tabs: Vec<TabId> = this
+                    .layout
+                    .tabs
+                    .iter()
+                    .filter(|(_, k)| matches!(k, TabKind::File(rel) if this.root.join(rel) == watched))
+                    .map(|(t, _)| *t)
+                    .collect();
+                let origin = std::mem::replace(&mut this.origin, Origin::User);
+                for tab in tabs {
+                    this.flash(Flash::Tab(tab));
+                }
+                this.origin = origin;
+            }
+            cx.notify();
+        });
+        self.buffer_subscriptions.insert(path, sub);
+    }
+
+    /// How much a tab's unsaved dot shows (0 to 1); 0 for tabs that are not files.
+    fn unsaved_level(&self, kind: &TabKind) -> f32 {
+        match kind {
+            TabKind::File(rel) => self.unsaved.get(&self.root.join(rel)).map_or(0., |g| g.value),
+            _ => 0.,
+        }
+    }
+
     /// Marks a change with its origin's tint, fading out.
     fn flash(&mut self, what: Flash) {
         self.flashes.insert(what, (self.origin, Glide::from_to(1., 0.)));
@@ -1339,6 +1392,13 @@ impl Workspace {
             }
         }
         self.flashes.retain(|_, (_, g)| g.value > 0.01);
+        for g in self.unsaved.values_mut() {
+            if snap {
+                g.snap();
+            } else {
+                moving |= g.tick(dt, GLIDE_TAU);
+            }
+        }
         for ghost in &mut self.ghosts {
             if snap {
                 ghost.opacity.snap();
@@ -1423,6 +1483,7 @@ impl Workspace {
     ) -> AnyElement {
         let t = self.theme;
         let title = self.tab_title(tab, &shown.tabs[&tab]);
+        let unsaved = self.unsaved_level(&shown.tabs[&tab]);
         let group: SharedString = format!("tab-{tab}").into();
         let flag = self.drag.clone();
         let dragged = self.dragged_tab(cx) == Some(tab);
@@ -1470,12 +1531,34 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .relative()
                     .rounded(px(5.))
                     .text_color(t.text_faint)
-                    .opacity(if active { 1. } else { 0. })
-                    .group_hover(group, |s| s.opacity(1.))
                     .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                    .child("×")
+                    // Unsaved: a dot in the close button's place, which the
+                    // close button takes back on hover.
+                    .child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(unsaved)
+                            .group_hover(group.clone(), |s| s.opacity(0.))
+                            .child(
+                                div()
+                                    .size(px(4. + 4. * unsaved))
+                                    .rounded_full()
+                                    .bg(if active { t.text } else { t.text_muted }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .opacity(if active { 1. - unsaved } else { 0. })
+                            .group_hover(group, |s| s.opacity(1.))
+                            .child("×"),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.origin = Origin::User;
