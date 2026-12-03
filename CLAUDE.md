@@ -18,7 +18,10 @@ Keys: `ctrl-b` file sidebar, `ctrl-j` agent panel, `ctrl-q` quit.
 
 ## Layout
 
-- `src/main.rs`: app start, key bindings, window options.
-- `src/theme.rs`: colors and fonts.
-- `src/workspace.rs`: root view (title bar, sidebar, editor, agent panel).
-- `vendor/xattr`: patched dependency, see `project/scroll/build/xattr-vendored-for-libc` in Stele.
+Cargo workspace, three crates (Stele: `project/scroll/architecture/crate-layout`):
+
+- `crates/core`: editor model, no GPUI. `project.rs` lists folders.
+- `crates/ui`: design tokens (`theme.rs`), motion curves (`motion.rs`), shared components (`components.rs`).
+- `crates/app`: the `scroll` binary. `main.rs` starts the app and window; `workspace.rs` is the root view.
+
+GPUI comes from the Zed repo at a pinned commit; `rust-toolchain.toml` matches that commit's Rust version. Move both together.

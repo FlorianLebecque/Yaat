@@ -1,19 +1,21 @@
-[package]
-name = "scroll"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "A GPU-rendered code & agent editor"
 license = "Apache-2.0"
 
-[dependencies]
-gpui = "0.2.2"
+[workspace.dependencies]
+# Pinned on purpose; move the rev in its own commit (Stele: project/scroll/build/gpui-pinned-git).
+gpui = { git = "https://github.com/zed-industries/zed", rev = "95da82609153baead930e68fd862219dccc39dc1" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "95da82609153baead930e68fd862219dccc39dc1", features = ["font-kit", "wayland", "x11"] }
 anyhow = "1"
+scroll-core = { path = "crates/core" }
+scroll-ui = { path = "crates/ui" }
 
-[profile.dev]
-# GPUI is heavy; optimize deps so dev builds stay smooth at 120fps.
+# GPUI is heavy; optimize dependencies so dev builds stay smooth.
 [profile.dev.package."*"]
 opt-level = 2
-
-[patch.crates-io]
-# gpui 0.2.2 -> zed-async-tar -> xattr 0.2.3, which no longer builds with libc >= 0.2.190.
-xattr = { path = "vendor/xattr" }

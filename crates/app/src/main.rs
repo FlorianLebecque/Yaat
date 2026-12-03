@@ -1,15 +1,14 @@
-mod theme;
 mod workspace;
 
 use gpui::{
-    App, Application, Bounds, KeyBinding, WindowBackgroundAppearance, WindowBounds,
+    App, Bounds, KeyBinding, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowOptions, prelude::*, px, size,
 };
 
 use workspace::{Quit, ToggleAgentPanel, ToggleSidebar, Workspace};
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("ctrl-b", ToggleSidebar, None),
             KeyBinding::new("ctrl-j", ToggleAgentPanel, None),

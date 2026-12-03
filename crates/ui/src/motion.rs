@@ -1,0 +1,62 @@
+//! Motion tokens from the shared Interfaces design: decelerate in, exit at about
+//! 60 % of the enter time, never overshoot, never loop.
+
+use std::time::Duration;
+
+/// A CSS-style cubic bezier easing through (0,0), (x1,y1), (x2,y2), (1,1).
+pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl Fn(f32) -> f32 + Clone {
+    move |t: f32| {
+        let t = t.clamp(0., 1.);
+        let bez = |p1: f32, p2: f32, s: f32| {
+            let u = 1. - s;
+            3. * u * u * s * p1 + 3. * u * s * s * p2 + s * s * s
+        };
+        // Solve x(s) = t by bisection; x is monotonic for x1, x2 in [0, 1].
+        let (mut lo, mut hi) = (0f32, 1f32);
+        for _ in 0..24 {
+            let mid = (lo + hi) / 2.;
+            if bez(x1, x2, mid) < t { lo = mid } else { hi = mid }
+        }
+        bez(y1, y2, (lo + hi) / 2.)
+    }
+}
+
+/// Enters, opens, resizes.
+pub fn emph_decel() -> impl Fn(f32) -> f32 + Clone {
+    cubic_bezier(0.05, 0.7, 0.1, 1.)
+}
+/// Exits, closes.
+pub fn emph_accel() -> impl Fn(f32) -> f32 + Clone {
+    cubic_bezier(0.3, 0., 0.8, 0.15)
+}
+/// Reflow.
+pub fn standard() -> impl Fn(f32) -> f32 + Clone {
+    cubic_bezier(0.2, 0., 0., 1.)
+}
+
+pub const OPEN: Duration = Duration::from_millis(260);
+pub const CLOSE: Duration = Duration::from_millis(150);
+pub const FADE_IN: Duration = Duration::from_millis(140);
+pub const FADE_OUT: Duration = Duration::from_millis(100);
+pub const RESIZE: Duration = Duration::from_millis(220);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoints_and_monotonic() {
+        let curves: [Box<dyn Fn(f32) -> f32>; 3] =
+            [Box::new(emph_decel()), Box::new(emph_accel()), Box::new(standard())];
+        for f in curves.iter() {
+            assert!(f(0.).abs() < 1e-3);
+            assert!((f(1.) - 1.).abs() < 1e-3);
+            let mut prev = 0.;
+            for i in 0..=100 {
+                let v = f(i as f32 / 100.);
+                assert!(v + 1e-4 >= prev && v <= 1.0001, "overshoot or reversal");
+                prev = v;
+            }
+        }
+    }
+}

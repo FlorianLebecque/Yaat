@@ -1,0 +1,8 @@
+[package]
+name = "scroll-core"
+description = "Scroll's editor model: buffers, transactions, syntax, project files. No GPUI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -1,0 +1,13 @@
+[package]
+name = "scroll"
+description = "A GPU-rendered code and agent editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+anyhow.workspace = true
+scroll-core.workspace = true
+scroll-ui.workspace = true
