@@ -159,8 +159,8 @@ struct Task {
     tool_uses: Option<u64>,
     tokens: Option<u64>,
     summary: Option<String>,
-    /// A background command's output.
-    output_file: Option<PathBuf>,
+    /// A background command's output (its last lines), read once when it ends.
+    output: Option<String>,
 }
 
 struct Question {
@@ -500,6 +500,41 @@ impl AgentView {
         cx.notify();
     }
 
+    /// What a graph node did, shown beside the graph: the main agent's or a
+    /// subagent's transcript, or a background command's output.
+    fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let task = node.checked_sub(1).and_then(|i| self.tasks.get(i));
+        let body: Vec<AnyElement> = match task {
+            Some(task) if task.info.task_type != "local_agent" => {
+                let text = match &task.output {
+                    Some(text) => text.clone(),
+                    None if task.status == TaskStatus::Running => "The output shows when the command ends.".into(),
+                    None => "No output.".into(),
+                };
+                vec![div().font_family(fonts::CODE).text_size(px(12.)).text_color(t.text_muted).child(text).into_any_element()]
+            }
+            _ => {
+                let parent = task.and_then(|t| t.tool_use_id.clone());
+                (0..self.entries.len())
+                    .filter(|&ix| self.entries[ix].parent == parent)
+                    .map(|ix| self.render_entry(ix, cx))
+                    .collect()
+            }
+        };
+        div()
+            .id(ElementId::NamedInteger("graph-transcript".into(), node as u64))
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(metrics::GAP * 1.5))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .when(body.is_empty(), |d| d.child(div().text_color(t.text_faint).child("Nothing yet.")))
+            .children(body)
+            .into_any_element()
+    }
+
     /// The main agent (node 0), then every task in start order. A task's parent is
     /// the subagent whose transcript holds the tool call that started it, else the main agent.
     fn graph_nodes(&self) -> Vec<agent_graph::Node> {
@@ -694,7 +729,7 @@ impl AgentView {
                     tool_uses: None,
                     tokens: None,
                     summary: None,
-                    output_file: None,
+                    output: None,
                     info: s.task,
                 };
                 match self.tasks.iter_mut().find(|t| t.info.task_id == task.info.task_id) {
@@ -720,7 +755,17 @@ impl AgentView {
                         _ => TaskStatus::Failed,
                     };
                     t.summary = f.summary;
-                    t.output_file = f.output_file;
+                    // A subagent's output file is its transcript, already shown from its messages.
+                    if t.info.task_type != "local_agent" {
+                        t.output = f.output_file.map(|path| match std::fs::read_to_string(&path) {
+                            // The last lines: a long build log stays cheap to draw.
+                            Ok(s) => {
+                                let lines: Vec<&str> = s.lines().collect();
+                                lines[lines.len().saturating_sub(400)..].join("\n")
+                            }
+                            Err(e) => format!("Cannot read {}: {e}", path.display()),
+                        });
+                    }
                 }
             }
             AgentEvent::BackgroundTasks(tasks) => self.background = tasks,
@@ -1273,7 +1318,8 @@ impl Render for AgentView {
                 let pick: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |node, _, cx| {
                     let _ = this.update(cx, |v, cx| v.pick_node(node, cx));
                 });
-                agent_graph::modal(&self.graph_nodes(), picked, None, &self.graph_focus, t, close, pick, window)
+                let side = picked.map(|node| self.render_node_transcript(node, cx));
+                agent_graph::modal(&self.graph_nodes(), picked, side, &self.graph_focus, t, close, pick, window)
             }))
     }
 }
