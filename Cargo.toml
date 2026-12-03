@@ -17,6 +17,7 @@ scroll-core = { path = "crates/core" }
 scroll-agent = { path = "crates/agent" }
 scroll-ui = { path = "crates/ui" }
 scroll-c4 = { path = "crates/c4" }
+scroll-terminal = { path = "crates/terminal" }
 
 # GPUI is heavy; optimize dependencies so dev builds stay smooth.
 [profile.dev.package."*"]

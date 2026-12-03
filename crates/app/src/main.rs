@@ -9,6 +9,7 @@ mod registry;
 mod settings;
 mod markdown;
 mod markdown_view;
+mod terminal_view;
 mod viewers;
 mod workspace;
 
@@ -23,13 +24,14 @@ use markdown_view::MarkdownModule;
 use editor::EditorModule;
 use file_tree::FileTreeModule;
 use registry::Registry;
+use terminal_view::TerminalModule;
 use workspace::{Workspace, WorkspaceModule};
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule],
             settings::user_path().as_deref(),
             cx,
         );

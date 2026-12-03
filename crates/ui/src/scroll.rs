@@ -62,6 +62,18 @@ impl SmoothScroll {
         self.pos
     }
 
+    /// Where the view is heading, in pixels from the top.
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Puts the view at `y` at once, e.g. to follow new output at the end.
+    pub fn jump_to(&mut self, y: f32) {
+        let y = y.clamp(0., self.max);
+        (self.pos, self.raw, self.target) = (y, y, y);
+        self.last_frame = None;
+    }
+
     /// Jump to the top without animating, e.g. when another file opens.
     pub fn reset(&mut self) {
         *self = Self { max: self.max, ..Self::new(self.line_h) };

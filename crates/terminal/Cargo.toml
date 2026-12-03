@@ -1,0 +1,10 @@
+[package]
+name = "scroll-terminal"
+description = "Scroll's terminal: a shell on a PTY, no GPUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alacritty_terminal = "0.26"
+async-channel = "2"

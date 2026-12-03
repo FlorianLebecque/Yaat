@@ -35,6 +35,7 @@ use crate::{
     buffers::FileBuffer,
     editor::Editor,
     file_tree::{FileTreeEvent, FileTreeView},
+    terminal_view::{TerminalView, TerminalViewEvent},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     registry::{self, Module, Registry, RunCommand},
     settings,
@@ -59,7 +60,8 @@ impl Module for WorkspaceModule {
         .key("ctrl-j")
         .agent_callable();
         r.command("workspace.toggle_bottom_dock", "Toggle Bottom Dock", |w, _, cx| {
-            w.toggle_dock(DockSide::Bottom, cx)
+            w.toggle_dock(DockSide::Bottom, cx);
+            w.focus_terminal = w.layout.dock_visible(DockSide::Bottom);
         })
         .key("ctrl-`")
         .agent_callable();
@@ -67,6 +69,7 @@ impl Module for WorkspaceModule {
             .key("ctrl-w")
             .when("pane.tab_count > 0");
         r.command("agent.new", "New Agent Session", |w, _, cx| w.new_agent(cx)).key("ctrl-shift-j");
+        r.command("terminal.new", "New Terminal", |w, _, cx| w.new_terminal(cx)).key("ctrl-shift-`");
         r.command("settings.open_user", "Open User Settings", |w, _, cx| w.open_settings(Source::User, cx))
             .key("ctrl-,");
         r.command("settings.open_project", "Open Project Settings", |w, _, cx| {
@@ -87,6 +90,7 @@ impl Module for WorkspaceModule {
         r.menu_command("app.view", "workspace.toggle_left_dock").group("1_docks").order(0);
         r.menu_command("app.view", "workspace.toggle_right_dock").group("1_docks").order(1);
         r.menu_command("app.view", "workspace.toggle_bottom_dock").group("1_docks").order(2);
+        r.menu_command("app.view", "terminal.new").group("2_terminal");
         r.menu_command("app.agent", "agent.new").group("1_new");
 
         // Tabs and files: commands act on the context menu's target, else
@@ -244,6 +248,7 @@ enum Item {
     Tree(Entity<FileTreeView>),
     Editor(Entity<Editor>),
     Agent(Entity<AgentView>),
+    Terminal(Entity<TerminalView>),
     Viewer(AnyView),
 }
 
@@ -253,6 +258,7 @@ impl Item {
             Item::Tree(e) => e.clone().into(),
             Item::Editor(e) => e.clone().into(),
             Item::Agent(e) => e.clone().into(),
+            Item::Terminal(e) => e.clone().into(),
             Item::Viewer(v) => v.clone(),
         }
     }
@@ -372,6 +378,8 @@ pub struct Workspace {
     unsaved: HashMap<PathBuf, Glide>,
     /// Focus the prompt of the right dock's active agent on the next frame.
     focus_agent: bool,
+    /// Focus the bottom dock's active terminal on the next frame.
+    focus_terminal: bool,
     /// Focus this tab's text field on the next frame (a file just opened).
     focus_tab: Option<TabId>,
     subscriptions: HashMap<TabId, Subscription>,
@@ -442,6 +450,7 @@ impl Workspace {
             buffer_subscriptions: HashMap::new(),
             unsaved: HashMap::new(),
             focus_agent: false,
+            focus_terminal: false,
             focus_tab: None,
             subscriptions: HashMap::new(),
             docks,
@@ -511,6 +520,7 @@ impl Workspace {
                 TabKind::FileTree => "file_tree",
                 TabKind::File(_) => "file",
                 TabKind::Agent => "agent",
+                TabKind::Terminal => "terminal",
                 TabKind::Viewer { .. } => "viewer",
             };
             keys.set("tab.kind", kind);
@@ -644,6 +654,20 @@ impl Workspace {
                 self.subscriptions.insert(tab, sub);
                 Item::Agent(view)
             }
+            TabKind::Terminal => {
+                let view = cx.new(|cx| TerminalView::new(self.root.clone(), theme, cx));
+                let sub = cx.subscribe(&view, move |this, _, event, cx| match event {
+                    TerminalViewEvent::Titled(title) => {
+                        let short: String = title.chars().take(24).collect();
+                        let short = if short.len() < title.len() { format!("{short}…") } else { short };
+                        this.tab_titles.insert(tab, short.into());
+                        cx.notify();
+                    }
+                    TerminalViewEvent::Exited => this.close_tab(tab, cx),
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::Terminal(view)
+            }
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
                 let (weak, full) = (workspace.clone(), self.root.join(path));
@@ -712,7 +736,8 @@ impl Workspace {
     }
 
     /// Ctrl B / Ctrl J / Ctrl `: show or hide a dock. An empty dock gets its
-    /// default tab: the file tree on the left, an agent on the right.
+    /// default tab: the file tree on the left, an agent on the right, a
+    /// terminal at the bottom.
     fn toggle_dock(&mut self, side: DockSide, cx: &mut Context<Self>) {
         let pane = self.layout.dock_pane(side);
         if self.layout.dock_is_empty(side) {
@@ -726,8 +751,9 @@ impl Workspace {
                 DockSide::Right => {
                     self.layout.add_tab(TabKind::Agent, pane);
                 }
-                // Nothing to show yet; the terminal will live here.
-                DockSide::Bottom => return,
+                DockSide::Bottom => {
+                    self.layout.add_tab(TabKind::Terminal, pane);
+                }
             }
             self.layout.dock_mut(side).open = true;
         } else {
@@ -743,6 +769,15 @@ impl Workspace {
         let tab = self.layout.add_tab(TabKind::Agent, pane);
         self.layout.activate(tab);
         self.focus_agent = true;
+        self.changed(cx);
+    }
+
+    /// Ctrl Shift `: a new shell, as a tab in the bottom dock.
+    fn new_terminal(&mut self, cx: &mut Context<Self>) {
+        let pane = self.layout.dock_pane(DockSide::Bottom);
+        let tab = self.layout.add_tab(TabKind::Terminal, pane);
+        self.layout.activate(tab);
+        self.focus_terminal = true;
         self.changed(cx);
     }
 
@@ -953,6 +988,8 @@ impl Workspace {
                 .into(),
             // An agent tab is named after its first prompt.
             TabKind::Agent => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Agent".into()),
+            // A shell may title its tab (the running command, the folder).
+            TabKind::Terminal => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Terminal".into()),
             // A viewer names its tab; until then, the file name.
             TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
                 path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()
@@ -2128,6 +2165,13 @@ impl Render for Workspace {
             && let Some(Item::Agent(view)) = self.items.get(&tab)
         {
             let focus = view.read(cx).input_focus(cx);
+            window.focus(&focus, cx);
+        }
+        if std::mem::take(&mut self.focus_terminal)
+            && let Some(tab) = shown.panes[&shown.dock_pane(DockSide::Bottom)].active_tab()
+            && let Some(Item::Terminal(view)) = self.items.get(&tab)
+        {
+            let focus = view.read(cx).focus_handle();
             window.focus(&focus, cx);
         }
         let active_file = self.active_file();
