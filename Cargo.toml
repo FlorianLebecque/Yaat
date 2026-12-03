@@ -1,0 +1,19 @@
+[package]
+name = "scroll"
+version = "0.1.0"
+edition = "2024"
+description = "A GPU-rendered code & agent editor"
+license = "Apache-2.0"
+
+[dependencies]
+gpui = "0.2.2"
+anyhow = "1"
+
+[profile.dev]
+# GPUI is heavy; optimize deps so dev builds stay smooth at 120fps.
+[profile.dev.package."*"]
+opt-level = 2
+
+[patch.crates-io]
+# gpui 0.2.2 -> zed-async-tar -> xattr 0.2.3, which no longer builds with libc >= 0.2.190.
+xattr = { path = "vendor/xattr" }
