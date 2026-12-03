@@ -9,6 +9,8 @@
 
 use crate::{ParseError, text};
 
+pub mod layout;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Participant {
     pub id: String,
