@@ -20,13 +20,15 @@ use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
-    grid::Scroll,
+    grid::{Dimensions, Scroll},
+    index::{Column, Line, Point, Side},
+    selection::{Selection, SelectionType},
     sync::FairMutex,
     term::{Config, TermMode, test::TermSize},
     tty,
 };
 
-pub use screen::{Cell, CursorStyle, Paint, Screen};
+pub use screen::{Cell, CursorStyle, Paint, Screen, Selection as Selected};
 
 /// What the terminal tells its view.
 #[derive(Debug, Clone, PartialEq)]
@@ -196,22 +198,70 @@ impl Terminal {
         let _ = self.pty.send(Msg::Resize(size.window()));
     }
 
-    /// Moves the view `lines` into history (positive) or back toward the
-    /// live screen (negative).
-    pub fn scroll(&self, lines: i32) {
-        self.term.lock().scroll_display(Scroll::Delta(lines));
+    /// Shows the screen `lines` back into history (0: the live screen).
+    pub fn scroll_to(&self, lines: usize) {
+        let mut term = self.term.lock();
+        let now = term.grid().display_offset() as i32;
+        term.scroll_display(Scroll::Delta(lines as i32 - now));
     }
 
     pub fn scroll_to_bottom(&self) {
         self.term.lock().scroll_display(Scroll::Bottom);
     }
 
-    /// Modes the key encoder needs.
+    /// Modes the view and key encoder need.
     pub fn modes(&self) -> keys::Modes {
         let mode = *self.term.lock().mode();
         keys::Modes {
             app_cursor: mode.contains(TermMode::APP_CURSOR),
+            alt_scroll: mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL),
         }
+    }
+
+    /// Starts a selection at the cell in view `row`, `col`: by character,
+    /// word (`clicks` 2) or line (3). `right`: the pointer is on the cell's
+    /// right half.
+    pub fn select(&self, row: i32, col: usize, right: bool, clicks: usize) {
+        let ty = match clicks {
+            1 => SelectionType::Simple,
+            2 => SelectionType::Semantic,
+            _ => SelectionType::Lines,
+        };
+        let mut term = self.term.lock();
+        let point = Self::point(&term, row, col);
+        term.selection = Some(Selection::new(ty, point, Self::side(right)));
+    }
+
+    /// Moves the selection's end to view `row`, `col`.
+    pub fn select_to(&self, row: i32, col: usize, right: bool) {
+        let mut term = self.term.lock();
+        let point = Self::point(&term, row, col);
+        if let Some(selection) = &mut term.selection {
+            selection.update(point, Self::side(right));
+        }
+    }
+
+    pub fn clear_selection(&self) {
+        self.term.lock().selection = None;
+    }
+
+    /// The selected text; `None` when nothing (or nothing but a click) is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        let term = self.term.lock();
+        term.selection.as_ref().filter(|s| !s.is_empty())?;
+        term.selection_to_string().filter(|t| !t.is_empty())
+    }
+
+    fn point(term: &Term<Listener>, row: i32, col: usize) -> Point {
+        let grid = term.grid();
+        let top = -(grid.history_size() as i32);
+        let bottom = grid.screen_lines() as i32 - 1;
+        let line = (row - grid.display_offset() as i32).clamp(top, bottom);
+        Point::new(Line(line), Column(col.min(grid.columns() - 1)))
+    }
+
+    fn side(right: bool) -> Side {
+        if right { Side::Right } else { Side::Left }
     }
 
     /// What to draw now.
@@ -294,5 +344,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn history_scrolls_into_view_and_selects_as_text() {
+        let size = Size {
+            columns: 40,
+            lines: 10,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let (terminal, events) = Terminal::spawn(&std::env::temp_dir(), size).unwrap();
+        terminal.input(b"clear; for i in $(seq 1 60); do echo line$i; done\r".as_slice());
+        wait_for(&terminal, &events, "line60");
+        terminal.scroll_to(20);
+        let screen = terminal.screen();
+        assert_eq!(screen.display_offset, 20);
+        assert_eq!(
+            screen.lines.len(),
+            11,
+            "one more line below the view while scrolled back"
+        );
+        let top = screen.lines[0].iter().map(|c| c.c).collect::<String>();
+        terminal.select(0, 0, false, 3);
+        assert_eq!(terminal.selected_text().unwrap().trim_end(), top.trim_end());
+        terminal.input(b" ".as_slice());
+        assert_eq!(
+            terminal.screen().display_offset,
+            0,
+            "typing returns to the live screen"
+        );
     }
 }

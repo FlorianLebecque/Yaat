@@ -4,6 +4,7 @@ use alacritty_terminal::{
     Term,
     event::EventListener,
     grid::Dimensions,
+    index::{Column, Line, Point},
     term::{cell::Flags, color::Colors},
     vte::ansi::{Color, CursorShape, NamedColor},
 };
@@ -43,12 +44,36 @@ pub enum CursorStyle {
     HollowBlock,
 }
 
+/// Selected cells as (row, column) pairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub start: (i32, usize),
+    pub end: (i32, usize),
+    /// A rectangle rather than a run of text.
+    pub block: bool,
+}
+
+impl Selection {
+    /// Whether the cell at `row`, `col` is selected.
+    pub fn contains(&self, row: i32, col: usize) -> bool {
+        if self.block {
+            return (self.start.0..=self.end.0).contains(&row)
+                && (self.start.1.min(self.end.1)..=self.start.1.max(self.end.1)).contains(&col);
+        }
+        (row, col) >= self.start && (row, col) <= self.end
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
-    /// One row per visible line, each `columns` cells wide.
+    /// One row per visible line, each `columns` cells wide; one more while
+    /// scrolled back, the line just below the view.
     pub lines: Vec<Vec<Cell>>,
     /// Row and column, when the cursor is shown and in view.
     pub cursor: Option<(usize, usize, CursorStyle)>,
+    /// Selected cells, from `start` to `end` inclusive, in rows of `lines`
+    /// (negative: above the view).
+    pub selection: Option<Selection>,
     /// Lines scrolled back into history (0: the live screen).
     pub display_offset: usize,
     /// Lines of history above the screen.
@@ -61,50 +86,17 @@ impl Screen {
         let (rows, columns) = (grid.screen_lines(), grid.columns());
         let offset = grid.display_offset();
         let colors = term.colors();
-        let blank = Cell {
-            c: ' ',
-            fg: Paint::Foreground,
-            bg: Paint::Background,
-            bold: false,
-            italic: false,
-            dim: false,
-            underline: false,
-            strike: false,
-            wide: false,
-        };
-        let mut lines = vec![vec![blank; columns]; rows];
-        for indexed in grid.display_iter() {
-            let row = indexed.point.line.0 + offset as i32;
-            let (Ok(row), col) = (usize::try_from(row), indexed.point.column.0) else {
-                continue;
-            };
-            if row >= rows || col >= columns {
-                continue;
-            }
-            let cell = indexed.cell;
-            let flags = cell.flags;
-            let (mut fg, mut bg) = (paint(cell.fg, colors), paint(cell.bg, colors));
-            if flags.contains(Flags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg);
-            }
-            let spacer =
-                flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
-            lines[row][col] = Cell {
-                c: if spacer || flags.contains(Flags::HIDDEN) || cell.c == '\t' {
-                    ' '
-                } else {
-                    cell.c
-                },
-                fg,
-                bg,
-                bold: flags.contains(Flags::BOLD),
-                italic: flags.contains(Flags::ITALIC),
-                dim: flags.contains(Flags::DIM) || is_dim(cell.fg),
-                underline: flags.intersects(Flags::ALL_UNDERLINES),
-                strike: flags.contains(Flags::STRIKEOUT),
-                wide: flags.contains(Flags::WIDE_CHAR),
-            };
-        }
+        // Scrolled back, the line under the screen shows while the view sits
+        // between two lines.
+        let shown = if offset > 0 { rows + 1 } else { rows };
+        let lines = (0..shown)
+            .map(|row| {
+                let line = &grid[Line(row as i32 - offset as i32)];
+                (0..columns)
+                    .map(|col| cell(&line[Column(col)], colors))
+                    .collect()
+            })
+            .collect();
 
         let content = term.renderable_content();
         let style = match content.cursor.shape {
@@ -121,10 +113,19 @@ impl Screen {
                 .filter(|r| *r < rows)?;
             Some((row, point.column.0.min(columns.saturating_sub(1)), style))
         });
+        let selection = content.selection.map(|range| {
+            let at = |p: Point| (p.line.0 + offset as i32, p.column.0);
+            Selection {
+                start: at(range.start),
+                end: at(range.end),
+                block: range.is_block,
+            }
+        });
 
         Self {
             lines,
             cursor,
+            selection,
             display_offset: offset,
             history: grid.history_size(),
         }
@@ -139,6 +140,30 @@ impl Screen {
             out.push('\n');
         }
         out
+    }
+}
+
+fn cell(cell: &alacritty_terminal::term::cell::Cell, colors: &Colors) -> Cell {
+    let flags = cell.flags;
+    let (mut fg, mut bg) = (paint(cell.fg, colors), paint(cell.bg, colors));
+    if flags.contains(Flags::INVERSE) {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    let spacer = flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+    Cell {
+        c: if spacer || flags.contains(Flags::HIDDEN) || cell.c == '\t' {
+            ' '
+        } else {
+            cell.c
+        },
+        fg,
+        bg,
+        bold: flags.contains(Flags::BOLD),
+        italic: flags.contains(Flags::ITALIC),
+        dim: flags.contains(Flags::DIM) || is_dim(cell.fg),
+        underline: flags.intersects(Flags::ALL_UNDERLINES),
+        strike: flags.contains(Flags::STRIKEOUT),
+        wide: flags.contains(Flags::WIDE_CHAR),
     }
 }
 

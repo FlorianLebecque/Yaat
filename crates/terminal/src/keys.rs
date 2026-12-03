@@ -6,6 +6,8 @@
 pub struct Modes {
     /// Arrows send `ESC O A` instead of `ESC [ A` (DECCKM).
     pub app_cursor: bool,
+    /// A full-screen program (vi, less) that reads the wheel as arrow keys.
+    pub alt_scroll: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -166,7 +168,16 @@ mod tests {
     fn cursor_keys_follow_the_mode_and_modifiers() {
         assert_eq!(enc("up", None, NONE), b"\x1b[A");
         assert_eq!(
-            encode("up", None, NONE, Modes { app_cursor: true }).unwrap(),
+            encode(
+                "up",
+                None,
+                NONE,
+                Modes {
+                    app_cursor: true,
+                    ..Modes::default()
+                }
+            )
+            .unwrap(),
             b"\x1bOA"
         );
         assert_eq!(enc("right", None, CTRL), b"\x1b[1;5C");
