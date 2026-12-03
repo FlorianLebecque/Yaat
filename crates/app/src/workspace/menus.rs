@@ -1,8 +1,10 @@
-//! Open menus: the application menu bar's menus and their submenus. Each
-//! open level is resolved from the registry every frame, so items enable
-//! and disable live; a chosen item runs its command as the user's.
+//! Open menus: the application menu bar's menus, context menus, and their
+//! submenus. Each open level is resolved from the registry every frame, so
+//! items enable and disable live; a chosen item runs its command as the
+//! user's. A context menu has a target, the thing right-clicked: while it is
+//! open, context keys describe the target and commands act on it.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 use gpui::{
     Context, ElementId, IntoElement, MouseButton, Pixels, Point, SharedString, Window, canvas, div,
@@ -15,6 +17,7 @@ use scroll_ui::{
 };
 
 use super::{Origin, TITLEBAR_H, Workspace};
+use crate::layout::{PaneId, TabId};
 use crate::registry::{self, MenuEntry, Registry, ShownItem, Unavailable};
 
 /// One open menu: the root, or a submenu of the level before it.
@@ -24,6 +27,8 @@ pub struct Level {
     anchor: Point<Pixels>,
     highlighted: Option<usize>,
     rows: RowBounds,
+    /// Context menus leave out what does not apply; the menu bar dims it.
+    unavailable: Unavailable,
     /// Distinguishes reopenings, so each plays its own animation.
     generation: u64,
 }
@@ -31,6 +36,31 @@ pub struct Level {
 pub enum MenuSource {
     /// The menu bar title at this index.
     Bar(usize),
+    /// A right-click.
+    Context,
+}
+
+/// What a context menu was opened on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuTarget {
+    Tab(TabId),
+    /// The empty part of a pane's tab strip.
+    Strip(PaneId),
+    /// A file's text, in the tab shown.
+    Editor(TabId),
+    Entry { path: PathBuf, is_dir: bool },
+}
+
+impl MenuTarget {
+    /// The menu each surface names.
+    pub fn menu(&self) -> &'static str {
+        match self {
+            MenuTarget::Tab(_) => "tab",
+            MenuTarget::Strip(_) => "pane.strip",
+            MenuTarget::Editor(_) => "editor",
+            MenuTarget::Entry { .. } => "file_tree.entry",
+        }
+    }
 }
 
 pub struct OpenMenus {
@@ -52,6 +82,8 @@ pub struct MenuState {
     closing: Vec<(u64, Closing)>,
     /// Where each menu bar title was drawn, by index.
     pub bar_bounds: RowBounds,
+    /// The open context menu's target, until its command has run.
+    pub target: Option<MenuTarget>,
     generation: u64,
 }
 
@@ -61,16 +93,22 @@ impl MenuState {
         self.generation
     }
 
-    fn level(&mut self, menu: SharedString, anchor: Point<Pixels>) -> Level {
-        Level { menu, anchor, highlighted: None, rows: Rc::new(RefCell::new(HashMap::new())), generation: self.next() }
+    fn level(&mut self, menu: SharedString, anchor: Point<Pixels>, unavailable: Unavailable) -> Level {
+        let rows = Rc::new(RefCell::new(HashMap::new()));
+        Level { menu, anchor, highlighted: None, rows, unavailable, generation: self.next() }
     }
 }
 
 /// A menu's rows as the registry resolves them now, flattened with their
 /// entries.
-fn resolve(ws: &Workspace, menu: &str, cx: &Context<Workspace>) -> (Vec<Vec<MenuRow>>, Vec<ShownItem>) {
+fn resolve(
+    ws: &Workspace,
+    menu: &str,
+    unavailable: Unavailable,
+    cx: &Context<Workspace>,
+) -> (Vec<Vec<MenuRow>>, Vec<ShownItem>) {
     let keys = ws.context_keys(cx);
-    let groups = cx.global::<Registry>().menu(menu, &keys, Unavailable::Disable);
+    let groups = cx.global::<Registry>().menu(menu, &keys, unavailable);
     let flat = groups.iter().flatten().cloned().collect();
     let rows = groups
         .into_iter()
@@ -98,14 +136,37 @@ impl Workspace {
         if self.menus.open.is_some() {
             self.close_menus(None, cx);
         }
-        let level = self.menus.level(entry.menu.clone(), anchor);
+        let level = self.menus.level(entry.menu.clone(), anchor, Unavailable::Disable);
         self.menus.open = Some(OpenMenus { source: MenuSource::Bar(index), levels: vec![level], chosen: None });
+        cx.notify();
+    }
+
+    /// Opens the context menu for `target` at `position` (window
+    /// coordinates). Nothing opens when nothing in it applies.
+    pub(super) fn open_context_menu(&mut self, target: MenuTarget, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.menus.open.is_some() {
+            self.close_menus(None, cx);
+        }
+        let menu: SharedString = target.menu().into();
+        self.menus.target = Some(target);
+        let (_, items) = resolve(self, &menu, Unavailable::Hide, cx);
+        if items.is_empty() {
+            self.menus.target = None;
+            return;
+        }
+        let level = self.menus.level(menu, position, Unavailable::Hide);
+        self.menus.open = Some(OpenMenus { source: MenuSource::Context, levels: vec![level], chosen: None });
         cx.notify();
     }
 
     /// Closes every open menu, playing them out; `chosen` stays lit.
     pub(super) fn close_menus(&mut self, chosen: Option<(usize, usize)>, cx: &mut Context<Self>) {
         let Some(open) = self.menus.open.take() else { return };
+        // Dismissed: the target is done with. Chosen: it stays until the
+        // command has run.
+        if chosen.is_none() {
+            self.menus.target = None;
+        }
         let id = self.menus.next();
         self.menus.closing.push((id, Closing { levels: open.levels, chosen: chosen.or(open.chosen) }));
         cx.spawn(async move |this, cx| {
@@ -126,7 +187,7 @@ impl Workspace {
         if l.highlighted == Some(row) && open.levels.len() > level + 1 {
             return;
         }
-        let (_, items) = resolve(self, &l.menu, cx);
+        let (_, items) = resolve(self, &l.menu, l.unavailable, cx);
         let bounds = l.rows.borrow().get(&row).copied();
         let open = self.menus.open.as_mut().unwrap();
         open.levels[level].highlighted = Some(row);
@@ -143,7 +204,8 @@ impl Workspace {
         open.levels.truncate(level + 1);
         if let (Some(menu), Some(b)) = (submenu, bounds) {
             let anchor = point(b.right() + px(6.), b.top() - px(5.));
-            let next = self.menus.level(menu, anchor);
+            let unavailable = open.levels[level].unavailable;
+            let next = self.menus.level(menu, anchor, unavailable);
             self.menus.open.as_mut().unwrap().levels.push(next);
         }
         cx.notify();
@@ -152,13 +214,14 @@ impl Workspace {
     fn menu_click(&mut self, level: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.menus.open else { return };
         let Some(l) = open.levels.get(level) else { return };
-        let (_, items) = resolve(self, &l.menu, cx);
+        let (_, items) = resolve(self, &l.menu, l.unavailable, cx);
         match items.get(row).map(|i| i.entry.clone()) {
             Some(MenuEntry::Command(id)) => {
                 self.close_menus(Some((level, row)), cx);
                 if let Err(e) = registry::run(&id, Origin::User, self, window, cx) {
                     eprintln!("scroll: command {id}: {e:?}");
                 }
+                self.menus.target = None;
             }
             Some(MenuEntry::Submenu { .. }) => self.menu_hover(level, row, cx),
             None => {}
@@ -170,11 +233,12 @@ impl Workspace {
         let Some(open) = &self.menus.open else { return false };
         let depth = open.levels.len() - 1;
         let level = &open.levels[depth];
-        let (_, items) = resolve(self, &level.menu, cx);
+        let (_, items) = resolve(self, &level.menu, level.unavailable, cx);
         let enabled: Vec<usize> = items.iter().enumerate().filter(|(_, i)| i.enabled).map(|(ix, _)| ix).collect();
         let current = level.highlighted;
         let bar = match open.source {
-            MenuSource::Bar(i) => i,
+            MenuSource::Bar(i) => Some(i),
+            MenuSource::Context => None,
         };
         let step = |forward: bool| -> Option<usize> {
             let pos = current.and_then(|c| enabled.iter().position(|e| *e == c));
@@ -208,7 +272,7 @@ impl Workspace {
                 if into_submenu {
                     self.menu_hover(depth, current.unwrap(), cx);
                     self.highlight_first(depth + 1, cx);
-                } else {
+                } else if let Some(bar) = bar {
                     let count = cx.global::<Registry>().menu_bar_entries().len();
                     self.open_bar_menu((bar + 1) % count.max(1), cx);
                     self.highlight_first(0, cx);
@@ -218,7 +282,7 @@ impl Workspace {
                 if depth > 0 {
                     self.menus.open.as_mut().unwrap().levels.truncate(depth);
                     cx.notify();
-                } else {
+                } else if let Some(bar) = bar {
                     let count = cx.global::<Registry>().menu_bar_entries().len().max(1);
                     self.open_bar_menu((bar + count - 1) % count, cx);
                     self.highlight_first(0, cx);
@@ -257,7 +321,7 @@ impl Workspace {
 
     fn highlight_first(&mut self, level: usize, cx: &mut Context<Self>) {
         let Some(l) = self.menus.open.as_ref().and_then(|o| o.levels.get(level)) else { return };
-        let (_, items) = resolve(self, &l.menu, cx);
+        let (_, items) = resolve(self, &l.menu, l.unavailable, cx);
         if let Some(first) = items.iter().position(|i| i.enabled) {
             self.highlight(level, first, cx);
         }
@@ -324,8 +388,10 @@ impl Workspace {
         let mut out = Vec::new();
         let this = cx.entity().downgrade();
         if let Some(open) = &self.menus.open {
+            // The menu bar stays live under a bar menu, to switch menus.
             let top = match open.source {
                 MenuSource::Bar(_) => px(TITLEBAR_H),
+                MenuSource::Context => px(0.),
             };
             let dismiss = this.clone();
             out.push(menu::backdrop(
@@ -354,7 +420,7 @@ impl Workspace {
         closing: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let (groups, _) = resolve(self, &level.menu, cx);
+        let (groups, _) = resolve(self, &level.menu, level.unavailable, cx);
         let this = cx.entity().downgrade();
         let (hover, click) = (this.clone(), this);
         Menu {

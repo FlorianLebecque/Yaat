@@ -381,12 +381,25 @@ impl Workspace {
     }
 
     /// The keys `when` conditions read, describing what is focused.
+    ///
+    /// They describe the open context menu's target when there is one (the
+    /// tab, pane or file right-clicked), else what is active.
     pub fn context_keys(&self, _cx: &App) -> when::Context {
         let mut keys = when::Context::new();
         let l = &self.layout;
-        let pane = &l.panes[&l.active_center];
-        keys.set("focus.region", "center").set("pane.tab_count", pane.tabs.len());
-        if let Some(tab) = pane.active_tab() {
+        let pane_id = self.target_pane();
+        let pane = &l.panes[&pane_id];
+        let region = match l.region_of(pane_id) {
+            Some(Region::Dock(DockSide::Left)) => "left",
+            Some(Region::Dock(DockSide::Right)) => "right",
+            Some(Region::Dock(DockSide::Bottom)) => "bottom",
+            _ => "center",
+        };
+        keys.set("focus.region", "center").set("pane.tab_count", pane.tabs.len()).set("pane.region", region);
+        if let Some(target) = &self.menus.target {
+            keys.set("menu.surface", target.menu());
+        }
+        if let Some(tab) = self.target_tab() {
             let kind = match &l.tabs[&tab] {
                 TabKind::FileTree => "file_tree",
                 TabKind::File(_) => "file",
@@ -394,9 +407,9 @@ impl Workspace {
             };
             keys.set("tab.kind", kind);
         }
-        if let Some(path) = self.active_file() {
-            keys.set("resource.path", path.display().to_string());
-            if let Some(ext) = path.extension() {
+        if let Some((path, is_dir)) = self.target_path() {
+            keys.set("resource.path", path.display().to_string()).set("resource.is_dir", is_dir);
+            if let Some(ext) = path.extension().filter(|_| !is_dir) {
                 keys.set("resource.ext", ext.to_string_lossy().into_owned());
             }
         }
@@ -470,6 +483,10 @@ impl Workspace {
                     FileTreeEvent::ExpandedChanged => {
                         this.layout.expanded = view.read(cx).expanded();
                         this.changed(cx);
+                    }
+                    FileTreeEvent::ContextMenu { path, is_dir, position } => {
+                        let target = menus::MenuTarget::Entry { path: path.clone(), is_dir: *is_dir };
+                        this.open_context_menu(target, *position, cx);
                     }
                 });
                 self.subscriptions.insert(tab, sub);
@@ -580,8 +597,41 @@ impl Workspace {
     }
 
     fn close_active_tab(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.layout.panes[&self.layout.active_center].active_tab() {
+        if let Some(tab) = self.target_tab() {
             self.close_tab(tab, cx);
+        }
+    }
+
+    /// The tab a command acts on: the context menu's, else the active one in
+    /// the last-used editor pane.
+    fn target_tab(&self) -> Option<TabId> {
+        match &self.menus.target {
+            Some(menus::MenuTarget::Tab(tab) | menus::MenuTarget::Editor(tab)) => Some(*tab),
+            Some(menus::MenuTarget::Strip(pane)) => self.layout.panes.get(pane)?.active_tab(),
+            Some(menus::MenuTarget::Entry { .. }) => None,
+            None => self.layout.panes[&self.layout.active_center].active_tab(),
+        }
+    }
+
+    /// The pane a command acts on: the target tab's, else the last-used one.
+    fn target_pane(&self) -> PaneId {
+        let from_target = match &self.menus.target {
+            Some(menus::MenuTarget::Strip(pane)) => Some(*pane),
+            Some(menus::MenuTarget::Tab(tab) | menus::MenuTarget::Editor(tab)) => self.layout.pane_of(*tab),
+            _ => None,
+        };
+        from_target.filter(|p| self.layout.panes.contains_key(p)).unwrap_or(self.layout.active_center)
+    }
+
+    /// The file or folder a command acts on, and whether it is a folder: the
+    /// right-clicked tree entry, else the target tab's file.
+    fn target_path(&self) -> Option<(PathBuf, bool)> {
+        if let Some(menus::MenuTarget::Entry { path, is_dir }) = &self.menus.target {
+            return Some((path.clone(), *is_dir));
+        }
+        match self.layout.tabs.get(&self.target_tab()?)? {
+            TabKind::File(relative) => Some((self.root.join(relative), false)),
+            _ => None,
         }
     }
 
@@ -1261,6 +1311,10 @@ impl Workspace {
                 this.origin = Origin::User;
                 this.activate_tab(tab, cx)
             }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_context_menu(menus::MenuTarget::Tab(tab), e.position, cx);
+            }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
                 this.origin = Origin::User;
                 this.close_tab(tab, cx)
@@ -1335,7 +1389,10 @@ impl Workspace {
                     .opacity(l.opacity.value)
                     .child(l.title.clone())
             }))
-            .children(tabs);
+            .children(tabs)
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                this.open_context_menu(menus::MenuTarget::Strip(pane_id), e.position, cx);
+            }));
 
         let content = match pane.active_tab().and_then(|tab| self.items.get(&tab)) {
             // Switching tabs: the new content fades in.
@@ -1394,7 +1451,22 @@ impl Workspace {
                 )
             })
             .child(strip)
-            .child(div().flex_1().min_h_0().relative().child(content))
+            .child({
+                let file_tab = pane.active_tab().filter(|t| matches!(shown.tabs.get(t), Some(TabKind::File(_))));
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(content)
+                    .when_some(file_tab, |d, tab| {
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                                this.open_context_menu(menus::MenuTarget::Editor(tab), e.position, cx);
+                            }),
+                        )
+                    })
+            })
     }
 
     /// A region: panes placed at their gliding rects, ghosts of removed panes

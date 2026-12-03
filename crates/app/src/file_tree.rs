@@ -55,6 +55,8 @@ pub enum FileTreeEvent {
     Open(PathBuf),
     /// Folders were expanded or collapsed: the layout saves them.
     ExpandedChanged,
+    /// A row was right-clicked, at this window position.
+    ContextMenu { path: PathBuf, is_dir: bool, position: gpui::Point<gpui::Pixels> },
 }
 
 pub struct FileTreeView {
@@ -201,6 +203,15 @@ impl Render for FileTreeView {
                 )
                 .child(div().whitespace_nowrap().child(row.entry.name.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(row) = this.tree.rows().get(ix) {
+                            let (path, is_dir) = (row.entry.path.clone(), row.entry.is_dir);
+                            cx.emit(FileTreeEvent::ContextMenu { path, is_dir, position: e.position });
+                        }
+                    }),
+                )
         });
 
         div()
