@@ -19,11 +19,13 @@ use gpui::{
 use scroll_core::{
     buffer::Author,
     editing::{Delete, EditState, Motion, Selection},
+    fresh::Fresh,
     review::Hunk,
     syntax::{self, Kind, Language, LineSpans},
 };
 use scroll_ui::{
     Theme,
+    motion,
     scroll::{self, SmoothScroll},
     theme::{Syntax, fonts, metrics},
 };
@@ -160,7 +162,16 @@ pub fn focused(window: &Window, cx: &mut App) -> Option<Entity<Editor>> {
 }
 
 /// Selected spans of a line (start, end, runs past its end) and its caret.
-type LineMarks = (Vec<(usize, usize, bool)>, Option<usize>);
+/// What a visible line draws over its text.
+#[derive(Default)]
+struct LineMarks {
+    /// Selected byte spans, and whether the selection runs past the line's end.
+    selections: Vec<(usize, usize, bool)>,
+    /// The caret's byte, if on this line.
+    caret: Option<usize>,
+    /// Text inserted a moment ago, by byte span, with how far faded in (0 to 1).
+    fades: Vec<(std::ops::Range<usize>, f32)>,
+}
 
 fn to_utf16(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].encode_utf16().count()
@@ -196,6 +207,8 @@ pub struct Editor {
     /// The row each line is drawn on.
     line_rows: Vec<usize>,
     edit: EditState,
+    /// Text inserted a moment ago; it fades in.
+    fresh: Fresh,
     focus: FocusHandle,
     /// The lines area's bounds at the last paint, for mouse hit tests.
     area: Rc<Cell<Bounds<Pixels>>>,
@@ -267,6 +280,7 @@ impl Editor {
     pub fn new(buffer: Entity<FileBuffer>, theme: Theme, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&buffer, |this, _, cx| this.refresh(cx));
         let edit = EditState::new(&buffer.read(cx).buffer);
+        let fresh = Fresh::new(&buffer.read(cx).buffer);
         let defaults = EditorSettings::default();
         let mut editor = Self {
             mode: Mode::File,
@@ -275,6 +289,7 @@ impl Editor {
             rows: Vec::new(),
             line_rows: Vec::new(),
             edit,
+            fresh,
             focus: cx.focus_handle(),
             area: Rc::new(Cell::new(Bounds::default())),
             dragging: false,
@@ -428,6 +443,7 @@ impl Editor {
         let version = b.version();
         // Selections follow changes made by others (agents, other views).
         self.edit.sync(b);
+        self.fresh.sync(b, Instant::now(), motion::TEXT_IN);
         self.lines = (0..b.line_count()).map(|i| SharedString::from(b.slice(b.line_start(i)..b.line_end(i)))).collect();
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
@@ -699,6 +715,14 @@ impl Render for Editor {
                 window.request_animation_frame();
             }
         }
+        // New text fades in, whoever wrote it.
+        let now = Instant::now();
+        self.fresh.expire(now, motion::TEXT_IN);
+        let fading = !self.fresh.is_empty() && !cx.reduce_motion();
+        if fading {
+            window.request_animation_frame();
+        }
+        let fade_curve = motion::emph_decel();
         let t = self.theme;
         let gutter_w = px(self.gutter_w());
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
@@ -716,21 +740,28 @@ impl Render for Editor {
         // runs past the line's end) and the caret's byte, if on it.
         let decorate = |ix: usize| -> LineMarks {
             let (ls, le) = (b.line_start(ix), b.line_end(ix));
-            let mut spans = Vec::new();
-            let mut caret = None;
+            let mut marks = LineMarks::default();
+            if fading {
+                for (r, age) in self.fresh.spans(now) {
+                    if r.start < le && r.end > ls {
+                        let shown = fade_curve(age.as_secs_f32() / motion::TEXT_IN.as_secs_f32());
+                        marks.fades.push((r.start.max(ls) - ls..r.end.min(le) - ls, shown));
+                    }
+                }
+            }
             for s in self.edit.selections() {
                 let r = s.range();
                 if !s.is_empty() && r.start <= le && r.end > ls {
                     let (start, end, past) = (r.start.max(ls) - ls, r.end.min(le) - ls, r.end > le);
                     if start < end || past {
-                        spans.push((start, end, past));
+                        marks.selections.push((start, end, past));
                     }
                 }
                 if focused && (ls..=le).contains(&s.head) {
-                    caret = Some(s.head - ls);
+                    marks.caret = Some(s.head - ls);
                 }
             }
-            (spans, caret)
+            marks
         };
         let mut decorations: std::collections::HashMap<usize, LineMarks> = (first..last)
             .filter_map(|r| match self.rows[r] {
@@ -768,7 +799,11 @@ impl Render for Editor {
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default();
-                        let (spans, caret) = decorations.remove(ix).unwrap_or_default();
+                        let LineMarks { selections: spans, caret, fades } = decorations.remove(ix).unwrap_or_default();
+                        let fades = fades.into_iter().filter(|(r, _)| r.end <= text.len()).map(|(r, shown)| {
+                            (r, HighlightStyle { fade_out: Some(1. - shown), ..Default::default() })
+                        });
+                        let highlights: Vec<_> = gpui::combine_highlights(highlights, fades).collect();
                         let shaped = (!spans.is_empty() || caret.is_some()).then(|| self.shape(&text, window));
                         let x = |i: usize| shaped.as_ref().map_or(0., |l| l.x_for_index(i).as_f32());
                         // A selection that takes the line break shows half a space past the end.
