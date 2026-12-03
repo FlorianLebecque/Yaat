@@ -23,6 +23,9 @@ pub enum AgentEvent {
     PermissionRequest(PermissionRequest),
     /// The agent withdrew a permission request (e.g. its turn was interrupted).
     PermissionCancelled { request_id: String },
+    /// The permission mode changed (`default`, `auto`, `plan`, ...): by
+    /// `AgentSession::set_permission_mode`, or by the agent itself.
+    PermissionMode(String),
     /// The agent wrote a file through Scroll's tools; it is already on disk.
     FileEdited(FileEdit),
     /// A turn ended. Background work can start further turns on its own.
@@ -86,12 +89,16 @@ pub struct PermissionRequest {
     pub description: Option<String>,
     /// Why the agent escalated to the user; may hold ANSI escapes.
     pub reason: Option<String>,
+    /// The rules an "always allow" would save, readable (`Bash(cargo build:*)`);
+    /// empty when the agent offers none.
+    pub always: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PermissionDecision {
-    /// Allow, optionally with edited input.
-    Allow { updated_input: Option<Value> },
+    /// Allow, optionally with edited input. `always` also saves the request's
+    /// `always` rules, so the same call stops asking.
+    Allow { updated_input: Option<Value>, always: bool },
     Deny { message: String },
 }
 
@@ -122,6 +129,8 @@ pub struct TaskInfo {
     /// `local_agent`, `local_bash`, `mcp_task`, `remote_agent`.
     pub task_type: String,
     pub description: String,
+    /// A subagent's kind (`general-purpose`, `Explore`, ...).
+    pub subagent_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

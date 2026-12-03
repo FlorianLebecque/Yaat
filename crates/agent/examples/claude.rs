@@ -51,7 +51,7 @@ fn main() -> anyhow::Result<()> {
                 };
                 println!("? {} {}", if allow { "allowed" } else { "denied" }, p.tool_name);
                 let d = if allow {
-                    PermissionDecision::Allow { updated_input: None }
+                    PermissionDecision::Allow { updated_input: None, always: false }
                 } else {
                     PermissionDecision::Deny { message: "The user declined.".into() }
                 };
@@ -94,6 +94,7 @@ fn main() -> anyhow::Result<()> {
                 session.shutdown();
             }
             AgentEvent::Status(s) => println!("· status {}", s.as_deref().unwrap_or("idle")),
+            AgentEvent::PermissionMode(m) => println!("· mode {m}"),
             AgentEvent::PermissionCancelled { request_id } => println!("? cancelled {request_id}"),
             AgentEvent::Log(l) => eprintln!("log: {l}"),
             AgentEvent::Other(v) => println!("· other {}", v["type"]),

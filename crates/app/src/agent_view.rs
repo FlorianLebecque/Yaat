@@ -3,12 +3,12 @@
 //! agent-sessions-are-tabs, agents-over-acp). The session starts with the
 //! first prompt and ends when the tab closes.
 
-use std::{collections::HashMap, path::PathBuf, time::Instant};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter, ExternalPaths,
     FocusHandle, FontWeight, Hsla, ScrollEvent, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use scroll_agent::{
     AgentEvent, AgentSession, Attachment, AttachmentContent, FileEdit, PermissionDecision, RateLimits, TaskInfo,
@@ -20,13 +20,87 @@ use scroll_ui::{
     motion::{self, Reveal},
     theme::{fonts, metrics},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    agent_graph,
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
+    registry::{self, Module, Registry},
 };
 use scroll_core::markdown::{self as md, Doc};
+
+/// `"agent"` settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    /// The permission mode a new agent starts in: `"default"` (ask),
+    /// `"auto"` or `"plan"`; any other value is ignored. Unset: Claude Code's own default.
+    pub permission_mode: Option<String>,
+}
+
+impl scroll_core::settings::Settings for AgentSettings {
+    const NAMESPACE: &'static str = "agent";
+}
+
+pub struct AgentModule;
+
+impl Module for AgentModule {
+    fn register(&self, r: &mut Registry) {
+        r.settings::<AgentSettings>();
+        r.command("agent.cycle_permission_mode", "Switch Permission Mode", |_, window, cx| {
+            if let Some(view) = focused(window, cx) {
+                view.update(cx, |v, cx| v.cycle_mode(cx));
+            }
+        })
+        .key("shift-tab")
+        .key_context("Agent");
+        // Answer the waiting permission request without the mouse (only when one waits).
+        for (id, title, key, answer) in [
+            ("agent.allow", "Allow Tool Call", "alt-y", PermState::Allowed),
+            ("agent.always_allow", "Always Allow Tool Call", "alt-a", PermState::AlwaysAllowed),
+            ("agent.deny", "Deny Tool Call", "alt-n", PermState::Denied),
+        ] {
+            r.command(id, title, move |_, window, cx| {
+                if let Some(view) = focused(window, cx) {
+                    view.update(cx, |v, cx| v.answer_only(answer, cx));
+                }
+            })
+            .key(key)
+            .key_context("Agent");
+        }
+    }
+}
+
+/// Every agent view, to find the focused one for a command.
+#[derive(Default)]
+struct AgentViews(Vec<WeakEntity<AgentView>>);
+
+impl gpui::Global for AgentViews {}
+
+fn focused(window: &Window, cx: &mut App) -> Option<Entity<AgentView>> {
+    let all = &mut cx.default_global::<AgentViews>().0;
+    all.retain(|v| v.upgrade().is_some());
+    let live: Vec<_> = all.iter().filter_map(WeakEntity::upgrade).collect();
+    live.into_iter().find(|v| v.read(cx).prompt.read(cx).focus_handle().is_focused(window))
+}
+
+/// The modes `shift-tab` cycles through, in order. Accept-edits is left out:
+/// Scroll's edit tools are always allowed, and reviewed afterwards.
+const MODES: [&str; 3] = ["default", "auto", "plan"];
+
+fn mode_label(mode: &str) -> String {
+    match mode {
+        "default" => "Ask".into(),
+        "auto" => "Auto".into(),
+        "plan" => "Plan".into(),
+        "acceptEdits" => "Accept edits".into(),
+        "bypassPermissions" => "Bypass".into(),
+        "dontAsk" => "Don't ask".into(),
+        m => m.into(),
+    }
+}
 
 /// What the workspace needs to hear from an agent tab.
 pub enum AgentViewEvent {
@@ -47,6 +121,7 @@ enum ToolState {
 enum PermState {
     Pending,
     Allowed,
+    AlwaysAllowed,
     Denied,
     Withdrawn,
 }
@@ -58,9 +133,76 @@ enum EntryKind {
     /// Rendered as Markdown; `doc` is parsed from `text` whenever it grows.
     Assistant { text: String, doc: Doc, reveal: Reveal },
     Tool { name: SharedString, summary: SharedString, state: ToolState, output: Option<SharedString> },
-    Permission { request_id: String, tool: SharedString, summary: SharedString, state: PermState },
+    /// `always`: the rules "Always" saves, joined; empty when none is offered.
+    Permission { request_id: String, tool: SharedString, summary: SharedString, always: SharedString, state: PermState },
+    /// Claude's AskUserQuestion: answered by allowing the call with `answers` added to `input`.
+    /// `state`: Pending, Allowed (answered), Denied or Withdrawn.
+    Questions { request_id: String, input: Value, questions: Vec<Question>, state: PermState },
     Edit { path: SharedString, added: usize, removed: usize },
     Notice(SharedString),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TaskStatus {
+    Running,
+    Completed,
+    Failed,
+    Stopped,
+}
+
+/// A subagent or background command, from its `task_*` events.
+struct Task {
+    info: TaskInfo,
+    /// The tool call that started it: for a subagent, the `parent` of its messages.
+    tool_use_id: Option<String>,
+    status: TaskStatus,
+    /// What it is doing now ("Running cargo test").
+    activity: Option<String>,
+    tool_uses: Option<u64>,
+    tokens: Option<u64>,
+    summary: Option<String>,
+    /// A background command's output (its last lines), read once when it ends.
+    output: Option<String>,
+}
+
+struct Question {
+    question: SharedString,
+    header: SharedString,
+    multi: bool,
+    /// Label and description.
+    options: Vec<(SharedString, SharedString)>,
+    picked: Vec<bool>,
+    /// The free-text answer, while "Other" is picked.
+    other: Option<(Entity<Editor>, Subscription)>,
+}
+
+impl Question {
+    fn parse(q: &Value) -> Self {
+        let s = |v: &Value| SharedString::from(v.as_str().unwrap_or_default().to_string());
+        let options: Vec<_> = q["options"].as_array().into_iter().flatten().map(|o| (s(&o["label"]), s(&o["description"]))).collect();
+        Self {
+            question: s(&q["question"]),
+            header: s(&q["header"]),
+            multi: q["multiSelect"].as_bool().unwrap_or(false),
+            picked: vec![false; options.len()],
+            options,
+            other: None,
+        }
+    }
+
+    /// The answer as Claude Code expects it: the picked labels (and the
+    /// "Other" text) joined by ", "; `None` while nothing is chosen.
+    fn answer(&self, cx: &App) -> Option<String> {
+        let mut parts: Vec<String> =
+            self.options.iter().zip(&self.picked).filter(|(_, p)| **p).map(|((l, _), _)| l.to_string()).collect();
+        if let Some((editor, _)) = &self.other {
+            let text = editor.read(cx).text(cx).trim().to_string();
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
 }
 
 struct Entry {
@@ -75,13 +217,22 @@ pub struct AgentView {
     session: Option<ClaudeSession>,
     session_id: Option<String>,
     model: Option<SharedString>,
+    /// The permission mode: as the session reports it, or as chosen before it
+    /// starts. `None`: Claude Code's default, not yet reported.
+    mode: Option<String>,
     entries: Vec<Entry>,
     next_entry: u64,
     /// Entry index of each tool call, by tool-use id.
     tools: HashMap<String, usize>,
     /// Entry index of each permission request, by request id.
     permissions: HashMap<String, usize>,
+    /// Live background tasks, as the session lists them.
     background: Vec<TaskInfo>,
+    /// Every task of the session (subagents, background commands), in start order, kept after they end.
+    tasks: Vec<Task>,
+    /// The agent graph modal, while open: the picked node, if any.
+    graph: Option<Option<usize>>,
+    graph_focus: FocusHandle,
     busy: bool,
     /// What the main thread is doing while busy: "Thinking", "Writing", "Running Bash"…
     activity: SharedString,
@@ -138,16 +289,24 @@ impl AgentView {
             EditorEvent::PasteImage(image) => this.attach_image(image, cx),
             EditorEvent::PasteFiles(paths) => this.attach_paths(paths, cx),
         });
+        let me = cx.entity().downgrade();
+        cx.default_global::<AgentViews>().0.push(me);
         Self {
             root,
             session: None,
             session_id: None,
             model: None,
+            // Only the cycled modes: a project's .scroll/settings.json, which a cloned
+            // repo can ship, must not start an agent in bypassPermissions or dontAsk.
+            mode: registry::settings::<AgentSettings>(cx, None).permission_mode.filter(|m| MODES.contains(&m.as_str())),
             entries: Vec::new(),
             next_entry: 0,
             tools: HashMap::new(),
             permissions: HashMap::new(),
             background: Vec::new(),
+            tasks: Vec::new(),
+            graph: None,
+            graph_focus: cx.focus_handle(),
             busy: false,
             activity: THINKING.into(),
             busy_since: None,
@@ -186,7 +345,9 @@ impl AgentView {
         if let Some(s) = &self.session {
             return Ok(s.clone());
         }
-        let (session, events) = ClaudeSession::spawn(ClaudeConfig::new(self.root.clone()))?;
+        let mut config = ClaudeConfig::new(self.root.clone());
+        config.permission_mode = self.mode.clone();
+        let (session, events) = ClaudeSession::spawn(config)?;
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
@@ -277,19 +438,251 @@ impl AgentView {
         cx.notify();
     }
 
-    fn answer(&mut self, request_id: String, allow: bool, cx: &mut Context<Self>) {
+    /// `answer` is `Allowed`, `AlwaysAllowed` or `Denied`.
+    fn answer(&mut self, request_id: String, answer: PermState, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
-        let decision = if allow {
-            PermissionDecision::Allow { updated_input: None }
-        } else {
-            PermissionDecision::Deny { message: "The user declined this in Scroll.".into() }
+        let decision = match answer {
+            PermState::Denied => PermissionDecision::Deny { message: "The user declined this in Scroll.".into() },
+            a => PermissionDecision::Allow { updated_input: None, always: a == PermState::AlwaysAllowed },
         };
         if session.respond_permission(&request_id, decision).is_ok()
             && let Some(&ix) = self.permissions.get(&request_id)
             && let EntryKind::Permission { state, .. } = &mut self.entries[ix].kind
         {
-            *state = if allow { PermState::Allowed } else { PermState::Denied };
+            *state = answer;
         }
+        cx.notify();
+    }
+
+    fn questions_mut(&mut self, ix: usize) -> Option<&mut Vec<Question>> {
+        match &mut self.entries[ix].kind {
+            EntryKind::Questions { questions, state: PermState::Pending, .. } => Some(questions),
+            _ => None,
+        }
+    }
+
+    /// Picks an option: the only one for a single choice, toggled for a multi.
+    fn pick(&mut self, ix: usize, q: usize, opt: usize, cx: &mut Context<Self>) {
+        let Some(q) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) else { return };
+        if q.multi {
+            q.picked[opt] = !q.picked[opt];
+        } else {
+            q.picked.iter_mut().enumerate().for_each(|(i, p)| *p = i == opt);
+            q.other = None;
+        }
+        cx.notify();
+    }
+
+    /// "Other": a text field for a free answer, focused; picking it again drops it.
+    fn toggle_other(&mut self, ix: usize, q: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let Some(question) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) else { return };
+        if question.other.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if !question.multi {
+            question.picked.iter_mut().for_each(|p| *p = false);
+        }
+        let editor = cx.new(|cx| Editor::new_prompt(theme, cx));
+        let sub = cx.subscribe(&editor, move |this, _, event, cx| {
+            if let EditorEvent::Submit = event {
+                this.send_answers(ix, cx);
+            }
+        });
+        window.focus(&editor.read(cx).focus_handle(), cx);
+        if let Some(question) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) {
+            question.other = Some((editor, sub));
+        }
+        cx.notify();
+    }
+
+    /// Sends the answers once every question has one.
+    fn send_answers(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let EntryKind::Questions { request_id, input, questions, state: PermState::Pending } = &self.entries[ix].kind else { return };
+        let Some(answers) = questions
+            .iter()
+            .map(|q| Some((q.question.to_string(), Value::String(q.answer(cx)?))))
+            .collect::<Option<serde_json::Map<_, _>>>()
+        else {
+            return;
+        };
+        let mut input = input.clone();
+        input["answers"] = Value::Object(answers);
+        let request_id = request_id.clone();
+        let Some(session) = &self.session else { return };
+        if session.respond_permission(&request_id, PermissionDecision::Allow { updated_input: Some(input), always: false }).is_ok()
+            && let EntryKind::Questions { state, .. } = &mut self.entries[ix].kind
+        {
+            *state = PermState::Allowed;
+        }
+        cx.notify();
+    }
+
+    fn decline_questions(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let EntryKind::Questions { request_id, state: PermState::Pending, .. } = &self.entries[ix].kind else { return };
+        let request_id = request_id.clone();
+        let Some(session) = &self.session else { return };
+        let decision = PermissionDecision::Deny { message: "The user declined to answer.".into() };
+        if session.respond_permission(&request_id, decision).is_ok()
+            && let EntryKind::Questions { state, .. } = &mut self.entries[ix].kind
+        {
+            *state = PermState::Denied;
+        }
+        cx.notify();
+    }
+
+    /// Answers the waiting request when it is the only one: with several (subagents
+    /// asking at once) a key could answer one scrolled out of sight, so they take
+    /// a click. "Always" falls back to a plain allow when the request offers no rule.
+    fn answer_only(&mut self, answer: PermState, cx: &mut Context<Self>) {
+        let mut pending = self.entries.iter().filter_map(|e| match &e.kind {
+            EntryKind::Permission { request_id, always, state: PermState::Pending, .. } => {
+                Some((request_id.clone(), always.is_empty()))
+            }
+            _ => None,
+        });
+        if let (Some((request_id, no_rule)), None) = (pending.next(), pending.next()) {
+            let answer = if answer == PermState::AlwaysAllowed && no_rule { PermState::Allowed } else { answer };
+            self.answer(request_id, answer, cx);
+        }
+    }
+
+    fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph = Some(None);
+        // Escape closes the graph, not the turn: take focus from the prompt.
+        window.focus(&self.graph_focus, cx);
+        cx.notify();
+    }
+
+    fn open_graph_at(&mut self, node: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_graph(window, cx);
+        self.graph = Some(Some(node));
+    }
+
+    /// The task a tool-call entry started, when it is a subagent.
+    fn subagent_at(&self, ix: usize) -> Option<usize> {
+        self.tasks.iter().position(|t| {
+            t.info.task_type == "local_agent" && t.tool_use_id.as_ref().and_then(|id| self.tools.get(id)) == Some(&ix)
+        })
+    }
+
+    /// Shown in the main transcript: the main thread, and every request that
+    /// waits for the user, whoever asked (a hidden one would block its subagent).
+    fn in_main(&self, ix: usize) -> bool {
+        let e = &self.entries[ix];
+        e.parent.is_none() || matches!(e.kind, EntryKind::Permission { .. } | EntryKind::Questions { .. })
+    }
+
+    fn close_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph = None;
+        window.focus(&self.prompt.read(cx).focus_handle(), cx);
+        cx.notify();
+    }
+
+    fn pick_node(&mut self, node: usize, cx: &mut Context<Self>) {
+        if let Some(picked) = &mut self.graph {
+            *picked = Some(node);
+        }
+        cx.notify();
+    }
+
+    /// What a graph node did, shown beside the graph: the main agent's or a
+    /// subagent's transcript, or a background command's output.
+    fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let task = node.checked_sub(1).and_then(|i| self.tasks.get(i));
+        let body: Vec<AnyElement> = match task {
+            Some(task) if task.info.task_type != "local_agent" => {
+                let text = match &task.output {
+                    Some(text) => text.clone(),
+                    None if task.status == TaskStatus::Running => "The output shows when the command ends.".into(),
+                    None => "No output.".into(),
+                };
+                vec![div().font_family(fonts::CODE).text_size(px(12.)).text_color(t.text_muted).child(text).into_any_element()]
+            }
+            _ => {
+                let parent = task.and_then(|t| t.tool_use_id.clone());
+                let shown = (0..self.entries.len()).filter(|&ix| self.entries[ix].parent == parent).collect();
+                self.render_transcript(shown, cx)
+            }
+        };
+        div()
+            .id(ElementId::NamedInteger("graph-transcript".into(), node as u64))
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(metrics::GAP * 1.5))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .when(body.is_empty(), |d| d.child(div().text_color(t.text_faint).child("Nothing yet.")))
+            .children(body)
+            .into_any_element()
+    }
+
+    /// The main agent (node 0), then every task in start order. A task's parent is
+    /// the subagent whose transcript holds the tool call that started it, else the main agent.
+    fn graph_nodes(&self) -> Vec<agent_graph::Node> {
+        use agent_graph::{Node, NodeState};
+        let title = self.entries.iter().find_map(|e| match &e.kind {
+            EntryKind::User(text, _) => Some(SharedString::from(truncate(text, 60))),
+            _ => None,
+        });
+        let mut nodes = vec![Node {
+            title: title.unwrap_or_else(|| "Main agent".into()),
+            kind: format!("Claude · {}", self.model.as_deref().unwrap_or("agent")).into(),
+            detail: Some(if self.busy { "Working" } else { "Idle" }.into()),
+            stats: (self.cost_usd > 0.).then(|| format!("${:.2}", self.cost_usd).into()),
+            state: if self.busy { NodeState::Running } else { NodeState::Idle },
+            parent: None,
+        }];
+        for task in &self.tasks {
+            let parent = task
+                .tool_use_id
+                .as_ref()
+                .and_then(|id| self.tools.get(id))
+                .and_then(|&ix| self.entries[ix].parent.as_ref())
+                .and_then(|p| self.tasks.iter().position(|t| t.tool_use_id.as_ref() == Some(p)))
+                .map_or(0, |i| i + 1);
+            let kind = match (task.info.task_type.as_str(), &task.info.subagent_type) {
+                ("local_agent", Some(s)) => format!("Subagent · {s}"),
+                ("local_agent", None) => "Subagent".into(),
+                ("local_bash", _) => "Background command".into(),
+                (other, _) => other.to_string(),
+            };
+            let (state, detail) = match task.status {
+                TaskStatus::Running => (NodeState::Running, task.activity.clone()),
+                TaskStatus::Completed => (NodeState::Done, task.summary.clone().or(Some("Done".into()))),
+                TaskStatus::Stopped => (NodeState::Done, Some("Stopped".into())),
+                TaskStatus::Failed => (NodeState::Failed, task.summary.clone().or(Some("Failed".into()))),
+            };
+            let stats = match (task.tool_uses, task.tokens) {
+                (Some(u), Some(n)) => Some(format!("{u} tools · {:.1}k", n as f64 / 1000.)),
+                (None, Some(n)) => Some(format!("{:.1}k tok", n as f64 / 1000.)),
+                (Some(u), None) => Some(format!("{u} tools")),
+                (None, None) => None,
+            };
+            nodes.push(Node {
+                title: task.info.description.clone().into(),
+                kind: kind.into(),
+                detail: detail.map(Into::into),
+                stats: stats.map(Into::into),
+                state,
+                parent: Some(parent),
+            });
+        }
+        nodes
+    }
+
+    /// Ask → Auto → Plan → Ask. Before the session starts, the choice is what it starts in.
+    fn cycle_mode(&mut self, cx: &mut Context<Self>) {
+        let at = self.mode.as_deref().and_then(|m| MODES.iter().position(|x| *x == m));
+        let next = MODES[at.map_or(0, |i| (i + 1) % MODES.len())].to_string();
+        if let Some(s) = &self.session {
+            let _ = s.set_permission_mode(&next);
+        }
+        // Shown at once; the session confirms with PermissionMode.
+        self.mode = Some(next);
         cx.notify();
     }
 
@@ -326,6 +719,9 @@ impl AgentView {
                 let first = self.session_id.is_none();
                 self.session_id = Some(info.session_id);
                 self.model = Some(info.model.into());
+                if !info.permission_mode.is_empty() {
+                    self.mode = Some(info.permission_mode);
+                }
                 if first && let Some(s) = &self.session {
                     let _ = s.request_usage();
                 }
@@ -381,6 +777,14 @@ impl AgentView {
                     *out = (!first.is_empty()).then(|| truncate(&first, 160).into());
                 }
             }
+            AgentEvent::PermissionRequest(p) if p.tool_name == "AskUserQuestion" => {
+                let questions = p.input["questions"].as_array().into_iter().flatten().map(Question::parse).collect();
+                let ix = self.push(
+                    p.agent_id.clone(),
+                    EntryKind::Questions { request_id: p.request_id.clone(), input: p.input, questions, state: PermState::Pending },
+                );
+                self.permissions.insert(p.request_id, ix);
+            }
             AgentEvent::PermissionRequest(p) => {
                 let summary = tool_summary(&p.tool_name, &p.input, &self.root);
                 let ix = self.push(
@@ -389,6 +793,7 @@ impl AgentView {
                         request_id: p.request_id.clone(),
                         tool: tool_label(&p.tool_name).into(),
                         summary: summary.into(),
+                        always: p.always.join(", ").into(),
                         state: PermState::Pending,
                     },
                 );
@@ -396,7 +801,7 @@ impl AgentView {
             }
             AgentEvent::PermissionCancelled { request_id } => {
                 if let Some(&ix) = self.permissions.get(&request_id)
-                    && let EntryKind::Permission { state, .. } = &mut self.entries[ix].kind
+                    && let EntryKind::Permission { state, .. } | EntryKind::Questions { state, .. } = &mut self.entries[ix].kind
                     && *state == PermState::Pending
                 {
                     *state = PermState::Withdrawn;
@@ -421,10 +826,51 @@ impl AgentView {
                     let _ = s.request_context_usage();
                 }
             }
-            AgentEvent::TaskStarted(_) | AgentEvent::TaskProgress(_) => {}
-            AgentEvent::TaskFinished(t) => {
-                if t.status != "completed" {
-                    self.push(None, EntryKind::Notice(format!("A background task {}", t.status).into()));
+            AgentEvent::TaskStarted(s) => {
+                let task = Task {
+                    tool_use_id: s.tool_use_id,
+                    status: TaskStatus::Running,
+                    activity: None,
+                    tool_uses: None,
+                    tokens: None,
+                    summary: None,
+                    output: None,
+                    info: s.task,
+                };
+                match self.tasks.iter_mut().find(|t| t.info.task_id == task.info.task_id) {
+                    Some(t) => *t = task,
+                    None => self.tasks.push(task),
+                }
+            }
+            AgentEvent::TaskProgress(p) => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == p.task_id) {
+                    t.activity = Some(p.description);
+                    t.tool_uses = p.tool_uses.or(t.tool_uses);
+                    t.tokens = p.total_tokens.or(t.tokens);
+                }
+            }
+            AgentEvent::TaskFinished(f) => {
+                if f.status != "completed" {
+                    self.push(None, EntryKind::Notice(format!("A background task {}", f.status).into()));
+                }
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == f.task_id) {
+                    t.status = match f.status.as_str() {
+                        "completed" => TaskStatus::Completed,
+                        "stopped" | "killed" => TaskStatus::Stopped,
+                        _ => TaskStatus::Failed,
+                    };
+                    t.summary = f.summary;
+                    // A subagent's output file is its transcript, already shown from its messages.
+                    if t.info.task_type != "local_agent" {
+                        t.output = f.output_file.map(|path| match std::fs::read_to_string(&path) {
+                            // The last lines: a long build log stays cheap to draw.
+                            Ok(s) => {
+                                let lines: Vec<&str> = s.lines().collect();
+                                lines[lines.len().saturating_sub(400)..].join("\n")
+                            }
+                            Err(e) => format!("Cannot read {}: {e}", path.display()),
+                        });
+                    }
                 }
             }
             AgentEvent::BackgroundTasks(tasks) => self.background = tasks,
@@ -441,6 +887,7 @@ impl AgentView {
                 }
             }
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
+            AgentEvent::PermissionMode(m) => self.mode = Some(m),
             AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
             AgentEvent::Exited { code } => {
                 self.busy = false;
@@ -488,8 +935,33 @@ impl AgentView {
         }
     }
 
-    fn render_header(&self) -> impl IntoElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let mode = div()
+            .id("permission-mode")
+            .px(px(6.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .bg(t.card)
+            .hover(|d| d.bg(t.card_hover))
+            .text_color(if self.mode.as_deref() == Some("default") { t.text_muted } else { t.text })
+            .child(self.mode.as_deref().map_or_else(|| "Claude's default".into(), mode_label))
+            .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
+        let running = self.tasks.iter().filter(|t| t.status == TaskStatus::Running).count();
+        let agents = div()
+            .id("open-agent-graph")
+            .px(px(6.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .bg(t.card)
+            .hover(|d| d.bg(t.card_hover))
+            .text_color(if running > 0 { t.text } else { t.text_muted })
+            .child(match (self.tasks.len(), running) {
+                (0, _) => "Agents".to_string(),
+                (n, 0) => format!("Agents · {n}"),
+                (n, r) => format!("Agents · {r}/{n} running"),
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.open_graph(window, cx)));
         let gauge = |label: &'static str, value: Option<f64>| {
             let v = value.unwrap_or(0.).clamp(0., 100.);
             let color: Hsla = if v >= 80. { t.warning } else { t.text_muted };
@@ -529,6 +1001,8 @@ impl AgentView {
                     .child(div().size(px(7.)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
                     .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| "Claude".into()))),
             )
+            .child(mode)
+            .child(agents)
             .child(div().flex_1())
             .child(gauge("Context", self.context_percent))
             .child(gauge("5h", self.limits.five_hour.as_ref().map(|w| w.utilization * 100.)))
@@ -538,13 +1012,13 @@ impl AgentView {
     /// A run of tool calls between replies, as one quiet line: what runs now,
     /// or how many steps ran. Clicking it lists them. The replies are the
     /// conversation; the steps are how the agent got there.
-    fn render_steps(&self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_steps(&self, steps: &[usize], cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let id = self.entries[range.start].id;
+        let id = self.entries[steps[0]].id;
         let open = self.expanded.contains(&id);
-        let tools: Vec<_> = self.entries[range]
+        let tools: Vec<_> = steps
             .iter()
-            .filter_map(|e| match &e.kind {
+            .filter_map(|&ix| match &self.entries[ix].kind {
                 EntryKind::Tool { name, summary, state, output } => Some((name, summary, *state, output)),
                 _ => None,
             })
@@ -621,8 +1095,27 @@ impl AgentView {
             .into_any_element()
     }
 
-    /// One entry; a tool call stands for the run of them up to `steps_end`.
-    fn render_entry(&self, ix: usize, steps_end: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The entries `shown` (indices, in order); consecutive tool calls draw as one
+    /// run of steps. A subagent's call is its own card (its steps live in its transcript).
+    fn render_transcript(&self, shown: Vec<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let step = |ix: usize| matches!(self.entries[ix].kind, EntryKind::Tool { .. }) && self.subagent_at(ix).is_none();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < shown.len() {
+            let mut end = i + 1;
+            if step(shown[i]) {
+                while end < shown.len() && step(shown[end]) {
+                    end += 1;
+                }
+            }
+            out.push(self.render_entry(shown[i], &shown[i..end], cx));
+            i = end;
+        }
+        out
+    }
+
+    /// One entry; a tool call stands for its run of `steps` (entry indices).
+    fn render_entry(&self, ix: usize, steps: &[usize], cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let e = &self.entries[ix];
         let body: AnyElement = match &e.kind {
@@ -653,7 +1146,48 @@ impl AgentView {
             EntryKind::Notice(text) => {
                 div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(text.clone()).into_any_element()
             }
-            EntryKind::Tool { .. } => self.render_steps(ix..steps_end, cx),
+            // A subagent's call: one card for all its work, which lives in its transcript.
+            EntryKind::Tool { .. } if let Some(ti) = self.subagent_at(ix) => {
+                let node = self.graph_nodes().swap_remove(ti + 1);
+                let dot = match node.state {
+                    agent_graph::NodeState::Running => t.accent,
+                    agent_graph::NodeState::Failed => t.warning,
+                    _ => t.text_faint,
+                };
+                div()
+                    .id(ElementId::NamedInteger("subagent-card".into(), e.id))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .bg(t.card)
+                    .border_1()
+                    .border_color(t.hairline)
+                    .text_size(px(fonts::SECONDARY))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.card_hover))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_graph_at(ti + 1, window, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                            .child(div().flex_none().text_color(t.text_faint).child(node.kind))
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(t.text).child(node.title))
+                            .child(div().flex_1())
+                            .children(node.stats.map(|s| div().flex_none().text_color(t.text_faint).child(s)))
+                            .child(div().flex_none().text_color(t.text_muted).child("Open")),
+                    )
+                    .children(node.detail.map(|d| {
+                        let first = d.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                        div().pl(px(13.)).truncate().text_color(t.text_muted).child(first)
+                    }))
+                    .into_any_element()
+            }
+            EntryKind::Tool { .. } => self.render_steps(steps, cx),
             EntryKind::Edit { path, added, removed } => div()
                 .flex()
                 .items_center()
@@ -668,12 +1202,130 @@ impl AgentView {
                 .child(div().flex_1())
                 .child(div().text_color(t.text_muted).child(format!("+{added} −{removed}")))
                 .into_any_element(),
-            EntryKind::Permission { request_id, tool, summary, state } => {
+            EntryKind::Questions { questions, state, .. } => {
                 let pending = *state == PermState::Pending;
-                let button = |id: &'static str, label: &'static str, primary: bool, allow: bool| {
+                let complete = questions.iter().all(|q| q.answer(cx).is_some());
+                let chip = |id: SharedString, picked: bool| {
+                    div()
+                        .id(id)
+                        .flex()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(3.))
+                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                        .border_1()
+                        .border_color(if picked { t.accent_fill_strong } else { t.hairline })
+                        .bg(if picked { t.accent_fill_strong } else { t.card })
+                        .text_color(t.text)
+                        .when(pending, |d| d.cursor_pointer().hover(|d| d.bg(if picked { t.accent_fill_strong } else { t.card_hover })))
+                };
+                let status = match state {
+                    PermState::Pending => None,
+                    PermState::Denied => Some("Declined"),
+                    PermState::Withdrawn => Some("Withdrawn"),
+                    _ => Some("Answered"),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(metrics::GAP))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .bg(if pending { t.glass_raised } else { t.card })
+                    .border_1()
+                    .border_color(if pending { t.accent_fill_strong } else { t.hairline })
+                    .text_size(px(fonts::SECONDARY))
+                    .children(questions.iter().enumerate().map(|(qi, q)| {
+                        let title = div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(div().text_color(t.text_faint).child(q.header.clone()))
+                            .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(q.question.clone()));
+                        if !pending {
+                            let answer = q.answer(cx).unwrap_or_else(|| "–".into());
+                            return div().flex().flex_col().gap(px(2.)).child(title).child(div().text_color(t.text_muted).child(answer));
+                        }
+                        let options = q.options.iter().enumerate().map(|(oi, (label, description))| {
+                            chip(format!("q-{}-{qi}-{oi}", e.id).into(), q.picked[oi])
+                                .child(label.clone())
+                                .when(!description.is_empty() && description != label, |d| {
+                                    d.child(div().text_color(t.text_muted).child(description.clone()))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, qi, oi, cx)))
+                        });
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(title)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .children(options)
+                                    .child(
+                                        chip(format!("q-{}-{qi}-other", e.id).into(), q.other.is_some())
+                                            .child("Other…")
+                                            .on_click(cx.listener(move |this, _, window, cx| this.toggle_other(ix, qi, window, cx))),
+                                    ),
+                            )
+                            .when_some(q.other.as_ref(), |d, (editor, _)| {
+                                d.child(
+                                    div()
+                                        .px(px(metrics::GAP))
+                                        .rounded(px(metrics::ROW_RADIUS))
+                                        .bg(t.card)
+                                        .border_1()
+                                        .border_color(t.hairline)
+                                        .child(editor.clone()),
+                                )
+                            })
+                    }))
+                    .when_some(status, |d, s| d.child(div().text_color(t.text_faint).child(s)))
+                    .when(pending, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger("q-send".into(), e.id))
+                                        .px(px(12.))
+                                        .py(px(4.))
+                                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                                        .bg(if complete { t.accent_fill_strong } else { t.card })
+                                        .text_color(if complete { t.text } else { t.text_faint })
+                                        .when(complete, |d| d.cursor_pointer())
+                                        .child("Send")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.send_answers(ix, cx))),
+                                )
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger("q-decline".into(), e.id))
+                                        .px(px(12.))
+                                        .py(px(4.))
+                                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                                        .cursor_pointer()
+                                        .bg(t.card)
+                                        .hover(|d| d.bg(t.card_hover))
+                                        .text_color(t.text)
+                                        .child("Decline")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.decline_questions(ix, cx))),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
+            EntryKind::Permission { request_id, tool, summary, always, state } => {
+                let pending = *state == PermState::Pending;
+                // `key`: its binding in AgentModule, shown as a hint.
+                let button = |id: &'static str, label: &'static str, key: &str, primary: bool, answer: PermState| {
                     let request_id = request_id.clone();
                     div()
                         .id(ElementId::NamedInteger(id.into(), e.id))
+                        .flex()
+                        .gap(px(6.))
                         .px(px(12.))
                         .py(px(4.))
                         .rounded(px(metrics::ROW_RADIUS - 2.))
@@ -682,11 +1334,13 @@ impl AgentView {
                         .hover(|d| d.bg(if primary { t.accent_fill_strong } else { t.card_hover }))
                         .text_color(t.text)
                         .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), allow, cx)))
+                        .child(div().text_color(t.text_faint).child(registry::pretty_keys(key)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), answer, cx)))
                 };
                 let status = match state {
                     PermState::Pending => None,
                     PermState::Allowed => Some("Allowed"),
+                    PermState::AlwaysAllowed => Some("Always allowed"),
                     PermState::Denied => Some("Denied"),
                     PermState::Withdrawn => Some("Withdrawn"),
                 };
@@ -712,9 +1366,15 @@ impl AgentView {
                         d.child(
                             div()
                                 .flex()
+                                .items_center()
                                 .gap(px(6.))
-                                .child(button("allow", "Allow", true, true))
-                                .child(button("deny", "Deny", false, false)),
+                                .child(button("allow", "Allow", "alt-y", true, PermState::Allowed))
+                                .when(!always.is_empty(), |d| d.child(button("always", "Always", "alt-a", false, PermState::AlwaysAllowed)))
+                                .child(button("deny", "Deny", "alt-n", false, PermState::Denied))
+                                // What "Always" saves.
+                                .when(!always.is_empty(), |d| {
+                                    d.child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_faint).child(always.clone()))
+                                }),
                         )
                     })
                     .into_any_element()
@@ -785,6 +1445,10 @@ impl AgentView {
                 .children(self.background.iter().enumerate().map(|(i, task)| {
                     let id = task.task_id.clone();
                     let kind = if task.task_type == "local_agent" { "Subagent" } else { "Background" };
+                    // Progress, from its task events: what it does now, and its tokens.
+                    let known = self.tasks.iter().find(|t| t.info.task_id == task.task_id);
+                    let activity = known.and_then(|t| t.activity.clone());
+                    let tokens = known.and_then(|t| t.tokens).map(|n| format!("{:.1}k tok", n as f64 / 1000.));
                     div()
                         .flex()
                         .items_center()
@@ -795,7 +1459,11 @@ impl AgentView {
                         .bg(t.card)
                         .child(div().size(px(6.)).rounded_full().bg(t.accent))
                         .child(div().text_color(t.text_muted).child(kind))
-                        .child(div().flex_1().min_w_0().truncate().text_color(t.text_faint).child(task.description.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_color(t.text_faint).child(match activity {
+                            Some(a) => format!("{} · {a}", task.description),
+                            None => task.description.clone(),
+                        }))
+                        .children(tokens.map(|s| div().text_color(t.text_faint).child(s)))
                         .child(
                             div()
                                 .id(ElementId::NamedInteger("stop-task".into(), i as u64))
@@ -895,29 +1563,16 @@ impl Render for AgentView {
         self.theme = *cx.global::<Theme>();
         self.animate(window, cx);
         let t = self.theme;
-        // Consecutive tool calls of one thread draw as one run of steps.
-        let mut entries: Vec<AnyElement> = Vec::new();
-        let mut ix = 0;
-        while ix < self.entries.len() {
-            let mut end = ix + 1;
-            if matches!(self.entries[ix].kind, EntryKind::Tool { .. }) {
-                while end < self.entries.len()
-                    && matches!(self.entries[end].kind, EntryKind::Tool { .. })
-                    && self.entries[end].parent == self.entries[ix].parent
-                {
-                    end += 1;
-                }
-            }
-            entries.push(self.render_entry(ix, end, cx));
-            ix = end;
-        }
+        let shown = (0..self.entries.len()).filter(|&ix| self.in_main(ix)).collect();
+        let entries = self.render_transcript(shown, cx);
         div()
             .size_full()
             .flex()
             .flex_col()
             .font_family(fonts::UI)
             .text_size(px(fonts::BODY))
-            .child(self.render_header())
+            .key_context("Agent")
+            .child(self.render_header(cx))
             .child(
                 self.scroll
                     .render(
@@ -951,6 +1606,20 @@ impl Render for AgentView {
             )
             .children(self.render_tasks(cx))
             .child(self.render_input(window, cx))
+            .children(self.graph.map(|picked| {
+                let this = cx.entity().downgrade();
+                let close: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+                    let this = this.clone();
+                    move |window, cx| {
+                        let _ = this.update(cx, |v, cx| v.close_graph(window, cx));
+                    }
+                });
+                let pick: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |node, _, cx| {
+                    let _ = this.update(cx, |v, cx| v.pick_node(node, cx));
+                });
+                let side = picked.map(|node| self.render_node_transcript(node, cx));
+                agent_graph::modal(&self.graph_nodes(), picked, side, &self.graph_focus, t, close, pick, window)
+            }))
     }
 }
 

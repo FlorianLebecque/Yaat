@@ -88,7 +88,16 @@ enum Pending {
     Init,
     Usage,
     Context,
+    Mode,
     Ack(&'static str),
+}
+
+/// What an open permission request needs for its answer.
+struct OpenRequest {
+    /// Echoed back on a plain allow.
+    input: Value,
+    /// `permission_suggestions`, sent back as `updatedPermissions` on "always".
+    suggestions: Value,
 }
 
 #[derive(Default)]
@@ -105,8 +114,7 @@ struct Inner {
     child: Mutex<Child>,
     state: Mutex<State>,
     pending: Mutex<HashMap<String, Pending>>,
-    /// Input of each open permission request, echoed back on a plain allow.
-    permission_inputs: Mutex<HashMap<String, Value>>,
+    permission_requests: Mutex<HashMap<String, OpenRequest>>,
     next_id: AtomicU64,
     events: Sender<AgentEvent>,
 }
@@ -138,7 +146,7 @@ impl ClaudeSession {
                 child: Mutex::new(child),
                 state: Mutex::new(State::default()),
                 pending: Mutex::new(HashMap::new()),
-                permission_inputs: Mutex::new(HashMap::new()),
+                permission_requests: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
                 events: tx,
             }),
@@ -209,7 +217,7 @@ impl ClaudeSession {
             "control_response" => self.on_control_response(&m["response"]),
             "control_cancel_request" => {
                 let id = m["request_id"].as_str().unwrap_or("").to_string();
-                self.inner.permission_inputs.lock().unwrap().remove(&id);
+                self.inner.permission_requests.lock().unwrap().remove(&id);
                 self.emit(AgentEvent::PermissionCancelled { request_id: id });
             }
             _ => {
@@ -233,8 +241,15 @@ impl ClaudeSession {
             "can_use_tool" => {
                 let request_id = id.as_str().unwrap_or("").to_string();
                 let opt = |k: &str| r[k].as_str().map(str::to_string);
-                self.inner.permission_inputs.lock().unwrap().insert(request_id.clone(), r["input"].clone());
+                let suggestions = r["permission_suggestions"].clone();
+                let always = protocol::suggestion_labels(&suggestions);
+                self.inner
+                    .permission_requests
+                    .lock()
+                    .unwrap()
+                    .insert(request_id.clone(), OpenRequest { input: r["input"].clone(), suggestions });
                 self.emit(AgentEvent::PermissionRequest(PermissionRequest {
+                    always,
                     request_id,
                     tool_name: opt("tool_name").unwrap_or_default(),
                     input: r["input"].clone(),
@@ -264,6 +279,7 @@ impl ClaudeSession {
                 Pending::Init => "initialize",
                 Pending::Usage => "get_usage",
                 Pending::Context => "get_context_usage",
+                Pending::Mode => "set_permission_mode",
                 Pending::Ack(name) => name,
             };
             self.emit(AgentEvent::Log(format!("{what} failed: {}", r["error"])));
@@ -272,6 +288,11 @@ impl ClaudeSession {
         match kind {
             Pending::Usage => self.emit(AgentEvent::PlanUsage(protocol::plan_usage(&r["response"]))),
             Pending::Context => self.emit(protocol::context_usage(&r["response"])),
+            Pending::Mode => {
+                if let Some(mode) = r["response"]["mode"].as_str() {
+                    self.emit(AgentEvent::PermissionMode(mode.into()));
+                }
+            }
             Pending::Init | Pending::Ack(_) => {}
         }
     }
@@ -299,15 +320,25 @@ impl AgentSession for ClaudeSession {
     }
 
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) -> anyhow::Result<()> {
-        let input = self.inner.permission_inputs.lock().unwrap().remove(request_id);
+        let open = self.inner.permission_requests.lock().unwrap().remove(request_id);
+        let (input, suggestions) = open.map(|o| (o.input, o.suggestions)).unwrap_or((json!({}), Value::Null));
         let response = match decision {
-            PermissionDecision::Allow { updated_input } => {
-                json!({ "behavior": "allow", "updatedInput": updated_input.or(input).unwrap_or(json!({})) })
+            PermissionDecision::Allow { updated_input, always } => {
+                let mut r = json!({ "behavior": "allow", "updatedInput": updated_input.unwrap_or(input) });
+                // Claude Code saves these rules itself (e.g. to .claude/settings.local.json).
+                if always && suggestions.is_array() {
+                    r["updatedPermissions"] = suggestions;
+                }
+                r
             }
             PermissionDecision::Deny { message } => json!({ "behavior": "deny", "message": message }),
         };
         self.write(&json!({ "type": "control_response",
             "response": { "subtype": "success", "request_id": request_id, "response": response } }))
+    }
+
+    fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()> {
+        self.request(Pending::Mode, json!({ "subtype": "set_permission_mode", "mode": mode }))
     }
 
     fn interrupt(&self) -> anyhow::Result<()> {

@@ -84,7 +84,11 @@ pub(crate) fn to_events(m: &Value) -> Vec<AgentEvent> {
         ("system", "background_tasks_changed") => vec![AgentEvent::BackgroundTasks(
             m["tasks"].as_array().into_iter().flatten().map(task_info).collect(),
         )],
-        ("system", "status") => vec![AgentEvent::Status(opt_s(&m["status"]))],
+        ("system", "status") => {
+            let mut v = vec![AgentEvent::Status(opt_s(&m["status"]))];
+            v.extend(opt_s(&m["permissionMode"]).map(AgentEvent::PermissionMode));
+            v
+        }
         // Lifecycle detail already covered by task_notification; token estimates while thinking.
         ("system", "task_updated") | ("system", "thinking_tokens") => vec![],
         ("assistant", _) => m["message"]["content"]
@@ -150,6 +154,7 @@ fn task_info(m: &Value) -> TaskInfo {
         task_id: s(&m["task_id"]),
         task_type: s(&m["task_type"]),
         description: s(&m["description"]),
+        subagent_type: opt_s(&m["subagent_type"]),
     }
 }
 
@@ -173,6 +178,26 @@ fn tool_output(v: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
+}
+
+/// What `can_use_tool`'s `permission_suggestions` would change, readable:
+/// `Bash(cargo build:*)` for a rule, `mode acceptEdits`, `folder /x`.
+pub(crate) fn suggestion_labels(suggestions: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for g in suggestions.as_array().into_iter().flatten() {
+        match g["type"].as_str().unwrap_or("") {
+            "addRules" | "replaceRules" if g["behavior"] == "allow" => {
+                out.extend(g["rules"].as_array().into_iter().flatten().map(|r| match r["ruleContent"].as_str() {
+                    Some(c) => format!("{}({c})", s(&r["toolName"])),
+                    None => s(&r["toolName"]),
+                }))
+            }
+            "setMode" => out.push(format!("mode {}", s(&g["mode"]))),
+            "addDirectories" => out.extend(strings(&g["directories"]).into_iter().map(|d| format!("folder {d}"))),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// `get_usage` response. Only the documented-looking keys are read; the
@@ -273,6 +298,18 @@ mod tests {
             to_events(&m),
             vec![AgentEvent::ToolResult { tool_use_id: "t1".into(), output: "a\nb".into(), is_error: false, parent: None }]
         );
+    }
+
+    #[test]
+    fn suggestions_read_as_rules() {
+        // As claude 2.1.327 sends them.
+        let s = json!([
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cargo --version"},{"toolName":"WebSearch"}],"behavior":"allow","destination":"localSettings"},
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"rm:*"}],"behavior":"deny","destination":"localSettings"},
+            {"type":"setMode","mode":"acceptEdits","destination":"session"},
+            {"type":"addDirectories","directories":["/tmp/x"],"destination":"session"}]);
+        assert_eq!(suggestion_labels(&s), ["Bash(cargo --version)", "WebSearch", "mode acceptEdits", "folder /tmp/x"]);
+        assert!(suggestion_labels(&Value::Null).is_empty());
     }
 
     #[test]
