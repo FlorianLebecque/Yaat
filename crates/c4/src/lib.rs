@@ -4,6 +4,7 @@
 pub mod lexer;
 pub mod model;
 pub mod parse;
+pub mod view;
 
 use std::path::{Path, PathBuf};
 

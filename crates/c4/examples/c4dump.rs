@@ -12,6 +12,21 @@ fn main() {
         m.views.len(),
         m.deployment.len()
     );
+    if std::env::args().any(|a| a == "--views") {
+        for v in &m.views {
+            let c = scroll_c4::view::compute(&m, &v.id).unwrap();
+            let mut nodes: Vec<_> = c.nodes.iter().map(|n| n.fqn.clone()).collect();
+            nodes.sort();
+            println!("{} nodes {}", v.id, nodes.join(" "));
+            let mut edges: Vec<_> = c
+                .edges
+                .iter()
+                .map(|e| format!("{}>{}", c.nodes[e.source].fqn, c.nodes[e.target].fqn))
+                .collect();
+            edges.sort();
+            println!("{} edges {}", v.id, edges.join(" "));
+        }
+    }
     for p in &m.problems {
         let file = m.files.get(p.source.file).map(|f| f.display().to_string()).unwrap_or_default();
         println!("  {file}:{}: {}", p.source.line, p.message);

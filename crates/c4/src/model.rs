@@ -127,6 +127,9 @@ pub struct Model {
     pub relations: Vec<Relation>,
     pub views: Vec<View>,
     pub deployment: Vec<DeployNode>,
+    /// Relations written in `deployment`: `source` and `target` are
+    /// deployment node ids.
+    pub deploy_relations: Vec<Relation>,
     /// `color name #hex` from the specification.
     pub colors: Vec<(String, String)>,
     pub problems: Vec<Problem>,
@@ -198,6 +201,30 @@ impl Model {
         for (i, (_, f)) in files.iter().enumerate() {
             for n in &f.deployment {
                 m.add_deploy_node(n, None, i, &node_kinds);
+            }
+        }
+        for (i, (_, f)) in files.iter().enumerate() {
+            for r in &f.deploy_relations {
+                let source = Source { file: i, line: r.line };
+                let from = match &r.source {
+                    Some(s) => m.resolve_deploy(&r.scope, s),
+                    None => m.deploy_by_fqn.get(&r.scope.join(".")).copied(),
+                };
+                let to = m.resolve_deploy(&r.scope, &r.target);
+                let (Some(from), Some(to)) = (from, to) else {
+                    m.problem(source, format!("deployment relation to {}: unknown node", r.target.join(".")));
+                    continue;
+                };
+                let base = r.kind.as_ref().and_then(|k| relation_kinds.get(k)).cloned().unwrap_or_default();
+                m.deploy_relations.push(Relation {
+                    source: from,
+                    target: to,
+                    title: r.props.title.clone(),
+                    technology: r.props.technology.clone().or(base.technology),
+                    kind: r.kind.clone(),
+                    tags: r.props.tags.clone(),
+                    style: r.props.style.over(&base.style),
+                });
             }
         }
         for (i, (_, f)) in files.iter().enumerate() {
@@ -309,7 +336,7 @@ impl Model {
             match e {
                 ElementExpr::Wildcard => Ok(None),
                 ElementExpr::Ref(r, sel) => {
-                    let id = if deployment { m.resolve_deploy(r) } else { m.resolve(&[], r) };
+                    let id = if deployment { m.resolve_deploy(&[], r) } else { m.resolve(&[], r) };
                     match id {
                         Some(id) => Ok(Some((id, *sel))),
                         None => {
@@ -449,12 +476,16 @@ impl Model {
         Some(id)
     }
 
-    fn resolve_deploy(&self, r: &Ref) -> Option<Id> {
+    /// Resolves a deployment reference written inside node `scope`, like
+    /// `resolve` does for elements.
+    pub fn resolve_deploy(&self, scope: &[String], r: &Ref) -> Option<Id> {
         let (first, rest) = r.split_first()?;
-        let mut id = self
-            .deploy_by_fqn
-            .get(first)
-            .copied()
+        let mut id = (0..=scope.len())
+            .rev()
+            .find_map(|k| {
+                let fqn: Vec<&str> = scope[..k].iter().map(String::as_str).chain([first.as_str()]).collect();
+                self.deploy_by_fqn.get(&fqn.join(".")).copied()
+            })
             .or_else(|| unique(self.deployment.iter().enumerate().filter(|(_, n)| n.name == *first).map(|(i, _)| i)))?;
         for name in rest {
             id = *self.deployment[id].children.iter().find(|c| self.deployment[**c].name == *name)?;
@@ -519,6 +550,7 @@ pub(crate) mod tests {
             vm = node {
               instanceOf cloud.api
               store = instanceOf db
+              api -> store 'local socket'
             }
           }
         }
@@ -557,6 +589,8 @@ pub(crate) mod tests {
         assert_eq!(api.title, "API");
         assert_eq!(m.deployment[m.deploy_node("prod.vm.store").unwrap()].instance_of, m.element("cloud.db"));
         assert_eq!(m.deployment[m.deploy_node("prod.vm").unwrap()].title, "vm");
+        let r = &m.deploy_relations[0];
+        assert_eq!((r.source, r.target), (m.deploy_node("prod.vm.api").unwrap(), m.deploy_node("prod.vm.store").unwrap()));
     }
 
     #[test]

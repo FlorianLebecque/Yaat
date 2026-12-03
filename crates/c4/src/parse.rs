@@ -194,6 +194,9 @@ pub struct File {
     pub extends: Vec<RawExtend>,
     pub views: Vec<RawView>,
     pub deployment: Vec<RawDeployNode>,
+    /// Relations written in `deployment`: between deployment nodes and
+    /// instances, scoped by node names.
+    pub deploy_relations: Vec<RawRelation>,
     pub errors: Vec<ParseError>,
 }
 
@@ -809,6 +812,11 @@ impl Parser {
         let back = match self.peek() {
             Some(Tok::Arrow) => false,
             Some(Tok::BackArrow) => true,
+            // `a -[kind]-> b`
+            Some(Tok::KindOpen) if self.peek_at(2) == Some(&Tok::KindClose) => {
+                self.pos += 2;
+                false
+            }
             _ => {
                 self.pos = start;
                 return false;
@@ -924,7 +932,7 @@ impl Parser {
         while !self.close() {
             let line = self.line();
             let start = self.pos;
-            match self.deployment_statement() {
+            match self.deployment_statement(&[]) {
                 Some(node) => nodes.push(node),
                 None => {
                     if self.pos == start {
@@ -937,19 +945,27 @@ impl Parser {
         nodes
     }
 
-    fn deploy_decl(&mut self, name: String, kind: Option<String>, instance_of: Option<Ref>, line: u32) -> RawDeployNode {
+    fn deploy_decl(
+        &mut self,
+        scope: &[String],
+        name: String,
+        kind: Option<String>,
+        instance_of: Option<Ref>,
+        line: u32,
+    ) -> RawDeployNode {
         let mut props = Props::default();
         self.positional(&mut props);
         let mut children = Vec::new();
         if self.eat_punct('{') {
-            // Properties and nested nodes share the block.
+            let inner: Vec<String> = scope.iter().cloned().chain([name.clone()]).collect();
+            // Properties, nested nodes and relations share the block.
             while !self.close() {
                 let l = self.line();
                 if self.property(&mut props) {
                     continue;
                 }
                 let before = self.pos;
-                if let Some(n) = self.deployment_statement() {
+                if let Some(n) = self.deployment_statement(&inner) {
                     children.push(n);
                 } else {
                     if self.pos == before {
@@ -962,24 +978,37 @@ impl Parser {
         RawDeployNode { name, kind, instance_of, props, children, line }
     }
 
-    /// One nested node or instance, if one starts here.
-    fn deployment_statement(&mut self) -> Option<RawDeployNode> {
+    /// One nested node or instance, if one starts here. A relation is read
+    /// into `deploy_relations` and gives `None`.
+    fn deployment_statement(&mut self, scope: &[String]) -> Option<RawDeployNode> {
         let line = self.line();
         if self.ident() == Some("instanceOf") {
             self.pos += 1;
             let target = self.reference()?;
-            return Some(self.deploy_decl(target.last().cloned().unwrap_or_default(), None, Some(target), line));
+            return Some(self.deploy_decl(scope, target.last().cloned().unwrap_or_default(), None, Some(target), line));
         }
         if let (Some(name), Some(Tok::Punct('='))) = (self.ident().map(str::to_string), self.peek_at(1)) {
             self.pos += 2;
             if self.ident() == Some("instanceOf") {
                 self.pos += 1;
                 let target = self.reference();
-                return Some(self.deploy_decl(name, None, target, line));
+                return Some(self.deploy_decl(scope, name, None, target, line));
             }
             let kind = self.ident().map(str::to_string)?;
             self.pos += 1;
-            return Some(self.deploy_decl(name, Some(kind), None, line));
+            return Some(self.deploy_decl(scope, name, Some(kind), None, line));
+        }
+        if matches!(self.peek(), Some(Tok::Arrow | Tok::KindOpen)) && !scope.is_empty() {
+            self.deploy_relation(scope, None, line);
+            return None;
+        }
+        let start = self.pos;
+        if let Some(source) = self.reference() {
+            if matches!(self.peek(), Some(Tok::Arrow | Tok::KindOpen | Tok::BiArrow)) {
+                self.deploy_relation(scope, Some(source), line);
+                return None;
+            }
+            self.pos = start;
         }
         if let (Some(kind), Some(name)) = (self.ident().map(str::to_string), self.ident_at(1).map(str::to_string))
             && !ELEMENT_PROPS.contains(&kind.as_str())
@@ -987,9 +1016,17 @@ impl Parser {
             && !matches!(self.peek_at(2), Some(Tok::Arrow | Tok::Punct('.')))
         {
             self.pos += 2;
-            return Some(self.deploy_decl(name, Some(kind), None, line));
+            return Some(self.deploy_decl(scope, name, Some(kind), None, line));
         }
         None
+    }
+
+    /// A relation inside `deployment`: parsed like a model one, kept apart.
+    fn deploy_relation(&mut self, scope: &[String], source: Option<Ref>, line: u32) {
+        let before = self.file.relations.len();
+        self.relation(scope, source, line);
+        let added: Vec<_> = self.file.relations.drain(before..).collect();
+        self.file.deploy_relations.extend(added);
     }
 }
 
@@ -1129,7 +1166,7 @@ mod tests {
             "views {
                dynamic view flow {
                  title 'Flow'
-                 dev -> cloud.api 'request'
+                 dev -[http]-> cloud.api 'request'
                  parallel {
                    cloud.api -> cloud.db 'query' { notes 'fast' }
                  }
@@ -1167,6 +1204,7 @@ mod tests {
                environment dev {
                  instanceOf cloud.api
                }
+               prod.vm.api -[http]-> prod.vm.db 'local'
              }
              views { deployment view prod { include prod.** } }",
         );
@@ -1181,6 +1219,10 @@ mod tests {
         assert_eq!(vm.children[1].props.title.as_deref(), Some("Primary"));
         assert_eq!(dev.kind.as_deref(), Some("environment"));
         assert_eq!(dev.children[0].instance_of, Some(r("cloud.api")));
+        assert_eq!(f.deploy_relations.len(), 1);
+        assert_eq!(f.deploy_relations[0].source, Some(r("prod.vm.api")));
+        assert_eq!(f.deploy_relations[0].kind.as_deref(), Some("http"));
+        assert!(f.relations.is_empty());
         assert_eq!(f.views[0].kind, RawViewKind::Deployment);
         assert_eq!(f.views[0].rules[0].exprs, [Expr::Element(r("prod"), Selector::Descendants)]);
     }
