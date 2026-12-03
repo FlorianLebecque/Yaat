@@ -77,6 +77,27 @@ impl ScrollArea {
     }
 }
 
+/// Lucide `plus` (ISC).
+pub const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;
+
+/// A square button with one centred SVG icon. `size` is one of the
+/// `metrics::ICON_BUTTON*` tokens; the icon scales with it. `lit`: active.
+pub fn icon_button(theme: &Theme, id: impl Into<ElementId>, icon: &'static [u8], size: f32, lit: bool) -> Stateful<Div> {
+    let t = *theme;
+    div()
+        .id(id)
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(metrics::ROW_RADIUS.min(size / 3.)))
+        .cursor_pointer()
+        .hover(move |d| d.bg(t.card_hover))
+        .when(lit, |d| d.bg(t.accent_fill))
+        .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(if lit { t.text } else { t.text_muted }))
+}
+
 /// A glass island: translucent fill, 1 px hairline, dark-mode top highlight,
 /// neutral shadow, panel radius. Children go inside with `.child(..)`.
 pub fn glass(theme: &Theme) -> Div {

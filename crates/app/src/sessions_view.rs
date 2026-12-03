@@ -10,13 +10,14 @@ use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, 
 use scroll_agent::claude::history::{self, StoredSession};
 use scroll_ui::{
     Theme,
-    components::ScrollArea,
-    theme::{fonts, metrics},
+    components::{PLUS_ICON, ScrollArea, icon_button},
+    theme::{
+        fonts,
+        metrics::{self, ROW_H},
+    },
 };
 
 use crate::layout::TabId;
-
-const ROW_H: f32 = 26.;
 
 /// An agent tab, as the workspace sees it.
 #[derive(Clone, PartialEq)]
@@ -29,6 +30,7 @@ pub struct OpenAgent {
 pub enum SessionsEvent {
     Focus(TabId),
     Reopen(String),
+    New,
 }
 
 pub struct SessionsView {
@@ -70,11 +72,14 @@ impl SessionsView {
         .detach();
     }
 
-    fn header(&self, label: &'static str) -> impl IntoElement {
+    fn header(&self, label: &'static str) -> gpui::Div {
         div()
             .h(px(ROW_H))
-            .px(px(metrics::GAP))
+            .pl(px(metrics::GAP))
+            // A button's edge lines up with the rows' hover fill.
+            .pr(px(metrics::ROW_INSET))
             .flex()
+            .justify_between()
             .items_center()
             .text_size(px(fonts::BODY - 1.))
             .text_color(self.theme.text_faint)
@@ -135,7 +140,11 @@ impl Render for SessionsView {
                     .py(px(metrics::ROW_INSET))
                     .flex()
                     .flex_col()
-                    .when(!self.open.is_empty(), |d| d.child(self.header("Open")).children(open))
+                    .child(self.header("Open").child(
+                        icon_button(&self.theme, "new-agent", PLUS_ICON, metrics::ICON_BUTTON_SMALL, false)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionsEvent::New))),
+                    ))
+                    .children(open)
                     .child(self.header("History"))
                     .when(past.is_empty(), |d| {
                         d.child(div().px(px(metrics::GAP)).text_color(self.theme.text_faint).child("No past sessions"))
