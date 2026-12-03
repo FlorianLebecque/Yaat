@@ -139,6 +139,27 @@ enum EntryKind {
     Notice(SharedString),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TaskStatus {
+    Running,
+    Completed,
+    Failed,
+    Stopped,
+}
+
+/// A subagent or background command, from its `task_*` events.
+struct Task {
+    info: TaskInfo,
+    status: TaskStatus,
+    /// What it is doing now ("Running cargo test").
+    activity: Option<String>,
+    tool_uses: Option<u64>,
+    tokens: Option<u64>,
+    summary: Option<String>,
+    /// A background command's output.
+    output_file: Option<PathBuf>,
+}
+
 struct Question {
     question: SharedString,
     header: SharedString,
@@ -200,7 +221,10 @@ pub struct AgentView {
     tools: HashMap<String, usize>,
     /// Entry index of each permission request, by request id.
     permissions: HashMap<String, usize>,
+    /// Live background tasks, as the session lists them.
     background: Vec<TaskInfo>,
+    /// Every task of the session (subagents, background commands), in start order, kept after they end.
+    tasks: Vec<Task>,
     busy: bool,
     cost_usd: f64,
     context_percent: Option<f64>,
@@ -260,6 +284,7 @@ impl AgentView {
             tools: HashMap::new(),
             permissions: HashMap::new(),
             background: Vec::new(),
+            tasks: Vec::new(),
             busy: false,
             cost_usd: 0.,
             context_percent: None,
@@ -579,10 +604,40 @@ impl AgentView {
                     let _ = s.request_context_usage();
                 }
             }
-            AgentEvent::TaskStarted(_) | AgentEvent::TaskProgress(_) => {}
-            AgentEvent::TaskFinished(t) => {
-                if t.status != "completed" {
-                    self.push(None, EntryKind::Notice(format!("A background task {}", t.status).into()));
+            AgentEvent::TaskStarted(s) => {
+                let task = Task {
+                    status: TaskStatus::Running,
+                    activity: None,
+                    tool_uses: None,
+                    tokens: None,
+                    summary: None,
+                    output_file: None,
+                    info: s.task,
+                };
+                match self.tasks.iter_mut().find(|t| t.info.task_id == task.info.task_id) {
+                    Some(t) => *t = task,
+                    None => self.tasks.push(task),
+                }
+            }
+            AgentEvent::TaskProgress(p) => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == p.task_id) {
+                    t.activity = Some(p.description);
+                    t.tool_uses = p.tool_uses.or(t.tool_uses);
+                    t.tokens = p.total_tokens.or(t.tokens);
+                }
+            }
+            AgentEvent::TaskFinished(f) => {
+                if f.status != "completed" {
+                    self.push(None, EntryKind::Notice(format!("A background task {}", f.status).into()));
+                }
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == f.task_id) {
+                    t.status = match f.status.as_str() {
+                        "completed" => TaskStatus::Completed,
+                        "stopped" | "killed" => TaskStatus::Stopped,
+                        _ => TaskStatus::Failed,
+                    };
+                    t.summary = f.summary;
+                    t.output_file = f.output_file;
                 }
             }
             AgentEvent::BackgroundTasks(tasks) => self.background = tasks,
@@ -987,6 +1042,10 @@ impl AgentView {
                 .children(self.background.iter().enumerate().map(|(i, task)| {
                     let id = task.task_id.clone();
                     let kind = if task.task_type == "local_agent" { "Subagent" } else { "Background" };
+                    // Progress, from its task events: what it does now, and its tokens.
+                    let known = self.tasks.iter().find(|t| t.info.task_id == task.task_id);
+                    let activity = known.and_then(|t| t.activity.clone());
+                    let tokens = known.and_then(|t| t.tokens).map(|n| format!("{:.1}k tok", n as f64 / 1000.));
                     div()
                         .flex()
                         .items_center()
@@ -997,7 +1056,11 @@ impl AgentView {
                         .bg(t.card)
                         .child(div().size(px(6.)).rounded_full().bg(t.accent))
                         .child(div().text_color(t.text_muted).child(kind))
-                        .child(div().flex_1().min_w_0().truncate().text_color(t.text_faint).child(task.description.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_color(t.text_faint).child(match activity {
+                            Some(a) => format!("{} · {a}", task.description),
+                            None => task.description.clone(),
+                        }))
+                        .children(tokens.map(|s| div().text_color(t.text_faint).child(s)))
                         .child(
                             div()
                                 .id(ElementId::NamedInteger("stop-task".into(), i as u64))

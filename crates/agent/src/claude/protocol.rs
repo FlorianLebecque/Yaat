@@ -122,6 +122,7 @@ fn task_info(m: &Value) -> TaskInfo {
         task_id: s(&m["task_id"]),
         task_type: s(&m["task_type"]),
         description: s(&m["description"]),
+        subagent_type: opt_s(&m["subagent_type"]),
     }
 }
 

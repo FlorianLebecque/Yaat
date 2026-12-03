@@ -113,6 +113,8 @@ pub struct TaskInfo {
     /// `local_agent`, `local_bash`, `mcp_task`, `remote_agent`.
     pub task_type: String,
     pub description: String,
+    /// A subagent's kind (`general-purpose`, `Explore`, ...).
+    pub subagent_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
