@@ -1,0 +1,110 @@
+//! Viewer tabs: non-text views of a file (Stele: project/scroll/architecture/
+//! viewer-tabs). Modules register a viewer for file extensions; the workspace
+//! opens a file in its default viewer, else the text editor, and offers the
+//! others under Open With.
+
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use gpui::{AnyView, App, SharedString};
+use scroll_ui::Theme;
+
+/// What a viewer gets from the workspace that hosts it.
+#[derive(Clone)]
+pub struct ViewerHost {
+    /// The project root.
+    pub root: PathBuf,
+    /// The file the tab shows, absolute.
+    pub path: PathBuf,
+    pub theme: Theme,
+    /// Names the tab; until called, the tab shows the file name.
+    pub set_title: Rc<dyn Fn(SharedString, &mut App)>,
+}
+
+impl ViewerHost {
+    pub fn set_title(&self, title: impl Into<SharedString>, cx: &mut App) {
+        (self.set_title)(title.into(), cx)
+    }
+}
+
+pub type Build = Rc<dyn Fn(ViewerHost, &mut App) -> AnyView>;
+
+pub struct Viewer {
+    pub id: SharedString,
+    pub title: SharedString,
+    /// Without the dot, lower case.
+    pub extensions: Vec<String>,
+    /// Opening one of these files picks this viewer over the text editor.
+    pub default: bool,
+    pub build: Build,
+}
+
+impl Viewer {
+    pub fn opens(&self, path: &Path) -> bool {
+        extension(path).is_some_and(|ext| self.extensions.iter().any(|e| *e == ext))
+    }
+
+    /// The command that opens the target file in this viewer.
+    pub fn command_id(&self) -> String {
+        format!("viewer.open.{}", self.id)
+    }
+
+    /// The `when` condition true for the files it opens.
+    pub fn condition(&self) -> String {
+        let exts: Vec<String> = self.extensions.iter().map(|e| format!("resource.ext == '{e}'")).collect();
+        format!("resource.path && !resource.is_dir && ({})", exts.join(" || "))
+    }
+}
+
+pub fn extension(path: &Path) -> Option<String> {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase())
+}
+
+/// The viewer a file opens in by default, among `viewers`: the first default
+/// one for its extension.
+pub fn default_for<'a>(viewers: impl IntoIterator<Item = &'a Viewer>, path: &Path) -> Option<&'a Viewer> {
+    viewers.into_iter().find(|v| v.default && v.opens(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn viewer(id: &str, exts: &[&str], default: bool) -> Viewer {
+        Viewer {
+            id: id.to_string().into(),
+            title: id.to_string().into(),
+            extensions: exts.iter().map(|e| e.to_string()).collect(),
+            default,
+            build: Rc::new(|_, _| unreachable!()),
+        }
+    }
+
+    #[test]
+    fn opens_by_extension_ignoring_case() {
+        let v = viewer("c4", &["c4"], false);
+        assert!(v.opens(Path::new("a/model.c4")));
+        assert!(v.opens(Path::new("a/MODEL.C4")));
+        assert!(!v.opens(Path::new("a/model.rs")));
+        assert!(!v.opens(Path::new("a/c4")));
+    }
+
+    #[test]
+    fn default_viewer_only_when_marked_default() {
+        let viewers = [viewer("c4", &["c4"], false), viewer("image", &["png", "jpg"], true)];
+        assert!(default_for(&viewers, Path::new("x.c4")).is_none());
+        assert_eq!(default_for(&viewers, Path::new("x.png")).unwrap().id, "image");
+    }
+
+    #[test]
+    fn condition_names_every_extension() {
+        let v = viewer("image", &["png", "jpg"], true);
+        assert_eq!(
+            v.condition(),
+            "resource.path && !resource.is_dir && (resource.ext == 'png' || resource.ext == 'jpg')"
+        );
+        assert!(scroll_core::when::When::parse(&v.condition()).is_ok());
+    }
+}

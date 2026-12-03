@@ -37,6 +37,7 @@ use crate::{
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     registry::{self, Module, Registry, RunCommand},
     settings,
+    viewers::{self, ViewerHost},
 };
 use scroll_core::{settings::Source, when};
 
@@ -230,6 +231,7 @@ enum Item {
     Tree(Entity<FileTreeView>),
     Editor(Entity<Editor>),
     Agent(Entity<AgentView>),
+    Viewer(AnyView),
 }
 
 impl Item {
@@ -238,6 +240,7 @@ impl Item {
             Item::Tree(e) => e.clone().into(),
             Item::Editor(e) => e.clone().into(),
             Item::Agent(e) => e.clone().into(),
+            Item::Viewer(v) => v.clone(),
         }
     }
 }
@@ -346,7 +349,7 @@ pub struct Workspace {
     /// (scroll, agent session) survives the move.
     items: HashMap<TabId, Item>,
     /// Agent tab titles: the session's first prompt, shortened.
-    agent_titles: HashMap<TabId, SharedString>,
+    tab_titles: HashMap<TabId, SharedString>,
     /// Open files, shared by their editor tabs and agent writes.
     buffers: HashMap<PathBuf, Entity<FileBuffer>>,
     /// Focus the prompt of the right dock's active agent on the next frame.
@@ -411,7 +414,7 @@ impl Workspace {
             root,
             layout,
             items: HashMap::new(),
-            agent_titles: HashMap::new(),
+            tab_titles: HashMap::new(),
             buffers: HashMap::new(),
             focus_agent: false,
             subscriptions: HashMap::new(),
@@ -472,8 +475,12 @@ impl Workspace {
                 TabKind::FileTree => "file_tree",
                 TabKind::File(_) => "file",
                 TabKind::Agent => "agent",
+                TabKind::Viewer { .. } => "viewer",
             };
             keys.set("tab.kind", kind);
+            if let TabKind::Viewer { viewer, .. } = &l.tabs[&tab] {
+                keys.set("tab.viewer", viewer.clone());
+            }
         }
         if let Some((path, is_dir)) = self.target_path() {
             keys.set("resource.path", path.display().to_string()).set("resource.is_dir", is_dir);
@@ -574,21 +581,63 @@ impl Workspace {
                         let line = title.lines().next().unwrap_or("");
                         let short: String = line.chars().take(24).collect();
                         let short = if short.len() < line.len() { format!("{short}…") } else { short };
-                        this.agent_titles.insert(tab, short.into());
+                        this.tab_titles.insert(tab, short.into());
                         cx.notify();
                     }
                 });
                 self.subscriptions.insert(tab, sub);
                 Item::Agent(view)
             }
+            TabKind::Viewer { viewer, path } => {
+                let workspace = cx.entity().downgrade();
+                let host = ViewerHost {
+                    root: self.root.clone(),
+                    path: self.root.join(path),
+                    theme,
+                    set_title: Rc::new(move |title, cx| {
+                        workspace
+                            .update(cx, |this, cx| {
+                                this.tab_titles.insert(tab, title);
+                                cx.notify();
+                            })
+                            .ok();
+                    }),
+                };
+                let Some(build) = cx.global::<Registry>().viewer_by_id(viewer).map(|v| v.build.clone()) else {
+                    // Its module is gone (a layout from another build): the
+                    // file opens as text instead.
+                    eprintln!("scroll: no viewer {viewer}; showing {} as text", path.display());
+                    let kind = TabKind::File(path.clone());
+                    self.layout.tabs.insert(tab, kind.clone());
+                    return self.ensure_item(tab, &kind, cx);
+                };
+                Item::Viewer(build(host, cx))
+            }
         };
         self.items.insert(tab, item);
     }
 
+    /// Opens a file in its default viewer, else the text editor.
     fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let relative = path.strip_prefix(&self.root).unwrap_or(path);
-        self.layout.open_file(relative);
+        let kind = self.file_tab_kind(path, None, cx);
+        self.layout.open(kind);
         self.changed(cx);
+    }
+
+    /// The tab that shows `path`: in viewer `viewer` (`Some("")`: the text
+    /// editor), else in its default viewer, else in the text editor.
+    fn file_tab_kind(&self, path: &Path, viewer: Option<&str>, cx: &App) -> TabKind {
+        let path = path.strip_prefix(&self.root).unwrap_or(path).to_path_buf();
+        let registry = cx.global::<Registry>();
+        let viewer = match viewer {
+            Some("") => None,
+            Some(id) => registry.viewer_by_id(id),
+            None => viewers::default_for(registry.viewers(), &path),
+        };
+        match viewer {
+            Some(v) => TabKind::Viewer { viewer: v.id.to_string(), path },
+            None => TabKind::File(path),
+        }
     }
 
     fn activate_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
@@ -599,7 +648,7 @@ impl Workspace {
     fn close_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
         self.layout.close(tab);
         self.items.remove(&tab);
-        self.agent_titles.remove(&tab);
+        self.tab_titles.remove(&tab);
         self.subscriptions.remove(&tab);
         self.changed(cx);
     }
@@ -702,12 +751,22 @@ impl Workspace {
     /// one (unless that pane would be left empty).
     fn open_target(&mut self, side: bool, cx: &mut Context<Self>) {
         let Some((path, false)) = self.target_path() else { return };
-        let relative = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
         let beside = self.layout.active_center;
-        let tab = self.layout.open_file(&relative);
+        let kind = self.file_tab_kind(&path, None, cx);
+        let tab = self.layout.open(kind);
         if side && self.layout.panes[&beside].tabs.len() > 1 && self.layout.pane_of(tab) == Some(beside) {
             self.layout.move_tab(tab, Target::Split { pane: beside, edge: Edge::Right });
         }
+        self.changed(cx);
+    }
+
+    /// Open With: the target file in viewer `viewer` (`Some("")`: the text
+    /// editor; `None`: its default).
+    pub fn open_target_with(&mut self, viewer: Option<&str>, cx: &mut Context<Self>) {
+        let Some((path, false)) = self.target_path() else { return };
+        let kind = self.file_tab_kind(&path, viewer, cx);
+        self.origin = Origin::User;
+        self.layout.open(kind);
         self.changed(cx);
     }
 
@@ -764,18 +823,13 @@ impl Workspace {
         if let Some(menus::MenuTarget::Entry { path, is_dir }) = &self.menus.target {
             return Some((path.clone(), *is_dir));
         }
-        match self.layout.tabs.get(&self.target_tab()?)? {
-            TabKind::File(relative) => Some((self.root.join(relative), false)),
-            _ => None,
-        }
+        let relative = self.layout.tabs.get(&self.target_tab()?)?.file()?;
+        Some((self.root.join(relative), false))
     }
 
     fn active_file(&self) -> Option<PathBuf> {
         let tab = self.layout.panes[&self.layout.active_center].active_tab()?;
-        match &self.layout.tabs[&tab] {
-            TabKind::File(relative) => Some(self.root.join(relative)),
-            _ => None,
-        }
+        Some(self.root.join(self.layout.tabs[&tab].file()?))
     }
 
     fn dragged_tab(&self, cx: &App) -> Option<TabId> {
@@ -803,7 +857,11 @@ impl Workspace {
                 .unwrap_or_default()
                 .into(),
             // An agent tab is named after its first prompt.
-            TabKind::Agent => self.agent_titles.get(&tab).cloned().unwrap_or_else(|| "Agent".into()),
+            TabKind::Agent => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Agent".into()),
+            // A viewer names its tab; until then, the file name.
+            TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
+                path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()
+            }),
         }
     }
 

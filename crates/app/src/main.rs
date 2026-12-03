@@ -5,6 +5,7 @@ mod file_tree;
 mod layout;
 mod registry;
 mod settings;
+mod viewers;
 mod workspace;
 
 use gpui::{
