@@ -132,8 +132,51 @@ enum EntryKind {
     Tool { name: SharedString, summary: SharedString, state: ToolState, output: Option<SharedString> },
     /// `always`: the rules "Always" saves, joined; empty when none is offered.
     Permission { request_id: String, tool: SharedString, summary: SharedString, always: SharedString, state: PermState },
+    /// Claude's AskUserQuestion: answered by allowing the call with `answers` added to `input`.
+    /// `state`: Pending, Allowed (answered), Denied or Withdrawn.
+    Questions { request_id: String, input: Value, questions: Vec<Question>, state: PermState },
     Edit { path: SharedString, added: usize, removed: usize },
     Notice(SharedString),
+}
+
+struct Question {
+    question: SharedString,
+    header: SharedString,
+    multi: bool,
+    /// Label and description.
+    options: Vec<(SharedString, SharedString)>,
+    picked: Vec<bool>,
+    /// The free-text answer, while "Other" is picked.
+    other: Option<(Entity<Editor>, Subscription)>,
+}
+
+impl Question {
+    fn parse(q: &Value) -> Self {
+        let s = |v: &Value| SharedString::from(v.as_str().unwrap_or_default().to_string());
+        let options: Vec<_> = q["options"].as_array().into_iter().flatten().map(|o| (s(&o["label"]), s(&o["description"]))).collect();
+        Self {
+            question: s(&q["question"]),
+            header: s(&q["header"]),
+            multi: q["multiSelect"].as_bool().unwrap_or(false),
+            picked: vec![false; options.len()],
+            options,
+            other: None,
+        }
+    }
+
+    /// The answer as Claude Code expects it: the picked labels (and the
+    /// "Other" text) joined by ", "; `None` while nothing is chosen.
+    fn answer(&self, cx: &App) -> Option<String> {
+        let mut parts: Vec<String> =
+            self.options.iter().zip(&self.picked).filter(|(_, p)| **p).map(|((l, _), _)| l.to_string()).collect();
+        if let Some((editor, _)) = &self.other {
+            let text = editor.read(cx).text(cx).trim().to_string();
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
 }
 
 struct Entry {
@@ -310,6 +353,84 @@ impl AgentView {
         cx.notify();
     }
 
+    fn questions_mut(&mut self, ix: usize) -> Option<&mut Vec<Question>> {
+        match &mut self.entries[ix].kind {
+            EntryKind::Questions { questions, state: PermState::Pending, .. } => Some(questions),
+            _ => None,
+        }
+    }
+
+    /// Picks an option: the only one for a single choice, toggled for a multi.
+    fn pick(&mut self, ix: usize, q: usize, opt: usize, cx: &mut Context<Self>) {
+        let Some(q) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) else { return };
+        if q.multi {
+            q.picked[opt] = !q.picked[opt];
+        } else {
+            q.picked.iter_mut().enumerate().for_each(|(i, p)| *p = i == opt);
+            q.other = None;
+        }
+        cx.notify();
+    }
+
+    /// "Other": a text field for a free answer, focused; picking it again drops it.
+    fn toggle_other(&mut self, ix: usize, q: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let Some(question) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) else { return };
+        if question.other.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if !question.multi {
+            question.picked.iter_mut().for_each(|p| *p = false);
+        }
+        let editor = cx.new(|cx| Editor::new_prompt(theme, cx));
+        let sub = cx.subscribe(&editor, move |this, _, event, cx| {
+            if let EditorEvent::Submit = event {
+                this.send_answers(ix, cx);
+            }
+        });
+        window.focus(&editor.read(cx).focus_handle(), cx);
+        if let Some(question) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) {
+            question.other = Some((editor, sub));
+        }
+        cx.notify();
+    }
+
+    /// Sends the answers once every question has one.
+    fn send_answers(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let EntryKind::Questions { request_id, input, questions, state: PermState::Pending } = &self.entries[ix].kind else { return };
+        let Some(answers) = questions
+            .iter()
+            .map(|q| Some((q.question.to_string(), Value::String(q.answer(cx)?))))
+            .collect::<Option<serde_json::Map<_, _>>>()
+        else {
+            return;
+        };
+        let mut input = input.clone();
+        input["answers"] = Value::Object(answers);
+        let request_id = request_id.clone();
+        let Some(session) = &self.session else { return };
+        if session.respond_permission(&request_id, PermissionDecision::Allow { updated_input: Some(input), always: false }).is_ok()
+            && let EntryKind::Questions { state, .. } = &mut self.entries[ix].kind
+        {
+            *state = PermState::Allowed;
+        }
+        cx.notify();
+    }
+
+    fn decline_questions(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let EntryKind::Questions { request_id, state: PermState::Pending, .. } = &self.entries[ix].kind else { return };
+        let request_id = request_id.clone();
+        let Some(session) = &self.session else { return };
+        let decision = PermissionDecision::Deny { message: "The user declined to answer.".into() };
+        if session.respond_permission(&request_id, decision).is_ok()
+            && let EntryKind::Questions { state, .. } = &mut self.entries[ix].kind
+        {
+            *state = PermState::Denied;
+        }
+        cx.notify();
+    }
+
     /// Answers the waiting request when it is the only one: with several (subagents
     /// asking at once) a key could answer one scrolled out of sight, so they take
     /// a click. "Always" falls back to a plain allow when the request offers no rule.
@@ -409,6 +530,14 @@ impl AgentView {
                     *out = (!first.is_empty()).then(|| truncate(&first, 160).into());
                 }
             }
+            AgentEvent::PermissionRequest(p) if p.tool_name == "AskUserQuestion" => {
+                let questions = p.input["questions"].as_array().into_iter().flatten().map(Question::parse).collect();
+                let ix = self.push(
+                    p.agent_id.clone(),
+                    EntryKind::Questions { request_id: p.request_id.clone(), input: p.input, questions, state: PermState::Pending },
+                );
+                self.permissions.insert(p.request_id, ix);
+            }
             AgentEvent::PermissionRequest(p) => {
                 let summary = tool_summary(&p.tool_name, &p.input, &self.root);
                 let ix = self.push(
@@ -425,7 +554,7 @@ impl AgentView {
             }
             AgentEvent::PermissionCancelled { request_id } => {
                 if let Some(&ix) = self.permissions.get(&request_id)
-                    && let EntryKind::Permission { state, .. } = &mut self.entries[ix].kind
+                    && let EntryKind::Permission { state, .. } | EntryKind::Questions { state, .. } = &mut self.entries[ix].kind
                     && *state == PermState::Pending
                 {
                     *state = PermState::Withdrawn;
@@ -653,6 +782,121 @@ impl AgentView {
                 .child(div().flex_1())
                 .child(div().text_color(t.text_muted).child(format!("+{added} −{removed}")))
                 .into_any_element(),
+            EntryKind::Questions { questions, state, .. } => {
+                let pending = *state == PermState::Pending;
+                let complete = questions.iter().all(|q| q.answer(cx).is_some());
+                let chip = |id: SharedString, picked: bool| {
+                    div()
+                        .id(id)
+                        .flex()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(3.))
+                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                        .border_1()
+                        .border_color(if picked { t.accent_fill_strong } else { t.hairline })
+                        .bg(if picked { t.accent_fill_strong } else { t.card })
+                        .text_color(t.text)
+                        .when(pending, |d| d.cursor_pointer().hover(|d| d.bg(if picked { t.accent_fill_strong } else { t.card_hover })))
+                };
+                let status = match state {
+                    PermState::Pending => None,
+                    PermState::Denied => Some("Declined"),
+                    PermState::Withdrawn => Some("Withdrawn"),
+                    _ => Some("Answered"),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(metrics::GAP))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .bg(if pending { t.glass_raised } else { t.card })
+                    .border_1()
+                    .border_color(if pending { t.accent_fill_strong } else { t.hairline })
+                    .text_size(px(fonts::SECONDARY))
+                    .children(questions.iter().enumerate().map(|(qi, q)| {
+                        let title = div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(div().text_color(t.text_faint).child(q.header.clone()))
+                            .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(q.question.clone()));
+                        if !pending {
+                            let answer = q.answer(cx).unwrap_or_else(|| "–".into());
+                            return div().flex().flex_col().gap(px(2.)).child(title).child(div().text_color(t.text_muted).child(answer));
+                        }
+                        let options = q.options.iter().enumerate().map(|(oi, (label, description))| {
+                            chip(format!("q-{}-{qi}-{oi}", e.id).into(), q.picked[oi])
+                                .child(label.clone())
+                                .when(!description.is_empty() && description != label, |d| {
+                                    d.child(div().text_color(t.text_muted).child(description.clone()))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, qi, oi, cx)))
+                        });
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(title)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .children(options)
+                                    .child(
+                                        chip(format!("q-{}-{qi}-other", e.id).into(), q.other.is_some())
+                                            .child("Other…")
+                                            .on_click(cx.listener(move |this, _, window, cx| this.toggle_other(ix, qi, window, cx))),
+                                    ),
+                            )
+                            .when_some(q.other.as_ref(), |d, (editor, _)| {
+                                d.child(
+                                    div()
+                                        .px(px(metrics::GAP))
+                                        .rounded(px(metrics::ROW_RADIUS))
+                                        .bg(t.card)
+                                        .border_1()
+                                        .border_color(t.hairline)
+                                        .child(editor.clone()),
+                                )
+                            })
+                    }))
+                    .when_some(status, |d, s| d.child(div().text_color(t.text_faint).child(s)))
+                    .when(pending, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger("q-send".into(), e.id))
+                                        .px(px(12.))
+                                        .py(px(4.))
+                                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                                        .bg(if complete { t.accent_fill_strong } else { t.card })
+                                        .text_color(if complete { t.text } else { t.text_faint })
+                                        .when(complete, |d| d.cursor_pointer())
+                                        .child("Send")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.send_answers(ix, cx))),
+                                )
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger("q-decline".into(), e.id))
+                                        .px(px(12.))
+                                        .py(px(4.))
+                                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                                        .cursor_pointer()
+                                        .bg(t.card)
+                                        .hover(|d| d.bg(t.card_hover))
+                                        .text_color(t.text)
+                                        .child("Decline")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.decline_questions(ix, cx))),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
             EntryKind::Permission { request_id, tool, summary, always, state } => {
                 let pending = *state == PermState::Pending;
                 // `key`: its binding in AgentModule, shown as a hint.
