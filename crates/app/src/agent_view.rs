@@ -54,7 +54,7 @@ impl Module for AgentModule {
         })
         .key("shift-tab")
         .key_context("Agent");
-        // Answer the oldest waiting permission request without the mouse.
+        // Answer the waiting permission request without the mouse (only when one waits).
         for (id, title, key, answer) in [
             ("agent.allow", "Allow Tool Call", "alt-y", PermState::Allowed),
             ("agent.always_allow", "Always Allow Tool Call", "alt-a", PermState::AlwaysAllowed),
@@ -62,7 +62,7 @@ impl Module for AgentModule {
         ] {
             r.command(id, title, move |_, window, cx| {
                 if let Some(view) = focused(window, cx) {
-                    view.update(cx, |v, cx| v.answer_oldest(answer, cx));
+                    view.update(cx, |v, cx| v.answer_only(answer, cx));
                 }
             })
             .key(key)
@@ -310,16 +310,17 @@ impl AgentView {
         cx.notify();
     }
 
-    /// Answers the oldest pending request. "Always" falls back to a plain
-    /// allow when the request offers no rule to save.
-    fn answer_oldest(&mut self, answer: PermState, cx: &mut Context<Self>) {
-        let oldest = self.entries.iter().find_map(|e| match &e.kind {
+    /// Answers the waiting request when it is the only one: with several (subagents
+    /// asking at once) a key could answer one scrolled out of sight, so they take
+    /// a click. "Always" falls back to a plain allow when the request offers no rule.
+    fn answer_only(&mut self, answer: PermState, cx: &mut Context<Self>) {
+        let mut pending = self.entries.iter().filter_map(|e| match &e.kind {
             EntryKind::Permission { request_id, always, state: PermState::Pending, .. } => {
                 Some((request_id.clone(), always.is_empty()))
             }
             _ => None,
         });
-        if let Some((request_id, no_rule)) = oldest {
+        if let (Some((request_id, no_rule)), None) = (pending.next(), pending.next()) {
             let answer = if answer == PermState::AlwaysAllowed && no_rule { PermState::Allowed } else { answer };
             self.answer(request_id, answer, cx);
         }
