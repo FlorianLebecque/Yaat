@@ -1,0 +1,6 @@
+[package]
+name = "scroll-mermaid"
+description = "Scroll's Mermaid pipeline: parser and layout for flowcharts and sequence diagrams. No GPUI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
