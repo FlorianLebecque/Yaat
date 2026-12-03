@@ -30,7 +30,7 @@ use scroll_ui::{
 };
 
 use crate::{
-    agent_view::{AgentView, AgentViewEvent},
+    agent_view::{self, AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
     appearance::{self, ThemeChoice},
     buffers::FileBuffer,
     editor::Editor,
@@ -38,6 +38,7 @@ use crate::{
     terminal_view::{TerminalView, TerminalViewEvent},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     registry::{self, Module, Registry, RunCommand},
+    sessions_view::{OpenAgent, SessionsEvent, SessionsView},
     settings,
     viewers::{self, ViewerHost},
 };
@@ -55,7 +56,8 @@ impl Module for WorkspaceModule {
             .agent_callable();
         r.command("workspace.toggle_right_dock", "Toggle Right Dock", |w, _, cx| {
             w.toggle_dock(DockSide::Right, cx);
-            w.focus_agent = w.layout.dock_visible(DockSide::Right);
+            let right = &w.layout.panes[&w.layout.dock_pane(DockSide::Right)];
+            w.focus_agent = right.active_tab().filter(|_| w.layout.dock_visible(DockSide::Right));
         })
         .key("ctrl-j")
         .agent_callable();
@@ -184,6 +186,8 @@ const TAB_CHROME: f32 = 12. + 6. + 18. + 6.;
 /// How close to the window edge a dragged tab opens a hidden dock.
 const EDGE_ZONE: f32 = 44.;
 const SAVE_AFTER: Duration = Duration::from_millis(400);
+/// The activity bar's width, its icons centred.
+const ACTIVITY_W: f32 = 40.;
 
 /// What a dragged tab carries.
 #[derive(Clone)]
@@ -248,6 +252,7 @@ enum Item {
     Tree(Entity<FileTreeView>),
     Editor(Entity<Editor>),
     Agent(Entity<AgentView>),
+    Sessions(Entity<SessionsView>),
     Terminal(Entity<TerminalView>),
     Viewer(AnyView),
 }
@@ -258,6 +263,7 @@ impl Item {
             Item::Tree(e) => e.clone().into(),
             Item::Editor(e) => e.clone().into(),
             Item::Agent(e) => e.clone().into(),
+            Item::Sessions(e) => e.clone().into(),
             Item::Terminal(e) => e.clone().into(),
             Item::Viewer(v) => v.clone(),
         }
@@ -376,8 +382,8 @@ pub struct Workspace {
     /// How much each file's unsaved dot shows, 0 to 1: it fades in on the
     /// first unsaved change and out on save.
     unsaved: HashMap<PathBuf, Glide>,
-    /// Focus the prompt of the right dock's active agent on the next frame.
-    focus_agent: bool,
+    /// Focus this agent tab's prompt on the next frame.
+    focus_agent: Option<TabId>,
     /// Focus the bottom dock's active terminal on the next frame.
     focus_terminal: bool,
     /// Focus this tab's text field on the next frame (a file just opened).
@@ -427,6 +433,8 @@ impl Workspace {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // The title bar shows the plan limits.
+        cx.observe_global::<AccountLimits>(|_, cx| cx.notify()).detach();
         let layout = load_layout(&root);
         let docks = DockSide::ALL
             .into_iter()
@@ -449,7 +457,7 @@ impl Workspace {
             buffers: HashMap::new(),
             buffer_subscriptions: HashMap::new(),
             unsaved: HashMap::new(),
-            focus_agent: false,
+            focus_agent: None,
             focus_terminal: false,
             focus_tab: None,
             subscriptions: HashMap::new(),
@@ -520,6 +528,7 @@ impl Workspace {
                 TabKind::FileTree => "file_tree",
                 TabKind::File(_) => "file",
                 TabKind::Agent => "agent",
+                TabKind::Agents => "agents",
                 TabKind::Terminal => "terminal",
                 TabKind::Viewer { .. } => "viewer",
             };
@@ -654,6 +663,15 @@ impl Workspace {
                 self.subscriptions.insert(tab, sub);
                 Item::Agent(view)
             }
+            TabKind::Agents => {
+                let view = cx.new(|cx| SessionsView::new(self.root.clone(), theme, cx));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    SessionsEvent::Focus(tab) => this.activate_tab(*tab, cx),
+                    SessionsEvent::Reopen(id) => this.reopen_agent(id.clone(), cx),
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::Sessions(view)
+            }
             TabKind::Terminal => {
                 let view = cx.new(|cx| TerminalView::new(self.root.clone(), theme, cx));
                 let sub = cx.subscribe(&view, move |this, _, event, cx| match event {
@@ -763,13 +781,92 @@ impl Workspace {
         self.changed(cx);
     }
 
-    /// Ctrl Shift J: a new agent session, as a tab in the right dock.
-    fn new_agent(&mut self, cx: &mut Context<Self>) {
-        let pane = self.layout.dock_pane(DockSide::Right);
-        let tab = self.layout.add_tab(TabKind::Agent, pane);
+    /// A new agent tab where `agent.open_in` says, active, its prompt focused.
+    fn add_agent(&mut self, cx: &mut Context<Self>) -> TabId {
+        let open_in = registry::settings::<AgentSettings>(cx, None).open_in;
+        let l = &mut self.layout;
+        let tab = match open_in {
+            OpenIn::RightDock => l.add_tab(TabKind::Agent, l.dock_pane(DockSide::Right)),
+            // The editor-area pane that holds agents already, else one split
+            // off the right of the active pane (an empty one takes it as is).
+            OpenIn::Split => {
+                let agents = l.center_panes().into_iter().find(|p| l.panes[p].tabs.iter().any(|t| l.tabs[t] == TabKind::Agent));
+                let pane = agents.unwrap_or(l.active_center);
+                let tab = l.add_tab(TabKind::Agent, pane);
+                if agents.is_none() {
+                    l.move_tab(tab, Target::Split { pane, edge: Edge::Right });
+                }
+                tab
+            }
+        };
         self.layout.activate(tab);
-        self.focus_agent = true;
+        self.focus_agent = Some(tab);
+        tab
+    }
+
+    /// Ctrl Shift J: a new agent session.
+    fn new_agent(&mut self, cx: &mut Context<Self>) {
+        self.add_agent(cx);
         self.changed(cx);
+    }
+
+    /// A past session, reopened in a new agent tab.
+    fn reopen_agent(&mut self, id: String, cx: &mut Context<Self>) {
+        let tab = self.add_agent(cx);
+        self.ensure_item(tab, &TabKind::Agent, cx);
+        if let Some(Item::Agent(view)) = self.items.get(&tab) {
+            view.update(cx, |v, cx| v.reopen(id, cx));
+        }
+        self.changed(cx);
+    }
+
+    /// Whether `tab` is the one showing in the visible left dock: its
+    /// activity bar icon is lit, and clicking it again hides the dock.
+    fn shown_in_left_dock(&self, tab: TabId) -> bool {
+        let l = &self.layout;
+        l.dock_visible(DockSide::Left)
+            && l.pane_of(tab).is_some_and(|p| l.dock_of(p) == Some(DockSide::Left) && l.panes[&p].active_tab() == Some(tab))
+    }
+
+    /// An activity bar icon: shows its view's tab wherever it is, adding it
+    /// to the left dock if there is none; on the tab the left dock already
+    /// shows, hides the dock.
+    fn show_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
+        match self.layout.find_tab(&kind) {
+            Some(tab) if self.shown_in_left_dock(tab) => self.layout.left.open = false,
+            Some(tab) => self.layout.activate(tab),
+            None => {
+                let tab = self.layout.add_tab(kind, self.layout.dock_pane(DockSide::Left));
+                self.layout.activate(tab);
+            }
+        }
+        self.changed(cx);
+    }
+
+    /// The strip of view icons at the window's left edge.
+    fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Lucide `folder` and `bot` (ISC).
+        const FILES: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"#;
+        const AGENTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
+        let t = self.theme;
+        let icons = [("activity-files", FILES, TabKind::FileTree), ("activity-agents", AGENTS, TabKind::Agents)];
+        div().w(px(ACTIVITY_W)).flex_none().flex().flex_col().items_center().gap(px(4.)).children(icons.into_iter().map(
+            |(id, icon, kind)| {
+                let lit = self.layout.find_tab(&kind).is_some_and(|tab| self.shown_in_left_dock(tab));
+                div()
+                    .id(id)
+                    .size(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.card_hover))
+                    .when(lit, |d| d.bg(t.accent_fill))
+                    .child(gpui::svg().data(icon).size(px(18.)).text_color(if lit { t.text } else { t.text_muted }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_view(kind.clone(), cx)))
+            },
+        ))
     }
 
     /// Ctrl Shift `: a new shell, as a tab in the bottom dock.
@@ -988,6 +1085,7 @@ impl Workspace {
                 .into(),
             // An agent tab is named after its first prompt.
             TabKind::Agent => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Agent".into()),
+            TabKind::Agents => "Agents".into(),
             // A shell may title its tab (the running command, the folder).
             TabKind::Terminal => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Terminal".into()),
             // A viewer names its tab; until then, the file name.
@@ -1584,6 +1682,15 @@ impl Workspace {
                     .child(title),
             )
             .child(div().flex_1())
+            .children(cx.try_global::<AccountLimits>().map(|AccountLimits(l)| {
+                let percent = |w: &Option<scroll_agent::LimitWindow>| w.as_ref().map(|w| w.utilization * 100.);
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .text_size(px(12.))
+                    .child(agent_view::gauge(t, "5h", percent(&l.five_hour)))
+                    .child(agent_view::gauge(t, "Week", percent(&l.seven_day)))
+            }))
             .child(self.render_theme_switch(cx))
             .map(|d| match self.settings_problems.first() {
                 // A settings problem says so, and opens the file on click.
@@ -2160,8 +2267,7 @@ impl Render for Workspace {
             let focus = editor.read(cx).focus_handle();
             window.focus(&focus, cx);
         }
-        if std::mem::take(&mut self.focus_agent)
-            && let Some(tab) = shown.panes[&shown.dock_pane(DockSide::Right)].active_tab()
+        if let Some(tab) = self.focus_agent.take()
             && let Some(Item::Agent(view)) = self.items.get(&tab)
         {
             let focus = view.read(cx).input_focus(cx);
@@ -2175,9 +2281,24 @@ impl Render for Workspace {
             window.focus(&focus, cx);
         }
         let active_file = self.active_file();
+        let agents: Vec<OpenAgent> = shown
+            .tabs
+            .iter()
+            .filter(|(_, k)| **k == TabKind::Agent)
+            .map(|(&tab, kind)| OpenAgent {
+                tab,
+                title: self.tab_title(tab, kind),
+                session: match self.items.get(&tab) {
+                    Some(Item::Agent(v)) => v.read(cx).session_id().map(str::to_string),
+                    _ => None,
+                },
+            })
+            .collect();
         for item in self.items.values() {
-            if let Item::Tree(tree) = item {
-                tree.update(cx, |tree, cx| tree.set_selected(active_file.clone(), cx));
+            match item {
+                Item::Tree(tree) => tree.update(cx, |tree, cx| tree.set_selected(active_file.clone(), cx)),
+                Item::Sessions(view) => view.update(cx, |view, cx| view.set_open(agents.clone(), cx)),
+                _ => {}
             }
         }
         for side in DockSide::ALL {
@@ -2216,12 +2337,12 @@ impl Render for Workspace {
             .font_family(fonts::UI)
             .line_height(relative(1.4))
             .child(self.render_titlebar(cx))
-            .child(
+            .child(div().flex_1().min_h_0().flex().child(self.render_activity_bar(cx)).child(
                 div()
                     .id("main")
                     .relative()
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
                     .flex()
                     .px(px(metrics::PANEL_GAP))
                     .pb(px(metrics::PANEL_GAP))
@@ -2245,7 +2366,7 @@ impl Render for Workspace {
                     .children(self.render_dock(&shown, DockSide::Right, window, cx))
                     .when(dragging, |d| d.children(self.render_edge_hints(&shown)))
                     .children(self.render_ghost()),
-            )
+            ))
             .children(self.render_menus(cx))
     }
 }

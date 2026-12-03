@@ -5,6 +5,7 @@
 //! Protocol notes from the spike: Stele
 //! `project/scroll/architecture/claude-backend-spike-results`.
 
+pub mod history;
 mod protocol;
 mod tools;
 

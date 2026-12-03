@@ -3,7 +3,12 @@
 //! agent-sessions-are-tabs, agents-over-acp). The session starts with the
 //! first prompt and ends when the tab closes.
 
-use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant, SystemTime},
+};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter, ExternalPaths,
@@ -12,7 +17,11 @@ use gpui::{
 };
 use scroll_agent::{
     AgentEvent, AgentSession, Attachment, AttachmentContent, FileEdit, PermissionDecision, RateLimits, TaskInfo,
-    claude::{ClaudeConfig, ClaudeSession},
+    TokenUsage,
+    claude::{
+        ClaudeConfig, ClaudeSession,
+        history::{self, Replay},
+    },
 };
 use scroll_ui::{
     Theme,
@@ -38,6 +47,17 @@ pub struct AgentSettings {
     /// The permission mode a new agent starts in: `"default"` (ask),
     /// `"auto"` or `"plan"`; any other value is ignored. Unset: Claude Code's own default.
     pub permission_mode: Option<String>,
+    /// Where new and reopened agents open: `"right_dock"`, or `"split"`
+    /// (a pane split off the editor area, shared by later agents).
+    pub open_in: OpenIn,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenIn {
+    #[default]
+    RightDock,
+    Split,
 }
 
 impl scroll_core::settings::Settings for AgentSettings {
@@ -78,6 +98,38 @@ impl Module for AgentModule {
 struct AgentViews(Vec<WeakEntity<AgentView>>);
 
 impl gpui::Global for AgentViews {}
+
+/// The plan's limit windows: the account's, whichever session saw them last.
+/// The title bar shows them.
+pub struct AccountLimits(pub RateLimits);
+
+impl gpui::Global for AccountLimits {}
+
+/// The prompt cache's default lifetime; requests can ask for an hour.
+const CACHE_TTL_DEFAULT: Duration = Duration::from_secs(300);
+
+/// A labelled bar for a percentage; "–" while unknown.
+pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
+    let v = value.unwrap_or(0.).clamp(0., 100.);
+    let color: Hsla = if v >= 80. { t.warning } else { t.text_muted };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(div().text_color(t.text_faint).child(label))
+        .child(
+            div()
+                .w(px(30.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(t.card)
+                .child(div().h_full().rounded_full().w(px(30. * v as f32 / 100.)).bg(color)),
+        )
+        .child(div().text_color(t.text_muted).child(match value {
+            Some(v) => format!("{v:.0}\u{202f}%"),
+            None => "–".into(),
+        }))
+}
 
 fn focused(window: &Window, cx: &mut App) -> Option<Entity<AgentView>> {
     let all = &mut cx.default_global::<AgentViews>().0;
@@ -216,6 +268,8 @@ pub struct AgentView {
     root: PathBuf,
     session: Option<ClaudeSession>,
     session_id: Option<String>,
+    /// A stored session this tab reopened: the next prompt resumes it.
+    resume: Option<String>,
     model: Option<SharedString>,
     /// The permission mode: as the session reports it, or as chosen before it
     /// starts. `None`: Claude Code's default, not yet reported.
@@ -242,7 +296,15 @@ pub struct AgentView {
     _clock: Option<gpui::Task<()>>,
     cost_usd: f64,
     context_percent: Option<f64>,
-    limits: RateLimits,
+    /// The main thread's last request: how the prompt cache served it, when,
+    /// and how long what it cached lives.
+    last_usage: Option<TokenUsage>,
+    last_request: Option<Instant>,
+    cache_ttl: Duration,
+    /// Redraws once a minute while the cache is warm, for the time left.
+    _cache_clock: Option<gpui::Task<()>>,
+    /// How many times the conversation was compacted.
+    compactions: u32,
     /// The prompt: the same text field as a file tab, in prompt mode.
     prompt: Entity<Editor>,
     /// Files pasted or dropped on the prompt, sent with it.
@@ -295,6 +357,7 @@ impl AgentView {
             root,
             session: None,
             session_id: None,
+            resume: None,
             model: None,
             // Only the cycled modes: a project's .scroll/settings.json, which a cloned
             // repo can ship, must not start an agent in bypassPermissions or dontAsk.
@@ -313,7 +376,11 @@ impl AgentView {
             _clock: None,
             cost_usd: 0.,
             context_percent: None,
-            limits: RateLimits::default(),
+            last_usage: None,
+            last_request: None,
+            cache_ttl: CACHE_TTL_DEFAULT,
+            _cache_clock: None,
+            compactions: 0,
             prompt,
             attachments: Vec::new(),
             _prompt_events: prompt_events,
@@ -329,6 +396,53 @@ impl AgentView {
 
     pub fn input_focus(&self, cx: &App) -> FocusHandle {
         self.prompt.read(cx).focus_handle()
+    }
+
+    /// The Claude Code session this tab shows, running or reopened.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref().or(self.resume.as_deref())
+    }
+
+    /// Shows stored session `id`'s transcript; the next prompt resumes it.
+    pub fn reopen(&mut self, id: String, cx: &mut Context<Self>) {
+        self.resume = Some(id.clone());
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let (replay, modified) = cx.background_spawn(async move { history::replay(&root, &id) }).await;
+            this.update(cx, |this, cx| {
+                for r in replay {
+                    match r {
+                        Replay::Prompt(text) => {
+                            if !this.entries.iter().any(|e| matches!(e.kind, EntryKind::User(..))) {
+                                cx.emit(AgentViewEvent::Titled(text.clone().into()));
+                            }
+                            this.push(None, EntryKind::User(text.into(), Vec::new()));
+                        }
+                        Replay::Event(e) => this.on_event(e, cx),
+                    }
+                }
+                // The cache dates from the session's last write, not from now.
+                let age = SystemTime::now().duration_since(modified).unwrap_or_default();
+                this.last_request = this.last_request.and(Instant::now().checked_sub(age));
+                // Replayed, not live: nothing runs and every reply shows whole.
+                this.busy = false;
+                this.busy_since = None;
+                this._clock = None;
+                this.streaming.clear();
+                for e in &mut this.entries {
+                    match &mut e.kind {
+                        EntryKind::Assistant { text, reveal, .. } => reveal.finish(text.len()),
+                        EntryKind::Tool { state: state @ ToolState::Running, .. } => *state = ToolState::Done,
+                        _ => {}
+                    }
+                }
+                this.follow = true;
+                this.measure = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn push(&mut self, parent: Option<String>, kind: EntryKind) -> usize {
@@ -347,6 +461,7 @@ impl AgentView {
         }
         let mut config = ClaudeConfig::new(self.root.clone());
         config.permission_mode = self.mode.clone();
+        config.resume = self.resume.take();
         let (session, events) = ClaudeSession::spawn(config)?;
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -408,6 +523,30 @@ impl AgentView {
         self.follow = true;
         self.measure = true;
         cx.notify();
+    }
+
+    /// How long the prompt cache stays warm, if it is.
+    fn cache_left(&self) -> Option<Duration> {
+        let left = self.cache_ttl.checked_sub(self.last_request?.elapsed())?;
+        (!left.is_zero()).then_some(left)
+    }
+
+    /// Redraws once a minute until the cache goes cold.
+    fn watch_cache(&mut self, cx: &mut Context<Self>) {
+        self._cache_clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                let warm = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.cache_left().is_some()
+                    })
+                    .unwrap_or(false);
+                if !warm {
+                    break;
+                }
+            }
+        }));
     }
 
     /// A turn started: time it, redrawing once a second for the elapsed time
@@ -874,17 +1013,33 @@ impl AgentView {
                 }
             }
             AgentEvent::BackgroundTasks(tasks) => self.background = tasks,
-            AgentEvent::RateLimits(l) => self.limits = l,
+            AgentEvent::RateLimits(l) => cx.set_global(AccountLimits(l)),
             AgentEvent::PlanUsage(u) => {
                 // Fill the gauges before the first push arrives.
+                let mut limits = cx.try_global::<AccountLimits>().map(|l| l.0.clone()).unwrap_or_default();
                 for l in u.limits {
                     let w = Some(scroll_agent::LimitWindow { utilization: l.percent / 100., resets_at: None, status: l.severity });
                     match l.kind.as_str() {
-                        "session" if self.limits.five_hour.is_none() => self.limits.five_hour = w,
-                        "weekly_all" if self.limits.seven_day.is_none() => self.limits.seven_day = w,
+                        "session" if limits.five_hour.is_none() => limits.five_hour = w,
+                        "weekly_all" if limits.seven_day.is_none() => limits.seven_day = w,
                         _ => {}
                     }
                 }
+                cx.set_global(AccountLimits(limits));
+            }
+            AgentEvent::Usage { usage, parent: None } => {
+                if let Some(ttl_1h) = usage.ttl_1h {
+                    self.cache_ttl = if ttl_1h { Duration::from_secs(3600) } else { CACHE_TTL_DEFAULT };
+                }
+                self.last_usage = Some(usage);
+                self.last_request = Some(Instant::now());
+                self.watch_cache(cx);
+            }
+            AgentEvent::Usage { .. } => {}
+            AgentEvent::Compacted { trigger, pre_tokens } => {
+                self.compactions += 1;
+                let how = if trigger == "manual" { "Compacted" } else { "Auto-compacted" };
+                self.push(None, EntryKind::Notice(format!("{how} the conversation ({}k tokens before)", pre_tokens / 1000).into()));
             }
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
             AgentEvent::PermissionMode(m) => self.mode = Some(m),
@@ -962,27 +1117,25 @@ impl AgentView {
                 (n, r) => format!("Agents · {r}/{n} running"),
             })
             .on_click(cx.listener(|this, _, window, cx| this.open_graph(window, cx)));
-        let gauge = |label: &'static str, value: Option<f64>| {
-            let v = value.unwrap_or(0.).clamp(0., 100.);
-            let color: Hsla = if v >= 80. { t.warning } else { t.text_muted };
+        // Warm: the next prompt reads the conversation from the cache; cold: it pays for all of it again.
+        let cache = self.last_usage.map(|u| {
+            let (text, color) = match self.cache_left() {
+                Some(left) => (format!("warm {}m · {:.0}\u{202f}% hit", left.as_secs().div_ceil(60), u.hit_rate() * 100.), t.text_muted),
+                None => ("cold".to_string(), t.warning),
+            };
             div()
                 .flex()
-                .items_center()
                 .gap(px(5.))
-                .child(div().text_color(t.text_faint).child(label))
-                .child(
-                    div()
-                        .w(px(30.))
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(t.card)
-                        .child(div().h_full().rounded_full().w(px(30. * v as f32 / 100.)).bg(color)),
-                )
-                .child(div().text_color(t.text_muted).child(match value {
-                    Some(v) => format!("{v:.0}\u{202f}%"),
-                    None => "–".into(),
-                }))
-        };
+                .child(div().text_color(t.text_faint).child("Cache"))
+                .child(div().text_color(color).child(text))
+        });
+        let compacted = (self.compactions > 0).then(|| {
+            div()
+                .flex()
+                .gap(px(5.))
+                .child(div().text_color(t.text_faint).child("Compacted"))
+                .child(div().text_color(t.text_muted).child(format!("×{}", self.compactions)))
+        });
         div()
             .flex_none()
             .flex()
@@ -1004,9 +1157,9 @@ impl AgentView {
             .child(mode)
             .child(agents)
             .child(div().flex_1())
-            .child(gauge("Context", self.context_percent))
-            .child(gauge("5h", self.limits.five_hour.as_ref().map(|w| w.utilization * 100.)))
-            .child(gauge("Week", self.limits.seven_day.as_ref().map(|w| w.utilization * 100.)))
+            .children(compacted)
+            .children(cache)
+            .child(gauge(t, "Context", self.context_percent))
     }
 
     /// A run of tool calls between replies, as one quiet line: what runs now,

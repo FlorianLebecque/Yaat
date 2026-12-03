@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     AgentEvent, Attachment, AttachmentContent, LimitWindow, PlanLimit, PlanUsage, RateLimits,
-    SessionInfo, TaskFinished, TaskInfo, TaskProgress, TaskStarted, TurnResult,
+    SessionInfo, TaskFinished, TaskInfo, TaskProgress, TaskStarted, TokenUsage, TurnResult,
 };
 
 /// A user message's content: the text alone, or the files as content blocks
@@ -91,11 +91,18 @@ pub(crate) fn to_events(m: &Value) -> Vec<AgentEvent> {
         }
         // Lifecycle detail already covered by task_notification; token estimates while thinking.
         ("system", "task_updated") | ("system", "thinking_tokens") => vec![],
-        ("assistant", _) => m["message"]["content"]
-            .as_array()
+        // Stream-json says compact_metadata, stored sessions compactMetadata.
+        ("system", "compact_boundary") => {
+            let meta = if m["compact_metadata"].is_object() { &m["compact_metadata"] } else { &m["compactMetadata"] };
+            vec![AgentEvent::Compacted {
+                trigger: s(&meta["trigger"]),
+                pre_tokens: meta["pre_tokens"].as_u64().or(meta["preTokens"].as_u64()).unwrap_or(0),
+            }]
+        }
+        ("assistant", _) => usage(&m["message"]["usage"])
+            .map(|usage| AgentEvent::Usage { usage, parent: parent.clone() })
             .into_iter()
-            .flatten()
-            .filter_map(|c| match c["type"].as_str()? {
+            .chain(m["message"]["content"].as_array().into_iter().flatten().filter_map(|c| match c["type"].as_str()? {
                 "text" => Some(AgentEvent::Text { text: s(&c["text"]), parent: parent.clone() }),
                 "thinking" | "redacted_thinking" => Some(AgentEvent::Thinking { parent: parent.clone() }),
                 "tool_use" => Some(AgentEvent::ToolCall {
@@ -105,7 +112,7 @@ pub(crate) fn to_events(m: &Value) -> Vec<AgentEvent> {
                     parent: parent.clone(),
                 }),
                 _ => None,
-            })
+            }))
             .collect(),
         ("user", _) => m["message"]["content"]
             .as_array()
@@ -147,6 +154,14 @@ pub(crate) fn to_events(m: &Value) -> Vec<AgentEvent> {
         }
         _ => vec![AgentEvent::Other(m.clone())],
     }
+}
+
+/// An assistant message's `usage`, if it has one.
+fn usage(u: &Value) -> Option<TokenUsage> {
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    let cache_write = n(&u["cache_creation_input_tokens"]);
+    let ttl_1h = (cache_write > 0).then(|| n(&u["cache_creation"]["ephemeral_1h_input_tokens"]) > 0);
+    u.is_object().then(|| TokenUsage { input: n(&u["input_tokens"]), cache_read: n(&u["cache_read_input_tokens"]), cache_write, ttl_1h })
 }
 
 fn task_info(m: &Value) -> TaskInfo {
@@ -233,6 +248,22 @@ pub(crate) fn context_usage(r: &Value) -> AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_and_compaction() {
+        let m = json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[],"usage":{
+            "input_tokens":2,"cache_read_input_tokens":90,"cache_creation_input_tokens":8,
+            "cache_creation":{"ephemeral_1h_input_tokens":8,"ephemeral_5m_input_tokens":0}}}});
+        let AgentEvent::Usage { usage, parent: None } = &to_events(&m)[0] else { panic!() };
+        assert_eq!(*usage, TokenUsage { input: 2, cache_read: 90, cache_write: 8, ttl_1h: Some(true) });
+        assert_eq!(usage.hit_rate(), 0.9);
+        for m in [
+            json!({"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":500}}),
+            json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":500}}),
+        ] {
+            assert_eq!(to_events(&m), [AgentEvent::Compacted { trigger: "auto".into(), pre_tokens: 500 }]);
+        }
+    }
 
     #[test]
     fn attachments_go_before_the_text() {

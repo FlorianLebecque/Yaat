@@ -41,6 +41,11 @@ pub enum AgentEvent {
     PlanUsage(PlanUsage),
     /// Answer to `AgentSession::request_context_usage`.
     ContextUsage { total_tokens: u64, max_tokens: u64, percent: f64 },
+    /// The tokens of one model request, from its assistant message.
+    Usage { usage: TokenUsage, parent: Option<String> },
+    /// The conversation was summarised to free context: `trigger` is `auto`
+    /// or `manual`, `pre_tokens` the context before.
+    Compacted { trigger: String, pre_tokens: u64 },
     /// A transient state such as "compacting"; `None` when it ends.
     Status(Option<String>),
     /// A line the agent process wrote to stderr.
@@ -156,6 +161,28 @@ pub struct TaskFinished {
     pub status: String,
     pub summary: Option<String>,
     pub output_file: Option<PathBuf>,
+}
+
+/// One request's input, by how the prompt cache served it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TokenUsage {
+    /// Not cached at all.
+    pub input: u64,
+    /// Read from the cache (warm).
+    pub cache_read: u64,
+    /// Written to the cache (cold, or new since the last request).
+    pub cache_write: u64,
+    /// The cache entry written lives an hour (`Some(false)`: five minutes;
+    /// `None`: nothing written, the lifetime is unchanged).
+    pub ttl_1h: Option<bool>,
+}
+
+impl TokenUsage {
+    /// The share of the prompt read from the cache, 0 to 1.
+    pub fn hit_rate(&self) -> f64 {
+        let total = self.input + self.cache_read + self.cache_write;
+        if total == 0 { 0. } else { self.cache_read as f64 / total as f64 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

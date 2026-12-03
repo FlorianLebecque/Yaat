@@ -94,6 +94,9 @@ fn main() -> anyhow::Result<()> {
                 session.shutdown();
             }
             AgentEvent::Status(s) => println!("· status {}", s.as_deref().unwrap_or("idle")),
+            AgentEvent::Usage { usage, parent: None } => println!("· cache {:.0}% hit", usage.hit_rate() * 100.),
+            AgentEvent::Usage { .. } => {}
+            AgentEvent::Compacted { trigger, pre_tokens } => println!("· compacted ({trigger}, {pre_tokens} tokens before)"),
             AgentEvent::PermissionMode(m) => println!("· mode {m}"),
             AgentEvent::PermissionCancelled { request_id } => println!("? cancelled {request_id}"),
             AgentEvent::Log(l) => eprintln!("log: {l}"),

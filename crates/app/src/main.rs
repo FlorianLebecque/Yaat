@@ -7,6 +7,7 @@ mod editor;
 mod file_tree;
 mod layout;
 mod registry;
+mod sessions_view;
 mod settings;
 mod markdown;
 mod markdown_view;
