@@ -1,4 +1,5 @@
 mod agent_view;
+mod buffers;
 mod editor;
 mod file_tree;
 mod layout;

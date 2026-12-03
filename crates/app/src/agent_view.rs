@@ -23,7 +23,6 @@ use serde_json::Value;
 /// What the workspace needs to hear from an agent tab.
 pub enum AgentViewEvent {
     /// The agent wrote a file; it is on disk already.
-    #[allow(dead_code)] // `session` keys the review once agent edits reach buffers.
     FileEdited { session: String, edit: FileEdit },
     /// The tab's title: the session's first prompt.
     Titled(SharedString),

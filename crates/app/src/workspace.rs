@@ -31,6 +31,7 @@ use scroll_ui::{
 
 use crate::{
     agent_view::{AgentView, AgentViewEvent},
+    buffers::FileBuffer,
     editor::Editor,
     file_tree::{FileTreeEvent, FileTreeView},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
@@ -228,6 +229,8 @@ pub struct Workspace {
     items: HashMap<TabId, Item>,
     /// Agent tab titles: the session's first prompt, shortened.
     agent_titles: HashMap<TabId, SharedString>,
+    /// Open files, shared by their editor tabs and agent writes.
+    buffers: HashMap<PathBuf, Entity<FileBuffer>>,
     /// Focus the prompt of the right dock's active agent on the next frame.
     focus_agent: bool,
     subscriptions: HashMap<TabId, Subscription>,
@@ -288,6 +291,7 @@ impl Workspace {
             layout,
             items: HashMap::new(),
             agent_titles: HashMap::new(),
+            buffers: HashMap::new(),
             focus_agent: false,
             subscriptions: HashMap::new(),
             docks,
@@ -351,13 +355,14 @@ impl Workspace {
             }
             TabKind::File(relative) => {
                 let path = self.root.join(relative);
-                Item::Editor(cx.new(|cx| Editor::new(path, theme, cx)))
+                let buffer = self.buffers.entry(path.clone()).or_insert_with(|| cx.new(|_| FileBuffer::load(&path))).clone();
+                Item::Editor(cx.new(|cx| Editor::new(buffer, theme, cx)))
             }
             TabKind::Agent => {
                 let root = self.root.clone();
                 let view = cx.new(|cx| AgentView::new(root, theme, cx));
                 let sub = cx.subscribe(&view, move |this, _, event, cx| match event {
-                    AgentViewEvent::FileEdited { edit, .. } => this.on_agent_edit(&edit.path, cx),
+                    AgentViewEvent::FileEdited { session, edit } => this.on_agent_edit(session, edit, cx),
                     AgentViewEvent::Titled(title) => {
                         let line = title.lines().next().unwrap_or("");
                         let short: String = line.chars().take(24).collect();
@@ -432,12 +437,25 @@ impl Workspace {
         self.changed(cx);
     }
 
-    /// An agent wrote a file: an open tab of it reloads and flashes.
-    fn on_agent_edit(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let relative = path.strip_prefix(&self.root).unwrap_or(path).to_path_buf();
+    /// An agent wrote a file (already on disk): it becomes that session's
+    /// change in the file's buffer, shown for review in any open tab of it.
+    fn on_agent_edit(&mut self, session: &str, edit: &scroll_agent::FileEdit, cx: &mut Context<Self>) {
+        let before = edit.before.as_deref();
+        let buffer = self
+            .buffers
+            .entry(edit.path.clone())
+            .or_insert_with(|| cx.new(|_| FileBuffer::before_agent_write(&edit.path, before)))
+            .clone();
+        buffer.update(cx, |f, cx| {
+            if let Err(e) = f.apply_agent_write(session, before, &edit.after) {
+                // Overlaps unsaved changes here: those stay; the agent's
+                // version is on disk until the user saves over it.
+                eprintln!("scroll: agent write to {} not merged: {e}", edit.path.display());
+            }
+            cx.notify();
+        });
+        let relative = edit.path.strip_prefix(&self.root).unwrap_or(&edit.path).to_path_buf();
         if let Some(tab) = self.layout.find_tab(&TabKind::File(relative)) {
-            // Rebuilt from disk on the next render.
-            self.items.remove(&tab);
             self.origin = Origin::Agent;
             self.flash(Flash::Tab(tab));
         }
