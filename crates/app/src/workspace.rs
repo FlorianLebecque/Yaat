@@ -828,16 +828,22 @@ impl Workspace {
             && l.pane_of(tab).is_some_and(|p| l.dock_of(p) == Some(DockSide::Left) && l.panes[&p].active_tab() == Some(tab))
     }
 
-    /// An activity bar icon: shows its view's tab wherever it is, adding it
-    /// to the left dock if there is none; on the tab the left dock already
-    /// shows, hides the dock.
+    /// An activity bar icon: shows its view's tab wherever it is; with none,
+    /// adds it to the left dock, split below what the dock holds so both
+    /// show. On the tab the left dock already shows, hides the dock.
     fn show_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
-        match self.layout.find_tab(&kind) {
-            Some(tab) if self.shown_in_left_dock(tab) => self.layout.left.open = false,
-            Some(tab) => self.layout.activate(tab),
+        let found = self.layout.find_tab(&kind);
+        let shown = found.is_some_and(|tab| self.shown_in_left_dock(tab));
+        let l = &mut self.layout;
+        match found {
+            Some(_) if shown => l.left.open = false,
+            Some(tab) => l.activate(tab),
             None => {
-                let tab = self.layout.add_tab(kind, self.layout.dock_pane(DockSide::Left));
-                self.layout.activate(tab);
+                let pane = *l.panes_in(Region::Dock(DockSide::Left)).last().expect("a dock keeps a pane");
+                let tab = l.add_tab(kind, pane);
+                // A pane with only this tab (an empty dock) refuses the split and keeps it.
+                l.move_tab(tab, Target::Split { pane, edge: Edge::Bottom });
+                l.activate(tab);
             }
         }
         self.changed(cx);

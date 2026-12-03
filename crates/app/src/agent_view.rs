@@ -108,6 +108,26 @@ impl gpui::Global for AccountLimits {}
 /// The prompt cache's default lifetime; requests can ask for an hour.
 const CACHE_TTL_DEFAULT: Duration = Duration::from_secs(300);
 
+// The prompt's icons: Lucide `paperclip`, `arrow-up` and a stop square (ISC).
+const ATTACH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg>"#;
+const SEND: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>"#;
+const STOP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>"#;
+
+/// A round icon button, `bg` filled or bare.
+fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla, bg: Option<Hsla>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .when_some(bg, |d, bg| d.bg(bg))
+        .child(gpui::svg().data(icon).size(px(15.)).text_color(color))
+}
+
 /// A labelled bar for a percentage; "–" while unknown.
 pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
     let v = value.unwrap_or(0.).clamp(0., 100.);
@@ -1689,25 +1709,45 @@ impl AgentView {
                     .drag_over::<ExternalPaths>(move |d, _, _, _| d.border_color(t.accent))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_paths(paths.paths(), cx)))
                     .when(!files.is_empty(), |d| d.child(div().pt(px(8.)).child(self.render_files(files.into_iter(), Some("unattach"), cx))))
-                    .child(self.prompt.clone()),
+                    .child(self.prompt.clone())
+                    // Attach on the left; stop (while a turn runs) and send on the right.
+                    // Sending during a turn queues the prompt; stop interrupts the turn.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .pb(px(6.))
+                            .child(
+                                icon_button("attach", ATTACH, t.text_muted, None)
+                                    .hover(|d| d.bg(t.card_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                            )
+                            .child(div().flex_1())
+                            .when(self.busy, |d| {
+                                d.child(
+                                    icon_button("stop", STOP, t.text, None)
+                                        .hover(|d| d.bg(t.card_hover))
+                                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                                )
+                            })
+                            .child(
+                                icon_button("send", SEND, t.text, Some(t.accent_fill_strong))
+                                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                            ),
+                    ),
             )
-            .when(self.busy, |d| {
-                d.child(
-                    div()
-                        .id("stop")
-                        .flex_none()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(metrics::ROW_RADIUS))
-                        .cursor_pointer()
-                        .bg(t.card)
-                        .hover(|d| d.bg(t.card_hover))
-                        .text_size(px(fonts::SECONDARY))
-                        .text_color(t.text)
-                        .child("Stop")
-                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                )
-            })
+    }
+
+    /// The attach button: files from a picker, attached like dropped ones.
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                this.update(cx, |this, cx| this.attach_paths(&paths, cx)).ok();
+            }
+        })
+        .detach();
     }
 }
 
