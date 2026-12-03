@@ -47,6 +47,9 @@ pub const TEXT_IN: Duration = Duration::from_millis(240);
 /// Exponential approach decelerates and never overshoots, like emphDecel.
 pub const GLIDE_TAU: f32 = 0.06;
 
+/// The caret's glide: quicker than layout, so typing never trails.
+pub const CARET_TAU: f32 = 0.03;
+
 /// A value that eases toward a target, frame by frame. For things whose
 /// target can change mid-flight (pane rects, tab slots), where a fixed-length
 /// `Animation` would restart and stutter.
