@@ -149,6 +149,15 @@ impl Module for WorkspaceModule {
         .when("resource.path");
         r.menu_command("file_tree.entry", "file.open").group("1_open").order(0).when("!resource.is_dir");
         r.menu_command("file_tree.entry", "file.open_to_side").group("1_open").order(1).when("!resource.is_dir");
+
+        // Open With (Stele: project/scroll/architecture/viewer-tabs): the text
+        // editor, then each viewer registered for the file (`Registry::viewer`).
+        r.command("file.open_in_editor", "Text Editor", |w, _, cx| w.open_target_with(Some(""), cx))
+            .when("resource.path && !resource.is_dir");
+        r.menu_command(registry::OPEN_WITH, "file.open_in_editor").group("1_editor");
+        r.submenu("file_tree.entry", registry::OPEN_WITH, "Open With").group("1_open").order(2);
+        r.submenu("tab", registry::OPEN_WITH, "Open With").group("0_open");
+        r.submenu("editor", registry::OPEN_WITH, "Open With").group("0_open");
         r.menu_command("file_tree.entry", "file.reveal_in_file_manager").group("2_reveal");
         r.menu_command("file_tree.entry", "file.copy_path").group("3_path").order(0);
         r.menu_command("file_tree.entry", "file.copy_relative_path").group("3_path").order(1);
