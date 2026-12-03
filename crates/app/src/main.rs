@@ -19,6 +19,7 @@ use gpui::{
     WindowDecorations, WindowOptions, prelude::*, px, size,
 };
 
+use agent_view::AgentModule;
 use appearance::AppearanceModule;
 use c4_view::C4Module;
 use markdown_view::MarkdownModule;
@@ -32,7 +33,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule],
             settings::user_path().as_deref(),
             cx,
         );

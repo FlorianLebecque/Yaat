@@ -8,7 +8,7 @@ use std::{collections::HashMap, path::PathBuf, time::Instant};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
     FocusHandle, FontWeight, Hsla, ScrollHandle, ScrollEvent, SharedString,
-    Subscription, Window, div, point, prelude::*, px,
+    Subscription, WeakEntity, Window, div, point, prelude::*, px,
 };
 use scroll_agent::{
     AgentEvent, AgentSession, FileEdit, PermissionDecision, RateLimits, TaskInfo,
@@ -19,13 +19,72 @@ use scroll_ui::{
     motion::{self, Reveal},
     theme::{fonts, metrics},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
+    registry::{self, Module, Registry},
 };
 use scroll_core::markdown::{self as md, Doc};
+
+/// `"agent"` settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    /// The permission mode a new agent starts in: `"default"` (ask),
+    /// `"auto"` or `"plan"`. Unset: Claude Code's own default.
+    pub permission_mode: Option<String>,
+}
+
+impl scroll_core::settings::Settings for AgentSettings {
+    const NAMESPACE: &'static str = "agent";
+}
+
+pub struct AgentModule;
+
+impl Module for AgentModule {
+    fn register(&self, r: &mut Registry) {
+        r.settings::<AgentSettings>();
+        r.command("agent.cycle_permission_mode", "Switch Permission Mode", |_, window, cx| {
+            if let Some(view) = focused(window, cx) {
+                view.update(cx, |v, cx| v.cycle_mode(cx));
+            }
+        })
+        .key("shift-tab")
+        .key_context("Agent");
+    }
+}
+
+/// Every agent view, to find the focused one for a command.
+#[derive(Default)]
+struct AgentViews(Vec<WeakEntity<AgentView>>);
+
+impl gpui::Global for AgentViews {}
+
+fn focused(window: &Window, cx: &mut App) -> Option<Entity<AgentView>> {
+    let all = &mut cx.default_global::<AgentViews>().0;
+    all.retain(|v| v.upgrade().is_some());
+    let live: Vec<_> = all.iter().filter_map(WeakEntity::upgrade).collect();
+    live.into_iter().find(|v| v.read(cx).prompt.read(cx).focus_handle().is_focused(window))
+}
+
+/// The modes `shift-tab` cycles through, in order. Accept-edits is left out:
+/// Scroll's edit tools are always allowed, and reviewed afterwards.
+const MODES: [&str; 3] = ["default", "auto", "plan"];
+
+fn mode_label(mode: &str) -> String {
+    match mode {
+        "default" => "Ask".into(),
+        "auto" => "Auto".into(),
+        "plan" => "Plan".into(),
+        "acceptEdits" => "Accept edits".into(),
+        "bypassPermissions" => "Bypass".into(),
+        "dontAsk" => "Don't ask".into(),
+        m => m.into(),
+    }
+}
 
 /// What the workspace needs to hear from an agent tab.
 pub enum AgentViewEvent {
@@ -46,6 +105,7 @@ enum ToolState {
 enum PermState {
     Pending,
     Allowed,
+    AlwaysAllowed,
     Denied,
     Withdrawn,
 }
@@ -56,7 +116,8 @@ enum EntryKind {
     /// Rendered as Markdown; `doc` is parsed from `text` whenever it grows.
     Assistant { text: String, doc: Doc, reveal: Reveal },
     Tool { name: SharedString, summary: SharedString, state: ToolState, output: Option<SharedString> },
-    Permission { request_id: String, tool: SharedString, summary: SharedString, state: PermState },
+    /// `always`: the rules "Always" saves, joined; empty when none is offered.
+    Permission { request_id: String, tool: SharedString, summary: SharedString, always: SharedString, state: PermState },
     Edit { path: SharedString, added: usize, removed: usize },
     Notice(SharedString),
 }
@@ -73,6 +134,9 @@ pub struct AgentView {
     session: Option<ClaudeSession>,
     session_id: Option<String>,
     model: Option<SharedString>,
+    /// The permission mode: as the session reports it, or as chosen before it
+    /// starts. `None`: Claude Code's default, not yet reported.
+    mode: Option<String>,
     entries: Vec<Entry>,
     next_entry: u64,
     /// Entry index of each tool call, by tool-use id.
@@ -124,11 +188,14 @@ impl AgentView {
             EditorEvent::Cancel if this.busy => this.stop(cx),
             EditorEvent::Cancel => {}
         });
+        let me = cx.entity().downgrade();
+        cx.default_global::<AgentViews>().0.push(me);
         Self {
             root,
             session: None,
             session_id: None,
             model: None,
+            mode: registry::settings::<AgentSettings>(cx, None).permission_mode,
             entries: Vec::new(),
             next_entry: 0,
             tools: HashMap::new(),
@@ -168,7 +235,9 @@ impl AgentView {
         if let Some(s) = &self.session {
             return Ok(s.clone());
         }
-        let (session, events) = ClaudeSession::spawn(ClaudeConfig::new(self.root.clone()))?;
+        let mut config = ClaudeConfig::new(self.root.clone());
+        config.permission_mode = self.mode.clone();
+        let (session, events) = ClaudeSession::spawn(config)?;
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
@@ -209,19 +278,31 @@ impl AgentView {
         cx.notify();
     }
 
-    fn answer(&mut self, request_id: String, allow: bool, cx: &mut Context<Self>) {
+    /// `answer` is `Allowed`, `AlwaysAllowed` or `Denied`.
+    fn answer(&mut self, request_id: String, answer: PermState, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
-        let decision = if allow {
-            PermissionDecision::Allow { updated_input: None, always: false }
-        } else {
-            PermissionDecision::Deny { message: "The user declined this in Scroll.".into() }
+        let decision = match answer {
+            PermState::Denied => PermissionDecision::Deny { message: "The user declined this in Scroll.".into() },
+            a => PermissionDecision::Allow { updated_input: None, always: a == PermState::AlwaysAllowed },
         };
         if session.respond_permission(&request_id, decision).is_ok()
             && let Some(&ix) = self.permissions.get(&request_id)
             && let EntryKind::Permission { state, .. } = &mut self.entries[ix].kind
         {
-            *state = if allow { PermState::Allowed } else { PermState::Denied };
+            *state = answer;
         }
+        cx.notify();
+    }
+
+    /// Ask → Auto → Plan → Ask. Before the session starts, the choice is what it starts in.
+    fn cycle_mode(&mut self, cx: &mut Context<Self>) {
+        let at = self.mode.as_deref().and_then(|m| MODES.iter().position(|x| *x == m));
+        let next = MODES[at.map_or(0, |i| (i + 1) % MODES.len())].to_string();
+        if let Some(s) = &self.session {
+            let _ = s.set_permission_mode(&next);
+        }
+        // Shown at once; the session confirms with PermissionMode.
+        self.mode = Some(next);
         cx.notify();
     }
 
@@ -238,6 +319,9 @@ impl AgentView {
                 let first = self.session_id.is_none();
                 self.session_id = Some(info.session_id);
                 self.model = Some(info.model.into());
+                if !info.permission_mode.is_empty() {
+                    self.mode = Some(info.permission_mode);
+                }
                 if first && let Some(s) = &self.session {
                     let _ = s.request_usage();
                 }
@@ -301,6 +385,7 @@ impl AgentView {
                         request_id: p.request_id.clone(),
                         tool: tool_label(&p.tool_name).into(),
                         summary: summary.into(),
+                        always: p.always.join(", ").into(),
                         state: PermState::Pending,
                     },
                 );
@@ -353,7 +438,8 @@ impl AgentView {
                 }
             }
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
-            AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) | AgentEvent::PermissionMode(_) => {}
+            AgentEvent::PermissionMode(m) => self.mode = Some(m),
+            AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
             AgentEvent::Exited { code } => {
                 self.busy = false;
                 self.streaming.clear();
@@ -406,8 +492,18 @@ impl AgentView {
         }
     }
 
-    fn render_header(&self) -> impl IntoElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let mode = div()
+            .id("permission-mode")
+            .px(px(6.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .bg(t.card)
+            .hover(|d| d.bg(t.card_hover))
+            .text_color(if self.mode.as_deref() == Some("default") { t.text_muted } else { t.text })
+            .child(self.mode.as_deref().map_or_else(|| "Claude's default".into(), mode_label))
+            .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
         let gauge = |label: &'static str, value: Option<f64>| {
             let v = value.unwrap_or(0.).clamp(0., 100.);
             let color: Hsla = if v >= 80. { t.warning } else { t.text_muted };
@@ -447,6 +543,7 @@ impl AgentView {
                     .child(div().size(px(7.)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
                     .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| "Claude".into()))),
             )
+            .child(mode)
             .child(div().flex_1())
             .child(gauge("Context", self.context_percent))
             .child(gauge("5h", self.limits.five_hour.as_ref().map(|w| w.utilization * 100.)))
@@ -524,9 +621,9 @@ impl AgentView {
                 .child(div().flex_1())
                 .child(div().text_color(t.text_muted).child(format!("+{added} −{removed}")))
                 .into_any_element(),
-            EntryKind::Permission { request_id, tool, summary, state } => {
+            EntryKind::Permission { request_id, tool, summary, always, state } => {
                 let pending = *state == PermState::Pending;
-                let button = |id: &'static str, label: &'static str, primary: bool, allow: bool| {
+                let button = |id: &'static str, label: &'static str, primary: bool, answer: PermState| {
                     let request_id = request_id.clone();
                     div()
                         .id(ElementId::NamedInteger(id.into(), e.id))
@@ -538,11 +635,12 @@ impl AgentView {
                         .hover(|d| d.bg(if primary { t.accent_fill_strong } else { t.card_hover }))
                         .text_color(t.text)
                         .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), allow, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), answer, cx)))
                 };
                 let status = match state {
                     PermState::Pending => None,
                     PermState::Allowed => Some("Allowed"),
+                    PermState::AlwaysAllowed => Some("Always allowed"),
                     PermState::Denied => Some("Denied"),
                     PermState::Withdrawn => Some("Withdrawn"),
                 };
@@ -568,9 +666,15 @@ impl AgentView {
                         d.child(
                             div()
                                 .flex()
+                                .items_center()
                                 .gap(px(6.))
-                                .child(button("allow", "Allow", true, true))
-                                .child(button("deny", "Deny", false, false)),
+                                .child(button("allow", "Allow", true, PermState::Allowed))
+                                .when(!always.is_empty(), |d| d.child(button("always", "Always", false, PermState::AlwaysAllowed)))
+                                .child(button("deny", "Deny", false, PermState::Denied))
+                                // What "Always" saves.
+                                .when(!always.is_empty(), |d| {
+                                    d.child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_faint).child(always.clone()))
+                                }),
                         )
                     })
                     .into_any_element()
@@ -681,7 +785,8 @@ impl Render for AgentView {
             .flex_col()
             .font_family(fonts::UI)
             .text_size(px(fonts::BODY))
-            .child(self.render_header())
+            .key_context("Agent")
+            .child(self.render_header(cx))
             .child(
                 div()
                     .id("transcript")
