@@ -54,6 +54,20 @@ impl Module for AgentModule {
         })
         .key("shift-tab")
         .key_context("Agent");
+        // Answer the oldest waiting permission request without the mouse.
+        for (id, title, key, answer) in [
+            ("agent.allow", "Allow Tool Call", "alt-y", PermState::Allowed),
+            ("agent.always_allow", "Always Allow Tool Call", "alt-a", PermState::AlwaysAllowed),
+            ("agent.deny", "Deny Tool Call", "alt-n", PermState::Denied),
+        ] {
+            r.command(id, title, move |_, window, cx| {
+                if let Some(view) = focused(window, cx) {
+                    view.update(cx, |v, cx| v.answer_oldest(answer, cx));
+                }
+            })
+            .key(key)
+            .key_context("Agent");
+        }
     }
 }
 
@@ -292,6 +306,21 @@ impl AgentView {
             *state = answer;
         }
         cx.notify();
+    }
+
+    /// Answers the oldest pending request. "Always" falls back to a plain
+    /// allow when the request offers no rule to save.
+    fn answer_oldest(&mut self, answer: PermState, cx: &mut Context<Self>) {
+        let oldest = self.entries.iter().find_map(|e| match &e.kind {
+            EntryKind::Permission { request_id, always, state: PermState::Pending, .. } => {
+                Some((request_id.clone(), always.is_empty()))
+            }
+            _ => None,
+        });
+        if let Some((request_id, no_rule)) = oldest {
+            let answer = if answer == PermState::AlwaysAllowed && no_rule { PermState::Allowed } else { answer };
+            self.answer(request_id, answer, cx);
+        }
     }
 
     /// Ask → Auto → Plan → Ask. Before the session starts, the choice is what it starts in.
@@ -623,10 +652,13 @@ impl AgentView {
                 .into_any_element(),
             EntryKind::Permission { request_id, tool, summary, always, state } => {
                 let pending = *state == PermState::Pending;
-                let button = |id: &'static str, label: &'static str, primary: bool, answer: PermState| {
+                // `key`: its binding in AgentModule, shown as a hint.
+                let button = |id: &'static str, label: &'static str, key: &str, primary: bool, answer: PermState| {
                     let request_id = request_id.clone();
                     div()
                         .id(ElementId::NamedInteger(id.into(), e.id))
+                        .flex()
+                        .gap(px(6.))
                         .px(px(12.))
                         .py(px(4.))
                         .rounded(px(metrics::ROW_RADIUS - 2.))
@@ -635,6 +667,7 @@ impl AgentView {
                         .hover(|d| d.bg(if primary { t.accent_fill_strong } else { t.card_hover }))
                         .text_color(t.text)
                         .child(label)
+                        .child(div().text_color(t.text_faint).child(registry::pretty_keys(key)))
                         .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), answer, cx)))
                 };
                 let status = match state {
@@ -668,9 +701,9 @@ impl AgentView {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(button("allow", "Allow", true, PermState::Allowed))
-                                .when(!always.is_empty(), |d| d.child(button("always", "Always", false, PermState::AlwaysAllowed)))
-                                .child(button("deny", "Deny", false, PermState::Denied))
+                                .child(button("allow", "Allow", "alt-y", true, PermState::Allowed))
+                                .when(!always.is_empty(), |d| d.child(button("always", "Always", "alt-a", false, PermState::AlwaysAllowed)))
+                                .child(button("deny", "Deny", "alt-n", false, PermState::Denied))
                                 // What "Always" saves.
                                 .when(!always.is_empty(), |d| {
                                     d.child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_faint).child(always.clone()))
