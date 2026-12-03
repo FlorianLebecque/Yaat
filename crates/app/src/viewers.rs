@@ -14,8 +14,6 @@ use scroll_ui::Theme;
 /// What a viewer gets from the workspace that hosts it.
 #[derive(Clone)]
 pub struct ViewerHost {
-    /// The project root.
-    pub root: PathBuf,
     /// The file the tab shows, absolute.
     pub path: PathBuf,
     pub theme: Theme,
@@ -33,7 +31,6 @@ pub type Build = Rc<dyn Fn(ViewerHost, &mut App) -> AnyView>;
 
 pub struct Viewer {
     pub id: SharedString,
-    pub title: SharedString,
     /// Without the dot, lower case.
     pub extensions: Vec<String>,
     /// Opening one of these files picks this viewer over the text editor.
@@ -75,7 +72,6 @@ mod tests {
     fn viewer(id: &str, exts: &[&str], default: bool) -> Viewer {
         Viewer {
             id: id.to_string().into(),
-            title: id.to_string().into(),
             extensions: exts.iter().map(|e| e.to_string()).collect(),
             default,
             build: Rc::new(|_, _| unreachable!()),

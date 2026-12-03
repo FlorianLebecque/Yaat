@@ -600,7 +600,6 @@ impl Workspace {
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
                 let host = ViewerHost {
-                    root: self.root.clone(),
                     path: self.root.join(path),
                     theme,
                     set_title: Rc::new(move |title, cx| {

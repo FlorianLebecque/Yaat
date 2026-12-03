@@ -283,7 +283,6 @@ impl Registry {
     ) {
         let viewer = Viewer {
             id: id.to_string().into(),
-            title: title.to_string().into(),
             extensions: extensions.iter().map(|e| e.to_lowercase()).collect(),
             default,
             build: Rc::new(build),
