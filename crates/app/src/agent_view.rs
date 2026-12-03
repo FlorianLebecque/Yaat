@@ -487,6 +487,25 @@ impl AgentView {
         cx.notify();
     }
 
+    fn open_graph_at(&mut self, node: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_graph(window, cx);
+        self.graph = Some(Some(node));
+    }
+
+    /// The task a tool-call entry started, when it is a subagent.
+    fn subagent_at(&self, ix: usize) -> Option<usize> {
+        self.tasks.iter().position(|t| {
+            t.info.task_type == "local_agent" && t.tool_use_id.as_ref().and_then(|id| self.tools.get(id)) == Some(&ix)
+        })
+    }
+
+    /// Shown in the main transcript: the main thread, and every request that
+    /// waits for the user, whoever asked (a hidden one would block its subagent).
+    fn in_main(&self, ix: usize) -> bool {
+        let e = &self.entries[ix];
+        e.parent.is_none() || matches!(e.kind, EntryKind::Permission { .. } | EntryKind::Questions { .. })
+    }
+
     fn close_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.graph = None;
         window.focus(&self.prompt.read(cx).focus_handle(), cx);
@@ -937,6 +956,47 @@ impl AgentView {
             EntryKind::Notice(text) => {
                 div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(text.clone()).into_any_element()
             }
+            // A subagent's call: one card for all its work, which lives in its transcript.
+            EntryKind::Tool { .. } if let Some(ti) = self.subagent_at(ix) => {
+                let node = self.graph_nodes().swap_remove(ti + 1);
+                let dot = match node.state {
+                    agent_graph::NodeState::Running => t.accent,
+                    agent_graph::NodeState::Failed => t.warning,
+                    _ => t.text_faint,
+                };
+                div()
+                    .id(ElementId::NamedInteger("subagent-card".into(), e.id))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .bg(t.card)
+                    .border_1()
+                    .border_color(t.hairline)
+                    .text_size(px(fonts::SECONDARY))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.card_hover))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_graph_at(ti + 1, window, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                            .child(div().flex_none().text_color(t.text_faint).child(node.kind))
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(t.text).child(node.title))
+                            .child(div().flex_1())
+                            .children(node.stats.map(|s| div().flex_none().text_color(t.text_faint).child(s)))
+                            .child(div().flex_none().text_color(t.text_muted).child("Open")),
+                    )
+                    .children(node.detail.map(|d| {
+                        let first = d.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                        div().pl(px(13.)).truncate().text_color(t.text_muted).child(first)
+                    }))
+                    .into_any_element()
+            }
             EntryKind::Tool { name, summary, state, output } => {
                 let mark = match state {
                     ToolState::Running => div().size(px(6.)).rounded_full().bg(t.accent),
@@ -1265,7 +1325,8 @@ impl Render for AgentView {
         self.theme = *cx.global::<Theme>();
         self.animate(window, cx);
         let t = self.theme;
-        let entries: Vec<AnyElement> = (0..self.entries.len()).map(|ix| self.render_entry(ix, cx)).collect();
+        let entries: Vec<AnyElement> =
+            (0..self.entries.len()).filter(|&ix| self.in_main(ix)).map(|ix| self.render_entry(ix, cx)).collect();
         div()
             .size_full()
             .flex()
