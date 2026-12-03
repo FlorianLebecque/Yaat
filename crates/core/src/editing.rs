@@ -86,18 +86,28 @@ fn class(c: char) -> Class {
     }
 }
 
+/// What the current undo group is collecting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Typing,
+    Deleting,
+}
+
 /// Selections over one buffer, and how far into its history they are mapped.
 #[derive(Debug, Clone)]
 pub struct EditState {
     selections: Vec<Selection>,
     /// Transactions of the buffer the selections are mapped through.
     seen: usize,
+    /// The open undo group: consecutive typing (or deleting) joins it until
+    /// the caret moves, a line or a new word starts, or someone else edits.
+    run: Option<(Run, u64)>,
 }
 
 impl EditState {
     /// One caret at the start.
     pub fn new(buffer: &Buffer) -> Self {
-        Self { selections: vec![Selection::caret(0)], seen: buffer.history().len() }
+        Self { selections: vec![Selection::caret(0)], seen: buffer.history().len(), run: None }
     }
 
     pub fn selections(&self) -> &[Selection] {
@@ -111,6 +121,7 @@ impl EditState {
 
     pub fn set_selections(&mut self, buffer: &Buffer, selections: Vec<Selection>) {
         self.sync(buffer);
+        self.run = None;
         let len = buffer.len();
         self.selections = selections
             .into_iter()
@@ -134,6 +145,8 @@ impl EditState {
             self.seen = history.len();
             return;
         }
+        // Someone else changed the buffer: typing after it is a new step.
+        self.run = None;
         for tx in &history[self.seen..] {
             for s in &mut self.selections {
                 let after = !s.is_empty() && s.head > s.anchor;
@@ -172,6 +185,7 @@ impl EditState {
     /// Moves every caret; `extend` keeps the anchors (Shift).
     pub fn motion(&mut self, buffer: &Buffer, motion: Motion, extend: bool) {
         self.sync(buffer);
+        self.run = None;
         for s in &mut self.selections {
             // Without Shift, Left/Right on a selection collapse it to its edge.
             if !extend && !s.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
@@ -193,8 +207,20 @@ impl EditState {
     /// Replaces every selection with `text`; carets land after it.
     pub fn insert(&mut self, buffer: &mut Buffer, author: Author, text: &str) -> Result<TxId, EditError> {
         self.sync(buffer);
+        // A newline, a replaced selection, or a word typed after a space
+        // starts a new undo step.
+        let caret = self.primary().head;
+        let new_word = text.starts_with(|c: char| !c.is_whitespace())
+            && buffer.char_before(caret).is_some_and(char::is_whitespace);
+        let replaces = self.selections.iter().any(|s| !s.is_empty());
+        let group = match self.run {
+            Some((Run::Typing, g)) if !new_word && !replaces && !text.contains('\n') => g,
+            _ => buffer.new_group(),
+        };
         let changes: Vec<Change> = self.selections.iter().map(|s| Change::new(s.range(), text)).collect();
-        self.apply(buffer, author, changes, |start, inserted| start + inserted)
+        let id = self.apply(buffer, author, changes, group, |start, inserted| start + inserted)?;
+        self.run = (!text.contains('\n')).then_some((Run::Typing, group));
+        Ok(id)
     }
 
     pub fn delete(&mut self, buffer: &mut Buffer, author: Author, what: Delete) -> Result<Option<TxId>, EditError> {
@@ -233,7 +259,40 @@ impl EditState {
                 _ => merged.push(c),
             }
         }
-        self.apply(buffer, author, merged, |start, _| start).map(Some)
+        // Character deletes in a row are one undo step; word and line deletes are their own.
+        let chars = matches!(what, Delete::Back | Delete::Forward) && self.selections.iter().all(|s| s.is_empty());
+        let group = match self.run {
+            Some((Run::Deleting, g)) if chars => g,
+            _ => buffer.new_group(),
+        };
+        let id = self.apply(buffer, author, merged, group, |start, _| start)?;
+        self.run = chars.then_some((Run::Deleting, group));
+        Ok(Some(id))
+    }
+
+    /// Undoes `author`'s last step; the caret goes where it was made.
+    pub fn undo(&mut self, buffer: &mut Buffer, author: &Author) -> Result<bool, EditError> {
+        self.sync(buffer);
+        let done = buffer.undo(author)?.is_some();
+        self.after_history_move(buffer);
+        Ok(done)
+    }
+
+    pub fn redo(&mut self, buffer: &mut Buffer, author: &Author) -> Result<bool, EditError> {
+        self.sync(buffer);
+        let done = buffer.redo(author)?.is_some();
+        self.after_history_move(buffer);
+        Ok(done)
+    }
+
+    /// After undo or redo: a caret at the end of the last restored change.
+    fn after_history_move(&mut self, buffer: &Buffer) {
+        let history = buffer.history();
+        if let Some(c) = history[self.seen..].last().and_then(|t| t.changes().next()) {
+            self.selections = vec![Selection::caret(c.range.start + c.text.len())];
+        }
+        self.seen = history.len();
+        self.run = None;
     }
 
     /// Applies `changes` (one per selection, sorted) and puts each caret at
@@ -243,6 +302,7 @@ impl EditState {
         buffer: &mut Buffer,
         author: Author,
         changes: Vec<Change>,
+        group: u64,
         place: impl Fn(usize, usize) -> usize,
     ) -> Result<TxId, EditError> {
         let mut shift: isize = 0;
@@ -254,7 +314,7 @@ impl EditState {
                 Selection::caret(place(start, c.text.len()))
             })
             .collect();
-        let id = buffer.edit(author, changes)?;
+        let id = buffer.edit_in_group(author, changes, group)?;
         self.selections = carets;
         self.seen = buffer.history().len();
         self.normalize();
@@ -473,6 +533,64 @@ mod tests {
         b.edit(Author::Agent("s1".into()), [Change::delete(9..14)]).unwrap();
         st.sync(&b);
         assert_eq!(show(&b, &st), ">> hello |");
+    }
+
+    fn typed(st: &mut EditState, b: &mut Buffer, text: &str) {
+        for ch in text.chars() {
+            st.insert(b, Author::User, &ch.to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn typing_undoes_by_word() {
+        let (mut b, mut st) = parse("|");
+        typed(&mut st, &mut b, "hello world");
+        assert_eq!(show(&b, &st), "hello world|");
+        st.undo(&mut b, &Author::User).unwrap();
+        assert_eq!(show(&b, &st), "hello |", "the second word goes first");
+        st.undo(&mut b, &Author::User).unwrap();
+        assert_eq!(show(&b, &st), "|");
+        st.redo(&mut b, &Author::User).unwrap();
+        st.redo(&mut b, &Author::User).unwrap();
+        assert_eq!(b.text(), "hello world");
+    }
+
+    #[test]
+    fn moving_the_caret_or_a_newline_ends_the_step() {
+        let (mut b, mut st) = parse("|");
+        typed(&mut st, &mut b, "ab");
+        st.motion(&b, Motion::Left, false);
+        typed(&mut st, &mut b, "X");
+        assert_eq!(b.text(), "aXb");
+        st.undo(&mut b, &Author::User).unwrap();
+        assert_eq!(show(&b, &st), "a|b");
+        typed(&mut st, &mut b, "1\n2");
+        st.undo(&mut b, &Author::User).unwrap();
+        assert_eq!(b.text(), "a1\nb", "the text after the newline is its own step");
+    }
+
+    #[test]
+    fn backspaces_in_a_row_undo_together() {
+        let (mut b, mut st) = parse("abcdef|");
+        for _ in 0..3 {
+            st.delete(&mut b, Author::User, Delete::Back).unwrap();
+        }
+        assert_eq!(show(&b, &st), "abc|");
+        st.undo(&mut b, &Author::User).unwrap();
+        assert_eq!(b.text(), "abcdef");
+    }
+
+    #[test]
+    fn an_agent_edit_ends_the_typing_step() {
+        let (mut b, mut st) = parse("|");
+        typed(&mut st, &mut b, "ab");
+        b.edit(Author::Agent("s1".into()), [Change::insert(0, "> ")]).unwrap();
+        typed(&mut st, &mut b, "cd");
+        assert_eq!(b.text(), "> abcd");
+        st.undo(&mut b, &Author::User).unwrap();
+        assert_eq!(b.text(), "> ab", "the agent's edit split the user's typing");
+        st.undo(&mut b, &Author::User).unwrap();
+        assert_eq!(b.text(), "> ", "and leaves the agent's edit alone");
     }
 
     #[test]
