@@ -20,9 +20,10 @@ The layout (tabs, splits, dock sizes, expanded folders) is saved per project in 
 
 ## Layout
 
-Cargo workspace, three crates (Stele: `project/scroll/architecture/crate-layout`):
+Cargo workspace (Stele: `project/scroll/architecture/crate-layout`):
 
-- `crates/core`: editor model, no GPUI. `project.rs` lists folders, `tree.rs` the file tree model, `syntax.rs` tree-sitter highlighting.
+- `crates/core`: editor model, no GPUI. `project.rs` lists folders, `tree.rs` the file tree model, `buffer.rs` the text buffer (authored transactions, per-author undo), `review.rs` agent review (baselines, hunks, keep/revert), `syntax.rs` tree-sitter highlighting.
+- `crates/agent`: agent interface and backends, no GPUI. `claude/` runs Claude Code over stream-json; `cargo run -p scroll-agent --example claude -- <dir> <prompt>` drives one from the terminal.
 - `crates/ui`: design tokens (`theme.rs`, incl. syntax colors), motion curves (`motion.rs`), smooth scroll model (`scroll.rs`), shared components (`components.rs`).
 - `crates/app`: the `scroll` binary. `main.rs` starts the app and window; `workspace.rs` is the root view (docks, panes, tab drag and drop, resizing); `layout.rs` the panel model, GPUI-free and saved as JSON; `editor.rs` a file tab; `file_tree.rs` the tree tab.
 

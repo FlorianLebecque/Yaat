@@ -1,0 +1,214 @@
+//! Maps Claude Code stream-json messages (everything except the control
+//! protocol) to `AgentEvent`s. Pure functions, tested on recorded output.
+
+use serde_json::Value;
+
+use crate::{
+    AgentEvent, LimitWindow, PlanLimit, PlanUsage, RateLimits, SessionInfo,
+    TaskFinished, TaskInfo, TaskProgress, TaskStarted, TurnResult,
+};
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+fn opt_s(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_string)
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
+}
+
+/// Events for one stream message. Control messages are handled by the session.
+pub(crate) fn to_events(m: &Value) -> Vec<AgentEvent> {
+    let parent = opt_s(&m["parent_tool_use_id"]);
+    match (m["type"].as_str().unwrap_or(""), m["subtype"].as_str().unwrap_or("")) {
+        ("system", "init") => vec![AgentEvent::SessionInfo(SessionInfo {
+            session_id: s(&m["session_id"]),
+            model: s(&m["model"]),
+            permission_mode: s(&m["permissionMode"]),
+            tools: strings(&m["tools"]),
+            slash_commands: strings(&m["slash_commands"]),
+        })],
+        ("system", "task_started") => vec![AgentEvent::TaskStarted(TaskStarted {
+            task: task_info(m),
+            tool_use_id: opt_s(&m["tool_use_id"]),
+            backgrounded: m["is_backgrounded"].as_bool().unwrap_or(false),
+        })],
+        ("system", "task_progress") => vec![AgentEvent::TaskProgress(TaskProgress {
+            task_id: s(&m["task_id"]),
+            description: s(&m["description"]),
+            last_tool: opt_s(&m["last_tool_name"]),
+            total_tokens: m["usage"]["total_tokens"].as_u64(),
+            tool_uses: m["usage"]["tool_uses"].as_u64(),
+        })],
+        ("system", "task_notification") => vec![AgentEvent::TaskFinished(TaskFinished {
+            task_id: s(&m["task_id"]),
+            status: s(&m["status"]),
+            summary: opt_s(&m["summary"]),
+            output_file: m["output_file"].as_str().map(Into::into),
+        })],
+        ("system", "background_tasks_changed") => vec![AgentEvent::BackgroundTasks(
+            m["tasks"].as_array().into_iter().flatten().map(task_info).collect(),
+        )],
+        ("system", "status") => vec![AgentEvent::Status(opt_s(&m["status"]))],
+        // Lifecycle detail already covered by task_notification; token estimates while thinking.
+        ("system", "task_updated") | ("system", "thinking_tokens") => vec![],
+        ("assistant", _) => m["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| match c["type"].as_str()? {
+                "text" => Some(AgentEvent::Text { text: s(&c["text"]), parent: parent.clone() }),
+                "thinking" | "redacted_thinking" => Some(AgentEvent::Thinking { parent: parent.clone() }),
+                "tool_use" => Some(AgentEvent::ToolCall {
+                    id: s(&c["id"]),
+                    name: s(&c["name"]),
+                    input: c["input"].clone(),
+                    parent: parent.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
+        ("user", _) => m["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["type"] == "tool_result")
+            .map(|c| AgentEvent::ToolResult {
+                tool_use_id: s(&c["tool_use_id"]),
+                output: tool_output(&c["content"]),
+                is_error: c["is_error"].as_bool().unwrap_or(false),
+                parent: parent.clone(),
+            })
+            .collect(),
+        ("result", sub) => vec![AgentEvent::TurnFinished(TurnResult {
+            subtype: sub.to_string(),
+            is_error: m["is_error"].as_bool().unwrap_or(false),
+            text: opt_s(&m["result"]),
+            total_cost_usd: m["total_cost_usd"].as_f64().unwrap_or(0.),
+            duration_ms: m["duration_ms"].as_u64().unwrap_or(0),
+            num_turns: m["num_turns"].as_u64().unwrap_or(0),
+        })],
+        ("rate_limit_event", _) => {
+            let w = &m["rate_limit_info"]["unifiedWindows"];
+            vec![AgentEvent::RateLimits(RateLimits {
+                five_hour: window(&w["five_hour"]),
+                seven_day: window(&w["seven_day"]),
+            })]
+        }
+        ("stream_event", _) => vec![],
+        _ => vec![AgentEvent::Other(m.clone())],
+    }
+}
+
+fn task_info(m: &Value) -> TaskInfo {
+    TaskInfo {
+        task_id: s(&m["task_id"]),
+        task_type: s(&m["task_type"]),
+        description: s(&m["description"]),
+    }
+}
+
+fn window(w: &Value) -> Option<LimitWindow> {
+    Some(LimitWindow {
+        utilization: w["utilization"].as_f64()?,
+        resets_at: w["resetsAt"].as_i64(),
+        status: s(&w["status"]),
+    })
+}
+
+/// Tool results come as a string or as content blocks.
+fn tool_output(v: &Value) -> String {
+    match v {
+        Value::String(t) => t.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// `get_usage` response. Only the documented-looking keys are read; the
+/// response also holds internal code-named keys that change without notice.
+pub(crate) fn plan_usage(r: &Value) -> PlanUsage {
+    PlanUsage {
+        subscription: opt_s(&r["subscription_type"]),
+        session_cost_usd: r["session"]["total_cost_usd"].as_f64().unwrap_or(0.),
+        limits: r["rate_limits"]["limits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| PlanLimit {
+                kind: s(&l["kind"]),
+                scope: opt_s(&l["scope"]["model"]["display_name"]),
+                percent: l["percent_precise"].as_f64().or_else(|| l["percent"].as_f64()).unwrap_or(0.),
+                resets_at: opt_s(&l["resets_at"]),
+                severity: s(&l["severity"]),
+            })
+            .collect(),
+    }
+}
+
+/// `get_context_usage` response.
+pub(crate) fn context_usage(r: &Value) -> AgentEvent {
+    AgentEvent::ContextUsage {
+        total_tokens: r["totalTokens"].as_u64().unwrap_or(0),
+        max_tokens: r["maxTokens"].as_u64().unwrap_or(0),
+        percent: r["percentage"].as_f64().unwrap_or(0.),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fixture() -> Vec<Value> {
+        include_str!("../../tests/fixtures/stream.jsonl")
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn recorded_session_maps_without_unknowns() {
+        let events: Vec<_> = fixture().iter().flat_map(to_events).collect();
+        let unknown: Vec<_> = events.iter().filter(|e| matches!(e, AgentEvent::Other(_))).collect();
+        assert!(unknown.is_empty(), "unmapped: {unknown:?}");
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::SessionInfo(i) if i.model == "claude-opus-5-5")));
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::RateLimits(r) if r.five_hour.as_ref().is_some_and(|w| w.utilization > 0.))));
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::TaskStarted(t) if t.task.task_type == "local_bash" && t.backgrounded)));
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::TaskFinished(t) if t.status == "completed")));
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnFinished(r) if r.subtype == "success")));
+        // Subagent output is attributed to its Agent tool call.
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolCall { parent: Some(_), .. })));
+    }
+
+    #[test]
+    fn tool_result_blocks_join() {
+        let m = json!({"type":"user","parent_tool_use_id":null,"message":{"content":[
+            {"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]}});
+        assert_eq!(
+            to_events(&m),
+            vec![AgentEvent::ToolResult { tool_use_id: "t1".into(), output: "a\nb".into(), is_error: false, parent: None }]
+        );
+    }
+
+    #[test]
+    fn plan_usage_reads_limits() {
+        let r = json!({"subscription_type":"max","session":{"total_cost_usd":0.5},
+            "rate_limits":{"limits":[
+                {"kind":"session","percent":7,"percent_precise":6.5,"resets_at":"2026-12-03T13:40:00Z","severity":"normal","scope":null},
+                {"kind":"weekly_scoped","percent":0,"resets_at":null,"severity":"normal","scope":{"model":{"display_name":"Fable"}}}]}});
+        let u = plan_usage(&r);
+        assert_eq!(u.subscription.as_deref(), Some("max"));
+        assert_eq!(u.limits[0].percent, 6.5);
+        assert_eq!(u.limits[1].scope.as_deref(), Some("Fable"));
+    }
+}

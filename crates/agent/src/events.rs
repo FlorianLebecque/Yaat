@@ -1,0 +1,168 @@
+//! What an agent session reports to Scroll. Every backend produces these.
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+/// One event from an agent session, in arrival order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentEvent {
+    /// Session metadata. Claude re-sends it at the start of every turn.
+    SessionInfo(SessionInfo),
+    /// Assistant text. `parent` is the tool-use id of the subagent that wrote
+    /// it, `None` on the main thread.
+    Text { text: String, parent: Option<String> },
+    /// The model is thinking (content is not shown).
+    Thinking { parent: Option<String> },
+    ToolCall { id: String, name: String, input: Value, parent: Option<String> },
+    ToolResult { tool_use_id: String, output: String, is_error: bool, parent: Option<String> },
+    /// A tool call waits for the user. Answer with `AgentSession::respond_permission`.
+    PermissionRequest(PermissionRequest),
+    /// The agent withdrew a permission request (e.g. its turn was interrupted).
+    PermissionCancelled { request_id: String },
+    /// The agent wrote a file through Scroll's tools; it is already on disk.
+    FileEdited(FileEdit),
+    /// A turn ended. Background work can start further turns on its own.
+    TurnFinished(TurnResult),
+    TaskStarted(TaskStarted),
+    TaskProgress(TaskProgress),
+    TaskFinished(TaskFinished),
+    /// The full set of live background tasks; replaces the previous set.
+    BackgroundTasks(Vec<TaskInfo>),
+    /// Plan limit windows, pushed before API calls.
+    RateLimits(RateLimits),
+    /// Answer to `AgentSession::request_usage`.
+    PlanUsage(PlanUsage),
+    /// Answer to `AgentSession::request_context_usage`.
+    ContextUsage { total_tokens: u64, max_tokens: u64, percent: f64 },
+    /// A transient state such as "compacting"; `None` when it ends.
+    Status(Option<String>),
+    /// A line the agent process wrote to stderr.
+    Log(String),
+    /// A message this crate does not map yet, kept whole.
+    Other(Value),
+    /// The agent process ended.
+    Exited { code: Option<i32> },
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SessionInfo {
+    pub session_id: String,
+    pub model: String,
+    pub permission_mode: String,
+    pub tools: Vec<String>,
+    pub slash_commands: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionRequest {
+    /// Pass back to `respond_permission`.
+    pub request_id: String,
+    pub tool_name: String,
+    pub input: Value,
+    pub tool_use_id: Option<String>,
+    /// Set when a subagent asks.
+    pub agent_id: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    /// Why the agent escalated to the user; may hold ANSI escapes.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PermissionDecision {
+    /// Allow, optionally with edited input.
+    Allow { updated_input: Option<Value> },
+    Deny { message: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileEdit {
+    pub path: PathBuf,
+    /// Content just before this write; `None` when the file was created.
+    pub before: Option<String>,
+    pub after: String,
+    pub tool_use_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TurnResult {
+    /// `success`, `error_max_turns`, `error_during_execution`, ...
+    pub subtype: String,
+    pub is_error: bool,
+    pub text: Option<String>,
+    /// Session total so far, in USD at list price.
+    pub total_cost_usd: f64,
+    pub duration_ms: u64,
+    pub num_turns: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TaskInfo {
+    pub task_id: String,
+    /// `local_agent`, `local_bash`, `mcp_task`, `remote_agent`.
+    pub task_type: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TaskStarted {
+    pub task: TaskInfo,
+    pub tool_use_id: Option<String>,
+    pub backgrounded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TaskProgress {
+    pub task_id: String,
+    pub description: String,
+    pub last_tool: Option<String>,
+    pub total_tokens: Option<u64>,
+    pub tool_uses: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TaskFinished {
+    pub task_id: String,
+    /// `completed`, `failed`, `stopped`.
+    pub status: String,
+    pub summary: Option<String>,
+    pub output_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RateLimits {
+    pub five_hour: Option<LimitWindow>,
+    pub seven_day: Option<LimitWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimitWindow {
+    /// 0.0 to 1.0.
+    pub utilization: f64,
+    /// Unix seconds.
+    pub resets_at: Option<i64>,
+    /// `allowed`, `allowed_warning`, `rejected`.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PlanUsage {
+    /// `pro`, `max`, `team`, `enterprise`; `None` for API-key sessions.
+    pub subscription: Option<String>,
+    pub limits: Vec<PlanLimit>,
+    pub session_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanLimit {
+    /// `session` (5-hour), `weekly_all`, `weekly_scoped`.
+    pub kind: String,
+    /// Model name for a scoped limit.
+    pub scope: Option<String>,
+    /// 0 to 100.
+    pub percent: f64,
+    /// ISO 8601.
+    pub resets_at: Option<String>,
+    pub severity: String,
+}
