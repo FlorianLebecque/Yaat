@@ -8,8 +8,10 @@ use std::{
     rc::Rc,
 };
 
-use gpui::{AnyView, App, SharedString};
+use gpui::{AnyView, App, Entity, SharedString};
 use scroll_ui::Theme;
+
+use crate::buffers::FileBuffer;
 
 /// What a viewer gets from the workspace that hosts it.
 #[derive(Clone)]
@@ -19,11 +21,20 @@ pub struct ViewerHost {
     pub theme: Theme,
     /// Names the tab; until called, the tab shows the file name.
     pub set_title: Rc<dyn Fn(SharedString, &mut App)>,
+    /// The file's open buffer, shared with its editor tabs, loaded on first
+    /// call. For a viewer that follows unsaved edits (a Markdown preview);
+    /// others read the file themselves. Not from the viewer's constructor:
+    /// the workspace is busy building the tab then, so defer the call.
+    pub buffer: Rc<dyn Fn(&mut App) -> Option<Entity<FileBuffer>>>,
 }
 
 impl ViewerHost {
     pub fn set_title(&self, title: impl Into<SharedString>, cx: &mut App) {
         (self.set_title)(title.into(), cx)
+    }
+
+    pub fn buffer(&self, cx: &mut App) -> Option<Entity<FileBuffer>> {
+        (self.buffer)(cx)
     }
 }
 

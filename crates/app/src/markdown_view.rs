@@ -1,0 +1,118 @@
+//! The `.md` preview tab: the file's Markdown, rendered, following its open
+//! buffer so unsaved edits show as you type (Stele: project/scroll/
+//! architecture/markdown-and-mermaid).
+
+use gpui::{App, Context, Entity, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px};
+use scroll_core::markdown::{self, Doc};
+use scroll_ui::{
+    Theme,
+    theme::{fonts, metrics},
+};
+
+use crate::{
+    buffers::FileBuffer,
+    markdown::{Markdown, render},
+    registry::{Module, Registry},
+    viewers::ViewerHost,
+};
+
+pub struct MarkdownModule;
+
+impl Module for MarkdownModule {
+    fn register(&self, r: &mut Registry) {
+        r.viewer("markdown", "Markdown Preview", &["md", "markdown"], true, |host, cx| {
+            cx.new(|cx| MarkdownView::new(host, cx)).into()
+        });
+    }
+}
+
+/// A readable column, centred in wide panes.
+const MAX_WIDTH: f32 = 780.;
+
+pub struct MarkdownView {
+    buffer: Option<Entity<FileBuffer>>,
+    /// The buffer was asked for (it may still be None: the file is unreadable).
+    attached: bool,
+    src: String,
+    doc: Doc,
+    /// The buffer version `doc` was parsed from.
+    version: Option<u64>,
+    scroll: ScrollHandle,
+    theme: Theme,
+    _observe: Option<Subscription>,
+}
+
+impl MarkdownView {
+    pub fn new(host: ViewerHost, cx: &mut Context<Self>) -> Self {
+        // The workspace is building this tab: ask it for the buffer after.
+        let me = cx.entity().downgrade();
+        let theme = host.theme;
+        cx.defer(move |cx| {
+            let buffer = host.buffer(cx);
+            me.update(cx, |this, cx| this.attach(buffer, cx)).ok();
+        });
+        Self {
+            buffer: None,
+            attached: false,
+            src: String::new(),
+            doc: Doc::default(),
+            version: None,
+            scroll: ScrollHandle::new(),
+            theme,
+            _observe: None,
+        }
+    }
+
+    fn attach(&mut self, buffer: Option<Entity<FileBuffer>>, cx: &mut Context<Self>) {
+        self._observe = buffer.as_ref().map(|b| cx.observe(b, |this, _, cx| this.reparse(cx)));
+        self.buffer = buffer;
+        self.attached = true;
+        self.reparse(cx);
+        cx.notify();
+    }
+
+    fn reparse(&mut self, cx: &mut Context<Self>) {
+        let Some(buffer) = &self.buffer else { return };
+        let b = &buffer.read(cx).buffer;
+        if self.version == Some(b.version()) {
+            return;
+        }
+        self.version = Some(b.version());
+        self.src = b.text();
+        self.doc = markdown::parse(&self.src);
+        cx.notify();
+    }
+}
+
+impl Render for MarkdownView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = *cx.global::<Theme>();
+        let t = self.theme;
+        let md = Markdown {
+            src: &self.src,
+            doc: &self.doc,
+            theme: t,
+            size: fonts::BODY + 1.,
+            reveal: None,
+            id: SharedString::from("md"),
+        };
+        let body = render(&md, cx as &mut App);
+        div()
+            .id("markdown-preview")
+            .track_scroll(&self.scroll)
+            .size_full()
+            .overflow_y_scroll()
+            .bg(t.editor)
+            .font_family(fonts::UI)
+            .text_color(t.text)
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .px(px(metrics::GAP * 3.))
+                    .py(px(metrics::GAP * 2.5))
+                    .child(div().w_full().max_w(px(MAX_WIDTH)).child(body)),
+            )
+            .when(self.attached && self.buffer.is_none(), |d| d.child("This file could not be opened."))
+    }
+}

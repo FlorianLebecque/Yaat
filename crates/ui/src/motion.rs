@@ -119,6 +119,12 @@ impl Reveal {
         self.shown < len
     }
 
+    /// How faded the byte at `at` is: 0 solid, 1 hidden.
+    pub fn fade_at(&self, at: usize) -> f32 {
+        let start = self.shown - REVEAL_EDGE as f32;
+        ((at as f32 - start) / REVEAL_EDGE as f32).clamp(0., 1.)
+    }
+
     pub fn finish(&mut self, len: usize) {
         self.shown = (len + REVEAL_EDGE) as f32;
     }

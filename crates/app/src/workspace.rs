@@ -625,9 +625,7 @@ impl Workspace {
                 Item::Tree(view)
             }
             TabKind::File(relative) => {
-                let path = self.root.join(relative);
-                let buffer = self.buffers.entry(path.clone()).or_insert_with(|| cx.new(|_| FileBuffer::load(&path))).clone();
-                self.watch_unsaved(path, &buffer, cx);
+                let buffer = self.buffer_for(self.root.join(relative), cx);
                 Item::Editor(cx.new(|cx| Editor::new(buffer, theme, cx)))
             }
             TabKind::Agent => {
@@ -648,9 +646,11 @@ impl Workspace {
             }
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
+                let (weak, full) = (workspace.clone(), self.root.join(path));
                 let host = ViewerHost {
                     path: self.root.join(path),
                     theme,
+                    buffer: Rc::new(move |cx| weak.update(cx, |this, cx| this.buffer_for(full.clone(), cx)).ok()),
                     set_title: Rc::new(move |title, cx| {
                         workspace
                             .update(cx, |this, cx| {
@@ -1246,6 +1246,13 @@ impl Workspace {
 
     /// Keeps `path`'s unsaved dot in step with its buffer. Saving flashes
     /// its tabs: the user's change reached the disk.
+    /// The open buffer of a file, loaded on first use and shared by its tabs.
+    fn buffer_for(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Entity<FileBuffer> {
+        let buffer = self.buffers.entry(path.clone()).or_insert_with(|| cx.new(|_| FileBuffer::load(&path))).clone();
+        self.watch_unsaved(path, &buffer, cx);
+        buffer
+    }
+
     fn watch_unsaved(&mut self, path: PathBuf, buffer: &Entity<FileBuffer>, cx: &mut Context<Self>) {
         if self.buffer_subscriptions.contains_key(&path) {
             return;

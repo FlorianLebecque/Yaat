@@ -7,8 +7,8 @@ use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, FontWeight, HighlightStyle, Hsla, ScrollHandle, ScrollEvent, SharedString,
-    StyledText, Subscription, Window, div, point, prelude::*, px,
+    FocusHandle, FontWeight, Hsla, ScrollHandle, ScrollEvent, SharedString,
+    Subscription, Window, div, point, prelude::*, px,
 };
 use scroll_agent::{
     AgentEvent, AgentSession, FileEdit, PermissionDecision, RateLimits, TaskInfo,
@@ -21,7 +21,11 @@ use scroll_ui::{
 };
 use serde_json::Value;
 
-use crate::editor::{Editor, EditorEvent};
+use crate::{
+    editor::{Editor, EditorEvent},
+    markdown::{self, Markdown},
+};
+use scroll_core::markdown::{self as md, Doc};
 
 /// What the workspace needs to hear from an agent tab.
 pub enum AgentViewEvent {
@@ -49,7 +53,8 @@ enum PermState {
 enum EntryKind {
     User(SharedString),
     /// A reply, shown at an even pace as it streams.
-    Assistant { text: String, reveal: Reveal },
+    /// Rendered as Markdown; `doc` is parsed from `text` whenever it grows.
+    Assistant { text: String, doc: Doc, reveal: Reveal },
     Tool { name: SharedString, summary: SharedString, state: ToolState, output: Option<SharedString> },
     Permission { request_id: String, tool: SharedString, summary: SharedString, state: PermState },
     Edit { path: SharedString, added: usize, removed: usize },
@@ -96,6 +101,11 @@ pub struct AgentView {
 }
 
 impl EventEmitter<AgentViewEvent> for AgentView {}
+
+/// A reply entry for `text`, parsed, starting hidden.
+fn reply(text: String) -> EntryKind {
+    EntryKind::Assistant { doc: md::parse(&text), text, reveal: Reveal::default() }
+}
 
 impl Drop for AgentView {
     fn drop(&mut self) {
@@ -237,25 +247,27 @@ impl AgentView {
                 match self.streaming.remove(&parent) {
                     // The whole block, as streamed: keep the reveal going.
                     Some(ix) => {
-                        if let EntryKind::Assistant { text, .. } = &mut self.entries[ix].kind {
+                        if let EntryKind::Assistant { text, doc, .. } = &mut self.entries[ix].kind {
+                            *doc = md::parse(&full);
                             *text = full;
                         }
                     }
                     None => {
-                        self.push(parent, EntryKind::Assistant { text: full, reveal: Reveal::default() });
+                        self.push(parent, reply(full));
                     }
                 }
             }
             AgentEvent::TextDelta { text, parent } => match self.streaming.get(&parent) {
                 Some(&ix) => {
-                    if let EntryKind::Assistant { text: shown, .. } = &mut self.entries[ix].kind {
+                    if let EntryKind::Assistant { text: shown, doc, .. } = &mut self.entries[ix].kind {
                         shown.push_str(&text);
+                        *doc = md::parse(shown);
                     }
                 }
                 None => {
                     let text = text.trim_start().to_string();
                     if !text.is_empty() {
-                        let ix = self.push(parent.clone(), EntryKind::Assistant { text, reveal: Reveal::default() });
+                        let ix = self.push(parent.clone(), reply(text));
                         self.streaming.insert(parent, ix);
                     }
                 }
@@ -366,7 +378,7 @@ impl AgentView {
         let reduce = cx.reduce_motion();
         let mut moving = false;
         for e in &mut self.entries {
-            if let EntryKind::Assistant { text, reveal } = &mut e.kind {
+            if let EntryKind::Assistant { text, reveal, .. } = &mut e.kind {
                 if reduce {
                     reveal.finish(text.len());
                 } else {
@@ -453,17 +465,18 @@ impl AgentView {
                 .text_color(t.text)
                 .child(text.clone())
                 .into_any_element(),
-            EntryKind::Assistant { text, reveal } => {
-                let fades = reveal
-                    .fades(text)
-                    .into_iter()
-                    .map(|(r, fade)| (r, HighlightStyle { fade_out: Some(fade), ..Default::default() }));
-                // Laid out whole, unrevealed text hidden: lines don't reflow as words surface.
-                div()
-                    .text_color(t.text)
-                    .child(StyledText::new(SharedString::from(text.clone())).with_highlights(fades))
-                    .into_any_element()
-            }
+            // Laid out whole, unrevealed text hidden: lines don't reflow as words surface.
+            EntryKind::Assistant { text, doc, reveal } => markdown::render(
+                &Markdown {
+                    src: text,
+                    doc,
+                    theme: t,
+                    size: fonts::BODY,
+                    reveal: Some(*reveal),
+                    id: format!("reply-{}", e.id).into(),
+                },
+                cx,
+            ),
             EntryKind::Notice(text) => {
                 div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(text.clone()).into_any_element()
             }

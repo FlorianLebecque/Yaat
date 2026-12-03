@@ -1306,7 +1306,7 @@ fn line_text(
     out.into_any_element()
 }
 
-fn highlight_style(colors: &Syntax, kind: Kind) -> HighlightStyle {
+pub(crate) fn highlight_style(colors: &Syntax, kind: Kind) -> HighlightStyle {
     let color: Hsla = match kind {
         Kind::Keyword | Kind::Tag => colors.keyword,
         Kind::Function => colors.function,
