@@ -158,6 +158,64 @@ impl Buffer {
         self.rope.byte_slice(range).to_string()
     }
 
+    /// The line holding `offset` (0-based). An offset right after a newline
+    /// is on the next line.
+    pub fn line_of(&self, offset: usize) -> usize {
+        self.rope.byte_to_line(offset.min(self.len()))
+    }
+
+    /// Byte offset where `line` starts; the text length past the last line.
+    pub fn line_start(&self, line: usize) -> usize {
+        if line >= self.rope.len_lines() { self.len() } else { self.rope.line_to_byte(line) }
+    }
+
+    /// Byte offset where `line` ends, before its line break.
+    pub fn line_end(&self, line: usize) -> usize {
+        let start = self.line_start(line);
+        let slice = self.rope.line(line.min(self.rope.len_lines() - 1));
+        // Drop a trailing "\n" or "\r\n".
+        let total = slice.len_chars();
+        let mut n = total;
+        while n > 0 && total - n < 2 && matches!(slice.char(n - 1), '\n' | '\r') {
+            n -= 1;
+        }
+        start + slice.char_to_byte(n)
+    }
+
+    /// The character starting at `offset`, if any.
+    pub fn char_at(&self, offset: usize) -> Option<char> {
+        (offset < self.len()).then(|| self.rope.char(self.rope.byte_to_char(offset)))
+    }
+
+    /// The character ending at `offset`, if any.
+    pub fn char_before(&self, offset: usize) -> Option<char> {
+        let ci = self.rope.byte_to_char(offset.min(self.len()));
+        (ci > 0).then(|| self.rope.char(ci - 1))
+    }
+
+    /// The offset one character after `offset` (clamped to the end).
+    pub fn next_char(&self, offset: usize) -> usize {
+        self.char_at(offset).map_or(self.len(), |c| offset + c.len_utf8())
+    }
+
+    /// The offset one character before `offset` (clamped to 0).
+    pub fn prev_char(&self, offset: usize) -> usize {
+        self.char_before(offset).map_or(0, |c| offset - c.len_utf8())
+    }
+
+    /// Characters from the start of the line to `offset`.
+    pub fn column(&self, offset: usize) -> usize {
+        let line = self.line_of(offset);
+        self.rope.byte_to_char(offset.min(self.len())) - self.rope.byte_to_char(self.line_start(line))
+    }
+
+    /// The offset `column` characters into `line`, clamped to the line's end.
+    pub fn offset_at(&self, line: usize, column: usize) -> usize {
+        let start_char = self.rope.byte_to_char(self.line_start(line));
+        let end_char = self.rope.byte_to_char(self.line_end(line));
+        self.rope.char_to_byte((start_char + column).min(end_char))
+    }
+
     /// Bumped by every change.
     pub fn version(&self) -> u64 {
         self.version
