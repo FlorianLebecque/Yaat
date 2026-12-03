@@ -270,6 +270,14 @@ pub mod metrics {
     pub const PANEL_RADIUS: f32 = 14.;
     pub const ROW_INSET: f32 = 4.;
     pub const ROW_RADIUS: f32 = PANEL_RADIUS - ROW_INSET;
+    /// List rows and the headers above them.
+    pub const ROW_H: f32 = 26.;
+    /// A square icon button: the activity bar's.
+    pub const ICON_BUTTON: f32 = 32.;
+    /// An icon button inside a row, inset from its edges.
+    pub const ICON_BUTTON_SMALL: f32 = ROW_H - ROW_INSET;
+    /// Icons fill this share of their button.
+    pub const ICON_SCALE: f32 = 0.5625;
 }
 
 pub mod fonts {

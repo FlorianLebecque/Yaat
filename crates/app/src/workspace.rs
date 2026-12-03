@@ -24,7 +24,7 @@ use gpui::{
 };
 use scroll_ui::{
     Theme,
-    components::glass,
+    components::{glass, icon_button},
     motion::{self, GLIDE_TAU, Glide},
     theme::{fonts, metrics},
 };
@@ -194,8 +194,11 @@ const TAB_CHROME: f32 = 12. + 6. + 18. + 6.;
 /// How close to the window edge a dragged tab opens a hidden dock.
 const EDGE_ZONE: f32 = 44.;
 const SAVE_AFTER: Duration = Duration::from_millis(400);
-/// The activity bar's width, its icons centred.
-const ACTIVITY_W: f32 = 40.;
+/// The activity bar's width: `PANEL_GAP`, then its buttons. `main`'s left
+/// padding is the matching gap on their right, so they sit centred.
+const ACTIVITY_W: f32 = metrics::PANEL_GAP + metrics::ICON_BUTTON;
+/// The titlebar's accent dot, centred over the activity bar.
+const DOT: f32 = 8.;
 
 /// What a dragged tab carries.
 #[derive(Clone)]
@@ -680,6 +683,7 @@ impl Workspace {
                 let sub = cx.subscribe(&view, |this, _, event, cx| match event {
                     SessionsEvent::Focus(tab) => this.activate_tab(*tab, cx),
                     SessionsEvent::Reopen(id) => this.reopen_agent(id.clone(), cx),
+                    SessionsEvent::New => this.new_agent(cx),
                 });
                 self.subscriptions.insert(tab, sub);
                 Item::Sessions(view)
@@ -868,23 +872,13 @@ impl Workspace {
         const AGENTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
         let t = self.theme;
         let icons = [("activity-files", FILES, TabKind::FileTree), ("activity-agents", AGENTS, TabKind::Agents)];
-        div().w(px(ACTIVITY_W)).flex_none().flex().flex_col().items_center().gap(px(4.)).children(icons.into_iter().map(
-            |(id, icon, kind)| {
+        div().w(px(ACTIVITY_W)).pl(px(metrics::PANEL_GAP)).flex_none().flex().flex_col().gap(px(metrics::ROW_INSET)).children(
+            icons.into_iter().map(|(id, icon, kind)| {
                 let lit = self.layout.find_tab(&kind).is_some_and(|tab| self.shown_in_left_dock(tab));
-                div()
-                    .id(id)
-                    .size(px(32.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(metrics::ROW_RADIUS))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.card_hover))
-                    .when(lit, |d| d.bg(t.accent_fill))
-                    .child(gpui::svg().data(icon).size(px(18.)).text_color(if lit { t.text } else { t.text_muted }))
+                icon_button(&t, id, icon, metrics::ICON_BUTTON, lit)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_view(kind.clone(), cx)))
-            },
-        ))
+            }),
+        )
     }
 
     /// Ctrl Shift `: a new shell, as a tab in the bottom dock.
@@ -1686,10 +1680,11 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .px(px(metrics::GAP * 1.5))
+            .pl(px(metrics::PANEL_GAP + (metrics::ICON_BUTTON - DOT) / 2.))
+            .pr(px(metrics::GAP * 1.5))
             .gap(px(metrics::GAP))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            .child(div().size(px(8.)).rounded_full().bg(t.accent))
+            .child(div().size(px(DOT)).rounded_full().bg(t.accent))
             .child(self.render_menu_bar(cx))
             .child(div().flex_1())
             .child(
