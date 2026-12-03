@@ -84,6 +84,16 @@ impl Transaction {
         (offset as isize + shift) as usize
     }
 
+    /// Where the inserted text sits in the text after this transaction.
+    pub fn inserted(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let mut shift: isize = 0;
+        self.changes.iter().filter_map(move |c| {
+            let start = (c.range.start as isize + shift) as usize;
+            shift += c.inserted.len() as isize - c.deleted.len() as isize;
+            (!c.inserted.is_empty()).then(|| start..start + c.inserted.len())
+        })
+    }
+
     /// The changes as a list against the text before this transaction.
     pub fn changes(&self) -> impl Iterator<Item = Change> + '_ {
         self.changes.iter().map(|c| Change::new(c.range.clone(), c.inserted.clone()))
