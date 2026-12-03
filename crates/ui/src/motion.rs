@@ -45,6 +45,11 @@ pub const THEME: Duration = Duration::from_millis(320);
 pub const TEXT_IN: Duration = Duration::from_millis(200);
 /// Deleted text fading out as its gap closes: about 60 % of `TEXT_IN`.
 pub const TEXT_OUT: Duration = Duration::from_millis(120);
+/// Each character of an edit starts this long after the one before it: a
+/// paste types in, a cut line erases from its end, like held keys.
+pub const TEXT_STAGGER: Duration = Duration::from_millis(12);
+/// The most an edit's characters are spread over, so a big paste is not slow.
+pub const TEXT_STAGGER_MAX: Duration = Duration::from_millis(280);
 
 /// How long layout moves take to settle: the remaining distance shrinks by
 /// `e` every `GLIDE_TAU` seconds, so a move is visually done in about 3 TAU.
