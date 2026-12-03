@@ -3,19 +3,20 @@
 //! agent-sessions-are-tabs, agents-over-acp). The session starts with the
 //! first prompt and ends when the tab closes.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, FontWeight, Hsla, ScrollHandle, SharedString, Subscription, Window, div,
-    prelude::*, px, rgb,
+    FocusHandle, FontWeight, HighlightStyle, Hsla, ScrollHandle, ScrollEvent, SharedString,
+    StyledText, Subscription, Window, div, point, prelude::*, px, rgb,
 };
 use scroll_agent::{
     AgentEvent, AgentSession, FileEdit, PermissionDecision, RateLimits, TaskInfo,
     claude::{ClaudeConfig, ClaudeSession},
 };
 use scroll_ui::{
-    Theme, motion,
+    Theme,
+    motion::{self, Reveal},
     theme::{fonts, metrics},
 };
 use serde_json::Value;
@@ -47,7 +48,8 @@ enum PermState {
 
 enum EntryKind {
     User(SharedString),
-    Assistant(SharedString),
+    /// A reply, shown at an even pace as it streams.
+    Assistant { text: String, reveal: Reveal },
     Tool { name: SharedString, summary: SharedString, state: ToolState, output: Option<SharedString> },
     Permission { request_id: String, tool: SharedString, summary: SharedString, state: PermState },
     Edit { path: SharedString, added: usize, removed: usize },
@@ -81,6 +83,15 @@ pub struct AgentView {
     prompt: Entity<Editor>,
     _prompt_events: Subscription,
     scroll: ScrollHandle,
+    /// The transcript keeps its end in view; scrolling up stops that,
+    /// scrolling back to the end resumes it.
+    follow: bool,
+    /// The reply entry each thread (main, or a subagent's tool-use id) is streaming into.
+    streaming: HashMap<Option<String>, usize>,
+    /// Content changed: look at the new layout on the next frame.
+    measure: bool,
+    /// The last frame something moved on.
+    last_frame: Option<Instant>,
     theme: Theme,
 }
 
@@ -122,6 +133,10 @@ impl AgentView {
             prompt,
             _prompt_events: prompt_events,
             scroll: ScrollHandle::new(),
+            follow: true,
+            streaming: HashMap::new(),
+            measure: false,
+            last_frame: None,
             theme,
         }
     }
@@ -174,7 +189,8 @@ impl AgentView {
                 self.push(None, EntryKind::Notice(format!("Could not start Claude Code: {e}").into()));
             }
         }
-        self.scroll.scroll_to_bottom();
+        self.follow = true;
+        self.measure = true;
         cx.notify();
     }
 
@@ -209,7 +225,6 @@ impl AgentView {
     }
 
     fn on_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
-        let follow = self.near_bottom();
         match event {
             AgentEvent::SessionInfo(info) => {
                 let first = self.session_id.is_none();
@@ -220,10 +235,34 @@ impl AgentView {
                 }
             }
             AgentEvent::Text { text, parent } => {
-                self.push(parent, EntryKind::Assistant(text.trim().to_string().into()));
+                let full = text.trim().to_string();
+                match self.streaming.remove(&parent) {
+                    // The whole block, as streamed: keep the reveal going.
+                    Some(ix) => {
+                        if let EntryKind::Assistant { text, .. } = &mut self.entries[ix].kind {
+                            *text = full;
+                        }
+                    }
+                    None => {
+                        self.push(parent, EntryKind::Assistant { text: full, reveal: Reveal::default() });
+                    }
+                }
             }
+            AgentEvent::TextDelta { text, parent } => match self.streaming.get(&parent) {
+                Some(&ix) => {
+                    if let EntryKind::Assistant { text: shown, .. } = &mut self.entries[ix].kind {
+                        shown.push_str(&text);
+                    }
+                }
+                None => {
+                    let text = text.trim_start().to_string();
+                    if !text.is_empty() {
+                        let ix = self.push(parent.clone(), EntryKind::Assistant { text, reveal: Reveal::default() });
+                        self.streaming.insert(parent, ix);
+                    }
+                }
+            },
             AgentEvent::Thinking { .. } => {}
-            AgentEvent::TextDelta { .. } => {}
             // Claude loading Scroll's tools: plumbing, not work.
             AgentEvent::ToolCall { name, .. } if name == "ToolSearch" => {}
             AgentEvent::ToolCall { id, name, input, parent } => {
@@ -275,6 +314,7 @@ impl AgentView {
             }
             AgentEvent::TurnFinished(r) => {
                 self.busy = false;
+                self.streaming.clear();
                 self.cost_usd = r.total_cost_usd;
                 if r.is_error {
                     self.push(None, EntryKind::Notice(format!("The turn ended with {}", r.subtype).into()));
@@ -306,6 +346,7 @@ impl AgentView {
             AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
             AgentEvent::Exited { code } => {
                 self.busy = false;
+                self.streaming.clear();
                 self.background.clear();
                 self.session = None;
                 self.session_id = None;
@@ -316,10 +357,43 @@ impl AgentView {
                 self.push(None, EntryKind::Notice(msg.into()));
             }
         }
-        if follow {
-            self.scroll.scroll_to_bottom();
-        }
+        self.measure = true;
         cx.notify();
+    }
+
+    /// Advances replies' reveals and glides the transcript toward its end.
+    fn animate(&mut self, window: &mut Window, cx: &App) {
+        let now = Instant::now();
+        let dt = self.last_frame.map_or(1. / 60., |t| (now - t).as_secs_f32().min(0.05));
+        let reduce = cx.reduce_motion();
+        let mut moving = false;
+        for e in &mut self.entries {
+            if let EntryKind::Assistant { text, reveal } = &mut e.kind {
+                if reduce {
+                    reveal.finish(text.len());
+                } else {
+                    moving |= reveal.advance(text.len(), dt);
+                }
+            }
+        }
+        if self.follow {
+            let max = self.scroll.max_offset().y.as_f32();
+            let offset = self.scroll.offset();
+            let y = -offset.y.as_f32();
+            if max - y > 0.5 && !reduce {
+                let y = y + (max - y) * (1. - (-dt / motion::GLIDE_TAU).exp());
+                self.scroll.set_offset(point(offset.x, px(-y)));
+                moving = true;
+            } else if y != max {
+                self.scroll.set_offset(point(offset.x, px(-max)));
+            }
+        }
+        if moving || std::mem::take(&mut self.measure) {
+            self.last_frame = Some(now);
+            window.request_animation_frame();
+        } else {
+            self.last_frame = None;
+        }
     }
 
     fn render_header(&self) -> impl IntoElement {
@@ -381,7 +455,17 @@ impl AgentView {
                 .text_color(t.text)
                 .child(text.clone())
                 .into_any_element(),
-            EntryKind::Assistant(text) => div().text_color(t.text).child(text.clone()).into_any_element(),
+            EntryKind::Assistant { text, reveal } => {
+                let fades = reveal
+                    .fades(text)
+                    .into_iter()
+                    .map(|(r, fade)| (r, HighlightStyle { fade_out: Some(fade), ..Default::default() }));
+                // Laid out whole, unrevealed text hidden: lines don't reflow as words surface.
+                div()
+                    .text_color(t.text)
+                    .child(StyledText::new(SharedString::from(text.clone())).with_highlights(fades))
+                    .into_any_element()
+            }
             EntryKind::Notice(text) => {
                 div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(text.clone()).into_any_element()
             }
@@ -576,6 +660,7 @@ impl AgentView {
 
 impl Render for AgentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.animate(window, cx);
         let t = self.theme;
         let entries: Vec<AnyElement> = (0..self.entries.len()).map(|ix| self.render_entry(ix, cx)).collect();
         div()
@@ -589,6 +674,15 @@ impl Render for AgentView {
                 div()
                     .id("transcript")
                     .track_scroll(&self.scroll)
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                        // Up leaves the end; reaching it again follows it.
+                        if e.delta.pixel_delta(px(20.)).y > px(0.) {
+                            this.follow = false;
+                        } else if this.near_bottom() {
+                            this.follow = true;
+                        }
+                        cx.notify();
+                    }))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
