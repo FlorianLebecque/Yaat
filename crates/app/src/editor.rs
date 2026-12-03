@@ -782,13 +782,16 @@ impl Render for Editor {
         let scale = window.scale_factor();
         let offset = (self.scroll.offset() * scale).round() / scale;
         let pad = self.pad();
-        let first = ((offset - pad) / line_h).floor().max(0.) as usize;
-        let visible = (window.viewport_size().height.as_f32() / line_h).ceil() as usize + 2;
-        let last = (first + visible).min(self.rows.len());
         let changed_bg = Hsla { a: 0.10, ..t.origin.agent };
         let focused = self.focus.is_focused(window);
         let selection_bg = if focused { t.accent_fill_strong } else { t.accent_fill };
         let b = &self.buffer.read(cx).buffer;
+        let fx = if fading { self.text_motion(b, now, window) } else { TextMotion::default() };
+        // Rows sliding in from outside the view are drawn too.
+        let reach = (fx.slides.iter().map(|s| s.dy.abs()).sum::<f32>() / line_h).ceil() as usize;
+        let first = (((offset - pad) / line_h).floor().max(0.) as usize).saturating_sub(reach);
+        let visible = (window.viewport_size().height.as_f32() / line_h).ceil() as usize + 2 + 2 * reach;
+        let last = (first + visible).min(self.rows.len());
 
         // Carets glide to their heads. A jump farther than the view snaps:
         // the scroll glide carries it.
@@ -799,8 +802,9 @@ impl Render for Editor {
                 .map(|s| {
                     let line = b.line_of(s.head).min(self.lines.len().saturating_sub(1));
                     let col = s.head - b.line_start(line);
-                    let x = self.shape(&self.lines[line], window).x_for_index(col).as_f32();
-                    (x, self.line_rows.get(line).copied().unwrap_or(0) as f32 * line_h)
+                    let x = self.shape(&self.lines[line], window).x_for_index(col).as_f32() + fx.shift_x(line, col);
+                    let row = self.line_rows.get(line).copied().unwrap_or(0);
+                    (x, row as f32 * line_h + fx.row_offset(row))
                 })
                 .collect()
         } else {
@@ -867,7 +871,15 @@ impl Render for Editor {
 
         let rows: Vec<gpui::Div> = (first..last)
             .map(|r| {
-                let row = div().h(px(line_h)).flex().items_center();
+                let dy = fx.row_offset(r);
+                let alpha = fx.row_alpha(r);
+                let row = div()
+                    .h(px(line_h))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .when(dy != 0., |d| d.relative().top(px(dy)))
+                    .when(alpha < 1., |d| d.opacity(alpha));
                 let gutter = |label: String| {
                     div()
                         .w(gutter_w)
@@ -900,7 +912,8 @@ impl Render for Editor {
                         });
                         let highlights: Vec<_> = gpui::combine_highlights(highlights, fades).collect();
                         let shaped = (!spans.is_empty()).then(|| self.shape(&text, window));
-                        let x = |i: usize| shaped.as_ref().map_or(0., |l| l.x_for_index(i).as_f32());
+                        let line_ix = *ix;
+                        let x = |i: usize| shaped.as_ref().map_or(0., |l| l.x_for_index(i).as_f32()) + fx.shift_x(line_ix, i);
                         // A selection that takes the line break shows half a space past the end.
                         let past_w = self.font_size * 0.3;
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
@@ -923,7 +936,7 @@ impl Render for Editor {
                                         let right = right.max(left) + if past { past_w } else { 0. };
                                         div().absolute().top_0().bottom_0().left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
-                                    .child(StyledText::new(text).with_highlights(highlights)),
+                                    .child(line_text(text, highlights, fx.inline.get(ix).map(Vec::as_slice).unwrap_or(&[]), t.text_muted)),
                             )
                     }
                     Row::Removed(text) => row
@@ -987,7 +1000,22 @@ impl Render for Editor {
                             .top(px(pad + first as f32 * line_h - offset))
                             .flex()
                             .flex_col()
-                            .children(rows),
+                            .children(rows)
+                            // Removed lines fade out in the gap that closes over them.
+                            .children(fx.gaps.iter().filter(|g| (first..last).contains(&g.row)).map(|g| {
+                                let row_top = (g.row - first) as f32 * line_h + fx.row_offset(g.row);
+                                let top = if g.above { row_top - g.height } else { row_top + line_h };
+                                div()
+                                    .absolute()
+                                    .left(gutter_w)
+                                    .right_0()
+                                    .top(px(top))
+                                    .h(px(g.height))
+                                    .overflow_hidden()
+                                    .opacity(g.alpha)
+                                    .text_color(t.text_muted)
+                                    .children(g.lines.iter().map(|l| div().h(px(line_h)).flex().items_center().whitespace_nowrap().child(l.clone())))
+                            })),
                     )
                     // Carets, over the text. Static between moves: the design has no looping motion.
                     .children(self.carets.iter().map(|g| {
@@ -1051,6 +1079,160 @@ impl Render for Editor {
                 )
             })
     }
+}
+
+/// Rows moving by `dy`: those after `row`, or from `row` on when `inclusive`.
+struct Slide {
+    row: usize,
+    inclusive: bool,
+    dy: f32,
+}
+
+/// Removed lines, drawn below (or, for whole lines, above) `row` while the gap closes.
+struct Gap {
+    row: usize,
+    above: bool,
+    lines: Vec<SharedString>,
+    height: f32,
+    alpha: f32,
+}
+
+/// Deleted text inside a line: its column, text, how much is left (1 to 0)
+/// and its full width.
+type InlineGhost = (usize, SharedString, f32, f32);
+
+/// How text that changed a moment ago is drawn this frame (Stele:
+/// project/scroll/architecture/text-never-pops-in).
+#[derive(Default)]
+struct TextMotion {
+    slides: Vec<Slide>,
+    /// Rows of new lines, fading in.
+    fading_rows: Vec<(std::ops::Range<usize>, f32)>,
+    gaps: Vec<Gap>,
+    /// Per line, its deleted text closing up, sorted by column.
+    inline: std::collections::HashMap<usize, Vec<InlineGhost>>,
+}
+
+impl TextMotion {
+    fn row_offset(&self, row: usize) -> f32 {
+        self.slides.iter().filter(|s| row > s.row || (s.inclusive && row == s.row)).map(|s| s.dy).sum()
+    }
+
+    fn row_alpha(&self, row: usize) -> f32 {
+        self.fading_rows.iter().filter(|(r, _)| r.contains(&row)).map(|(_, a)| *a).fold(1., f32::min)
+    }
+
+    /// How far a column of a line sits right of where it will rest: the
+    /// deleted text before it that has not closed yet.
+    fn shift_x(&self, line: usize, col: usize) -> f32 {
+        self.inline.get(&line).map_or(0., |g| g.iter().filter(|(c, ..)| *c < col).map(|(_, _, left, w)| left * w).sum())
+    }
+}
+
+/// More lines than this added at once fade in without sliding the rest.
+const MAX_SLIDE_LINES: usize = 40;
+
+impl Editor {
+    /// Slides, fades and gaps for text inserted or deleted a moment ago.
+    fn text_motion(&self, b: &scroll_core::buffer::Buffer, now: Instant, window: &Window) -> TextMotion {
+        let curve = motion::emph_decel();
+        let h = self.line_h;
+        let mut fx = TextMotion::default();
+        let row_of = |line: usize| self.line_rows.get(line).copied();
+        for (r, age) in self.fresh.spans(now) {
+            let k = b.slice(r.clone()).matches('\n').count();
+            if k == 0 || k > MAX_SLIDE_LINES {
+                continue;
+            }
+            let p = curve(age.as_secs_f32() / motion::TEXT_IN.as_secs_f32());
+            let line = b.line_of(r.start);
+            let Some(row) = row_of(line) else { continue };
+            // Lines below start where they were and move down; the new ones grow out of the line above.
+            fx.slides.push(Slide { row, inclusive: false, dy: -(k as f32) * h * (1. - p) });
+            if let (Some(a), Some(z)) = (row_of(line + 1), row_of(line + k)) {
+                fx.fading_rows.push((a..z + 1, p));
+            }
+        }
+        for (g, age) in self.fresh.ghosts(now) {
+            let q = age.as_secs_f32() / motion::TEXT_OUT.as_secs_f32();
+            if q >= 1. || g.at > b.len() {
+                continue;
+            }
+            let left = 1. - curve(q);
+            let line = b.line_of(g.at);
+            let Some(row) = row_of(line) else { continue };
+            let mut parts = g.text.split('\n');
+            let head = parts.next().unwrap_or_default();
+            let rest: Vec<&str> = parts.collect();
+            let whole_lines = g.at == b.line_start(line) && g.text.ends_with('\n');
+            if whole_lines {
+                // Cut lines: the gap is where they were, above what follows.
+                let lines: Vec<SharedString> = g.text.lines().map(|l| SharedString::from(l.to_string())).collect();
+                let height = lines.len() as f32 * h * left;
+                fx.slides.push(Slide { row, inclusive: true, dy: height });
+                fx.gaps.push(Gap { row, above: true, lines, height, alpha: left });
+                continue;
+            }
+            if !head.is_empty() {
+                let text = SharedString::from(head.to_string());
+                let w = self.shape(&text, window).width.as_f32();
+                fx.inline.entry(line).or_default().push((g.at - b.line_start(line), text, left, w));
+            }
+            if !rest.is_empty() {
+                let height = rest.len() as f32 * h * left;
+                let lines = rest.iter().map(|l| SharedString::from(l.to_string())).collect();
+                fx.slides.push(Slide { row, inclusive: false, dy: height });
+                fx.gaps.push(Gap { row, above: false, lines, height, alpha: left });
+            }
+        }
+        for ghosts in fx.inline.values_mut() {
+            // Stable: at one column, newest (leftmost) first, as `ghosts()` gives them.
+            ghosts.sort_by_key(|g| g.0);
+        }
+        fx
+    }
+}
+
+/// A line's text, with deleted text still closing up inside it.
+fn line_text(
+    text: SharedString,
+    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+    ghosts: &[InlineGhost],
+    ghost_color: Hsla,
+) -> gpui::AnyElement {
+    let ghosts: Vec<&InlineGhost> = ghosts.iter().filter(|g| g.0 <= text.len() && text.is_char_boundary(g.0)).collect();
+    if ghosts.is_empty() {
+        return StyledText::new(text).with_highlights(highlights).into_any_element();
+    }
+    let piece = |a: usize, z: usize| {
+        let hl: Vec<_> = highlights
+            .iter()
+            .filter(|(r, _)| r.start < z && r.end > a)
+            .map(|(r, st)| (r.start.max(a) - a..r.end.min(z) - a, *st))
+            .collect();
+        StyledText::new(SharedString::from(text[a..z].to_string())).with_highlights(hl)
+    };
+    let mut out = div().flex().items_center().whitespace_nowrap();
+    let mut at = 0;
+    for (col, ghost, left, w) in ghosts {
+        if *col > at {
+            out = out.child(piece(at, *col));
+        }
+        at = *col;
+        out = out.child(
+            div()
+                .flex_none()
+                .w(px(w * left))
+                .overflow_hidden()
+                .opacity(*left)
+                .text_color(ghost_color)
+                .child(div().whitespace_nowrap().child(ghost.clone())),
+        );
+    }
+    if at < text.len() {
+        out = out.child(piece(at, text.len()));
+    }
+    out.into_any_element()
 }
 
 fn highlight_style(colors: &Syntax, kind: Kind) -> HighlightStyle {
