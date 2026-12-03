@@ -60,6 +60,8 @@ impl ClaudeConfig {
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--verbose",
+            // Text as it streams, so replies grow instead of popping in.
+            "--include-partial-messages",
             "--permission-prompt-tool", "stdio",
         ]
         .map(String::from)

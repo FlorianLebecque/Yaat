@@ -223,6 +223,7 @@ impl AgentView {
                 self.push(parent, EntryKind::Assistant(text.trim().to_string().into()));
             }
             AgentEvent::Thinking { .. } => {}
+            AgentEvent::TextDelta { .. } => {}
             // Claude loading Scroll's tools: plumbing, not work.
             AgentEvent::ToolCall { name, .. } if name == "ToolSearch" => {}
             AgentEvent::ToolCall { id, name, input, parent } => {
