@@ -15,12 +15,15 @@
 //! the size (width, height) of a label, which may hold `\n` line breaks.
 
 pub mod flowchart;
+pub mod sequence;
 
 pub use flowchart::Flowchart;
+pub use sequence::Sequence;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Diagram {
     Flowchart(Flowchart),
+    Sequence(Sequence),
     /// A diagram type Scroll does not draw yet; `kind` is its first keyword
     /// (`gantt`, `pie`, `classDiagram`…), empty for an empty source.
     Unsupported { kind: String },
@@ -67,6 +70,7 @@ pub fn parse(src: &str) -> Diagram {
     let kind = first.split(|c: char| c.is_whitespace() || c == ';').next().unwrap_or("");
     match kind {
         "graph" | "flowchart" | "flowchart-elk" => Diagram::Flowchart(flowchart::parse(&lines)),
+        "sequenceDiagram" => Diagram::Sequence(sequence::parse(&lines)),
         _ => Diagram::Unsupported { kind: kind.to_string() },
     }
 }
@@ -123,6 +127,7 @@ mod tests {
     fn kinds() {
         assert!(matches!(parse("graph TD\nA-->B"), Diagram::Flowchart(_)));
         assert!(matches!(parse("  \n flowchart LR; A-->B"), Diagram::Flowchart(_)));
+        assert!(matches!(parse("sequenceDiagram\nA->>B: hi"), Diagram::Sequence(_)));
         assert_eq!(parse("gantt\n title x"), Diagram::Unsupported { kind: "gantt".into() });
         assert_eq!(parse("classDiagram\n A <|-- B"), Diagram::Unsupported { kind: "classDiagram".into() });
         assert_eq!(parse(""), Diagram::Unsupported { kind: String::new() });
