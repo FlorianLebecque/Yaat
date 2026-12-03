@@ -71,6 +71,7 @@ impl Module for WorkspaceModule {
             w.open_settings(Source::Project, cx)
         });
         r.command("app.quit", "Quit Scroll", |_, _, cx| cx.quit()).key("ctrl-q");
+        r.command("app.menu_bar", "Open the Menu Bar", |w, _, cx| w.open_menu_bar_from_keyboard(cx)).key("f10");
 
         // The application menu bar.
         r.menu_bar("app.file", "File", 0);
@@ -1658,6 +1659,15 @@ impl Render for Workspace {
         let dragging = self.dragged_tab(cx).is_some();
         div()
             .track_focus(&self.focus)
+            // An open menu takes the navigation keys before anything focused
+            // (an editor, an agent's input) can.
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let k = &event.keystroke;
+                let plain = !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform;
+                if plain && this.menu_key(&k.key, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // Keybindings arrive as commands, run on the user's behalf.
             .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
                 if let Err(e) = registry::run(&action.id, Origin::User, this, window, cx) {

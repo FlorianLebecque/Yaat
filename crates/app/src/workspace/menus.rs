@@ -165,6 +165,110 @@ impl Workspace {
         }
     }
 
+    /// Keys while a menu is open. Returns true when the key was the menu's.
+    pub(super) fn menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.menus.open else { return false };
+        let depth = open.levels.len() - 1;
+        let level = &open.levels[depth];
+        let (_, items) = resolve(self, &level.menu, cx);
+        let enabled: Vec<usize> = items.iter().enumerate().filter(|(_, i)| i.enabled).map(|(ix, _)| ix).collect();
+        let current = level.highlighted;
+        let bar = match open.source {
+            MenuSource::Bar(i) => i,
+        };
+        let step = |forward: bool| -> Option<usize> {
+            let pos = current.and_then(|c| enabled.iter().position(|e| *e == c));
+            let n = enabled.len();
+            if n == 0 {
+                return None;
+            }
+            Some(enabled[match (pos, forward) {
+                (None, true) => 0,
+                (None, false) => n - 1,
+                (Some(p), true) => (p + 1) % n,
+                (Some(p), false) => (p + n - 1) % n,
+            }])
+        };
+        match key {
+            "down" | "up" => {
+                if let Some(row) = step(key == "down") {
+                    self.highlight(depth, row, cx);
+                }
+            }
+            "home" | "end" => {
+                let row = if key == "home" { enabled.first() } else { enabled.last() };
+                if let Some(&row) = row {
+                    self.highlight(depth, row, cx);
+                }
+            }
+            "right" => {
+                let into_submenu = current
+                    .and_then(|c| items.get(c))
+                    .is_some_and(|i| i.enabled && matches!(i.entry, MenuEntry::Submenu { .. }));
+                if into_submenu {
+                    self.menu_hover(depth, current.unwrap(), cx);
+                    self.highlight_first(depth + 1, cx);
+                } else {
+                    let count = cx.global::<Registry>().menu_bar_entries().len();
+                    self.open_bar_menu((bar + 1) % count.max(1), cx);
+                    self.highlight_first(0, cx);
+                }
+            }
+            "left" => {
+                if depth > 0 {
+                    self.menus.open.as_mut().unwrap().levels.truncate(depth);
+                    cx.notify();
+                } else {
+                    let count = cx.global::<Registry>().menu_bar_entries().len().max(1);
+                    self.open_bar_menu((bar + count - 1) % count, cx);
+                    self.highlight_first(0, cx);
+                }
+            }
+            "enter" | "space" => {
+                if let Some(row) = current {
+                    self.menu_click(depth, row, window, cx);
+                    if self.menus.open.as_ref().is_some_and(|o| o.levels.len() > depth + 1) {
+                        self.highlight_first(depth + 1, cx);
+                    }
+                }
+            }
+            "escape" => {
+                if depth > 0 {
+                    self.menus.open.as_mut().unwrap().levels.truncate(depth);
+                    cx.notify();
+                } else {
+                    self.close_menus(None, cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Moves the highlight without opening submenus (the keyboard opens
+    /// them with Right or Enter).
+    fn highlight(&mut self, level: usize, row: usize, cx: &mut Context<Self>) {
+        if let Some(open) = self.menus.open.as_mut() {
+            open.levels.truncate(level + 1);
+            open.levels[level].highlighted = Some(row);
+            cx.notify();
+        }
+    }
+
+    fn highlight_first(&mut self, level: usize, cx: &mut Context<Self>) {
+        let Some(l) = self.menus.open.as_ref().and_then(|o| o.levels.get(level)) else { return };
+        let (_, items) = resolve(self, &l.menu, cx);
+        if let Some(first) = items.iter().position(|i| i.enabled) {
+            self.highlight(level, first, cx);
+        }
+    }
+
+    /// F10: opens the first menu bar menu, its first item lit.
+    pub(super) fn open_menu_bar_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.open_bar_menu(0, cx);
+        self.highlight_first(0, cx);
+    }
+
     /// The menu bar titles, for the title bar.
     pub(super) fn render_menu_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
