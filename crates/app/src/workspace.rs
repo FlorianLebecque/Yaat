@@ -86,6 +86,59 @@ impl Module for WorkspaceModule {
         r.menu_command("app.view", "workspace.toggle_right_dock").group("1_docks").order(1);
         r.menu_command("app.view", "workspace.toggle_bottom_dock").group("1_docks").order(2);
         r.menu_command("app.agent", "agent.new").group("1_new");
+
+        // Tabs and files: commands act on the context menu's target, else
+        // on the active tab.
+        r.command("tab.close_others", "Close Other Tabs", |w, _, cx| w.close_other_tabs(cx))
+            .when("pane.tab_count > 1");
+        r.command("tab.close_all", "Close All Tabs", |w, _, cx| w.close_all_tabs(cx)).when("pane.tab_count > 0");
+        // Splits follow a region's free space: side docks stack, the bottom
+        // dock goes side by side (Stele: project/scroll/architecture/panel-system).
+        r.command("tab.split_right", "Split Right", |w, _, cx| w.split_tab(Edge::Right, cx))
+            .when("pane.tab_count > 1 && (pane.region == 'center' || pane.region == 'bottom')");
+        r.command("tab.split_down", "Split Down", |w, _, cx| w.split_tab(Edge::Bottom, cx))
+            .when("pane.tab_count > 1 && pane.region != 'bottom'");
+        r.command("tab.move_to_left_dock", "Left Dock", |w, _, cx| w.move_tab_to(Target::Dock(DockSide::Left), cx))
+            .when("tab.kind && pane.region != 'left'");
+        r.command("tab.move_to_right_dock", "Right Dock", |w, _, cx| {
+            w.move_tab_to(Target::Dock(DockSide::Right), cx)
+        })
+        .when("tab.kind && pane.region != 'right'");
+        r.command("tab.move_to_bottom_dock", "Bottom Dock", |w, _, cx| {
+            w.move_tab_to(Target::Dock(DockSide::Bottom), cx)
+        })
+        .when("tab.kind && pane.region != 'bottom'");
+        r.command("tab.move_to_editor_area", "Editor Area", |w, _, cx| {
+            let pane = w.layout.active_center;
+            w.move_tab_to(Target::Pane { pane, index: None }, cx)
+        })
+        .when("tab.kind && pane.region != 'center'");
+        r.command("file.copy_path", "Copy Path", |w, _, cx| w.copy_target_path(false, cx)).when("resource.path");
+        r.command("file.copy_relative_path", "Copy Relative Path", |w, _, cx| w.copy_target_path(true, cx))
+            .when("resource.path");
+        r.command("file.reveal_in_tree", "Reveal in File Tree", |w, _, cx| w.reveal_in_tree(cx))
+            .when("resource.path");
+
+        for (menu, group) in [("tab", "1_close"), ("editor", "3_close")] {
+            r.menu_command(menu, "workspace.close_tab").group(group).order(0);
+        }
+        r.menu_command("tab", "tab.close_others").group("1_close").order(1);
+        for menu in ["tab", "editor"] {
+            r.menu_command(menu, "tab.split_right").group("2_layout").order(0);
+            r.menu_command(menu, "tab.split_down").group("2_layout").order(1);
+        }
+        r.submenu("tab", "tab.move_to", "Move To").group("2_layout").order(2);
+        r.menu_command("tab.move_to", "tab.move_to_editor_area").order(0);
+        r.menu_command("tab.move_to", "tab.move_to_left_dock").order(1);
+        r.menu_command("tab.move_to", "tab.move_to_right_dock").order(2);
+        r.menu_command("tab.move_to", "tab.move_to_bottom_dock").order(3);
+        for (menu, group) in [("tab", "3_path"), ("editor", "1_path")] {
+            r.menu_command(menu, "file.copy_path").group(group).order(0);
+            r.menu_command(menu, "file.copy_relative_path").group(group).order(1);
+            r.menu_command(menu, "file.reveal_in_tree").group(group).order(2);
+        }
+        r.menu_command("pane.strip", "tab.close_all").group("1_close");
+        r.menu_command("pane.strip", "agent.new").group("2_new");
     }
 }
 
@@ -600,6 +653,60 @@ impl Workspace {
         if let Some(tab) = self.target_tab() {
             self.close_tab(tab, cx);
         }
+    }
+
+    fn close_other_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(keep) = self.target_tab() else { return };
+        let others: Vec<TabId> =
+            self.layout.panes[&self.target_pane()].tabs.iter().copied().filter(|t| *t != keep).collect();
+        for tab in others {
+            self.close_tab(tab, cx);
+        }
+    }
+
+    fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        for tab in self.layout.panes[&self.target_pane()].tabs.clone() {
+            self.close_tab(tab, cx);
+        }
+    }
+
+    /// Moves the target tab into a new pane beside its own.
+    fn split_tab(&mut self, edge: Edge, cx: &mut Context<Self>) {
+        let pane = self.target_pane();
+        self.move_tab_to(Target::Split { pane, edge }, cx);
+    }
+
+    fn move_tab_to(&mut self, target: Target, cx: &mut Context<Self>) {
+        let Some(tab) = self.target_tab() else { return };
+        self.layout.move_tab(tab, target);
+        self.layout.activate(tab);
+        self.changed(cx);
+    }
+
+    fn copy_target_path(&mut self, relative: bool, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.target_path() else { return };
+        let text = match path.strip_prefix(&self.root) {
+            Ok(rel) if relative => rel.display().to_string(),
+            _ => path.display().to_string(),
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+    }
+
+    /// Shows the target file in the file tree: brings the tree up (making
+    /// one if there is none), opens the folders above the file and glides
+    /// its row into view.
+    fn reveal_in_tree(&mut self, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.target_path() else { return };
+        let tree_tab = match self.layout.find_tab(&TabKind::FileTree) {
+            Some(tab) => tab,
+            None => self.layout.add_tab(TabKind::FileTree, self.layout.dock_pane(DockSide::Left)),
+        };
+        self.layout.activate(tree_tab);
+        self.ensure_item(tree_tab, &TabKind::FileTree, cx);
+        if let Some(Item::Tree(tree)) = self.items.get(&tree_tab) {
+            tree.update(cx, |tree, cx| tree.reveal(&path, cx));
+        }
+        self.changed(cx);
     }
 
     /// The tab a command acts on: the context menu's, else the active one in

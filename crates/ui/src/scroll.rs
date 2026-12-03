@@ -67,6 +67,23 @@ impl SmoothScroll {
         *self = Self { max: self.max, ..Self::new(self.line_h) };
     }
 
+    /// Glides so that `y` (pixels from the top) shows, with `context`
+    /// pixels around it, in a view `height` tall. Lands on a whole line.
+    pub fn reveal(&mut self, y: f32, height: f32, context: f32, now: Instant) {
+        let (top, bottom) = (self.target, self.target + height);
+        let goal = if y - context < top {
+            y - context
+        } else if y + self.line_h + context > bottom {
+            y + self.line_h + context - height
+        } else {
+            return;
+        };
+        self.raw = goal.clamp(0., self.max);
+        self.target = self.snap(self.raw);
+        self.tau = WHEEL_TAU;
+        self.last_frame.get_or_insert(now);
+    }
+
     /// Changes the line height (a setting changed), keeping the same line at
     /// the top.
     pub fn set_line_height(&mut self, line_h: f32) {

@@ -65,6 +65,8 @@ pub struct FileTreeView {
     selected: Option<PathBuf>,
     scroll: SmoothScroll,
     scroll_generation: usize,
+    /// The view's height at the last paint, for revealing rows.
+    view_h: std::rc::Rc<std::cell::Cell<f32>>,
     theme: Theme,
 }
 
@@ -79,6 +81,7 @@ impl FileTreeView {
             selected: None,
             scroll: SmoothScroll::new(ROW_H),
             scroll_generation: 0,
+            view_h: Default::default(),
             theme,
         };
         view.update_bounds();
@@ -87,6 +90,19 @@ impl FileTreeView {
 
     pub fn expanded(&self) -> Vec<PathBuf> {
         self.tree.expanded().map(Path::to_path_buf).collect()
+    }
+
+    /// Opens the folders above `path`, glides its row into view and selects
+    /// it.
+    pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(ix) = self.tree.reveal(path) else { return };
+        self.update_bounds();
+        // A tree not drawn yet (just made) has no height: assume a screenful.
+        let height = Some(self.view_h.get()).filter(|h| *h > 0.).unwrap_or(600.);
+        self.scroll.reveal(ix as f32 * ROW_H, height, ROW_H * 2., Instant::now());
+        self.selected = Some(path.to_path_buf());
+        cx.emit(FileTreeEvent::ExpandedChanged);
+        cx.notify();
     }
 
     pub fn set_selected(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -219,6 +235,12 @@ impl Render for FileTreeView {
             .size_full()
             .relative()
             .overflow_hidden()
+            .child({
+                let view_h = self.view_h.clone();
+                gpui::canvas(move |b, _, _| view_h.set(b.size.height.as_f32()), |_, _, _, _| {})
+                    .absolute()
+                    .size_full()
+            })
             .font_family(fonts::UI)
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .child(

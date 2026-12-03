@@ -63,6 +63,24 @@ impl FileTree {
         self.rebuild();
     }
 
+    /// Expands every folder between the root and `path`, so its row shows.
+    /// Returns that row's index, or None when `path` is not under the root
+    /// or is left out of listings.
+    pub fn reveal(&mut self, path: &Path) -> Option<usize> {
+        let relative = path.strip_prefix(&self.root).ok()?;
+        let mut dir = self.root.clone();
+        let mut changed = false;
+        let parts: Vec<_> = relative.components().collect();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            dir.push(part);
+            changed |= self.expanded.insert(dir.clone());
+        }
+        if changed {
+            self.rebuild();
+        }
+        self.rows.iter().position(|r| r.entry.path == path)
+    }
+
     /// Changes what listings leave out; re-reads the folders if it changed.
     pub fn set_options(&mut self, options: ListOptions) {
         if self.options != options {
@@ -143,6 +161,13 @@ mod tests {
         assert_eq!(tree.rows().len(), 2);
         let saved: Vec<PathBuf> = tree.expanded().map(Path::to_path_buf).collect();
         assert_eq!(saved, [PathBuf::from("src/inner")]);
+
+        // Revealing a file opens the folders above it and finds its row.
+        let mut revealing = FileTree::new(root.clone());
+        assert_eq!(revealing.reveal(&root.join("src/inner/deep.rs")), Some(2));
+        assert_eq!(revealing.rows().len(), 5);
+        assert_eq!(revealing.reveal(&root.join("elsewhere")), None);
+        assert_eq!(revealing.reveal(Path::new("/not/under/root")), None);
 
         let mut restored = FileTree::new(root.clone());
         restored.set_expanded([Path::new("src"), Path::new("src/inner"), Path::new("gone")]);

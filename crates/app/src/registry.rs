@@ -485,6 +485,35 @@ mod tests {
     }
 
     #[test]
+    fn the_workspace_menus_offer_what_applies() {
+        let mut r = Registry::default();
+        crate::workspace::WorkspaceModule.register(&mut r);
+        assert_eq!(r.problems(), Vec::<String>::new(), "every condition and key parses");
+
+        let titles = |keys: &when::Context, menu: &str| -> Vec<String> {
+            r.menu(menu, keys, Unavailable::Hide).into_iter().flatten().map(|i| i.title.to_string()).collect()
+        };
+        // A lone file tab in the editor area: nothing to close besides it,
+        // no split (its pane would be left empty), no move to where it is.
+        let mut keys = when::Context::new();
+        keys.set("pane.tab_count", 1usize).set("pane.region", "center").set("tab.kind", "file");
+        keys.set("resource.path", "/p/a.rs").set("menu.surface", "tab");
+        let lone = titles(&keys, "tab");
+        assert!(lone.contains(&"Close Tab".to_string()));
+        assert!(!lone.contains(&"Close Other Tabs".to_string()));
+        assert!(!lone.contains(&"Split Right".to_string()));
+        assert!(lone.contains(&"Move To".to_string()));
+        assert!(!titles(&keys, "tab.move_to").contains(&"Editor Area".to_string()));
+
+        // Two tabs in the left dock: it stacks, so only Split Down.
+        keys.set("pane.tab_count", 2usize).set("pane.region", "left");
+        let docked = titles(&keys, "tab");
+        assert!(docked.contains(&"Split Down".to_string()) && !docked.contains(&"Split Right".to_string()));
+        assert!(docked.contains(&"Close Other Tabs".to_string()));
+        assert_eq!(titles(&keys, "tab.move_to"), ["Editor Area", "Right Dock", "Bottom Dock"]);
+    }
+
+    #[test]
     fn keys_read_like_people_say_them() {
         assert_eq!(pretty_keys("ctrl-shift-j"), "Ctrl Shift J");
         assert_eq!(pretty_keys("ctrl-,"), "Ctrl ,");
