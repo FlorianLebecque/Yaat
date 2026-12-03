@@ -212,7 +212,7 @@ impl AgentView {
     fn answer(&mut self, request_id: String, allow: bool, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let decision = if allow {
-            PermissionDecision::Allow { updated_input: None }
+            PermissionDecision::Allow { updated_input: None, always: false }
         } else {
             PermissionDecision::Deny { message: "The user declined this in Scroll.".into() }
         };
@@ -353,7 +353,7 @@ impl AgentView {
                 }
             }
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
-            AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
+            AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) | AgentEvent::PermissionMode(_) => {}
             AgentEvent::Exited { code } => {
                 self.busy = false;
                 self.streaming.clear();

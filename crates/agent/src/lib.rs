@@ -15,6 +15,8 @@ pub trait AgentSession: Send + Sync {
     /// Send a user message. Allowed while a turn runs; it is queued.
     fn prompt(&self, text: &str) -> anyhow::Result<()>;
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) -> anyhow::Result<()>;
+    /// Switch the permission mode; confirmed by `AgentEvent::PermissionMode`.
+    fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()>;
     /// Stop the current turn.
     fn interrupt(&self) -> anyhow::Result<()>;
     /// Stop one background task (subagent, background command).
