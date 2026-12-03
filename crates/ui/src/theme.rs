@@ -40,6 +40,8 @@ pub struct Theme {
     /// Neutral shadow; never tinted.
     pub shadow: Hsla,
     pub syntax: Syntax,
+    /// The terminal's 16 ANSI colours, from the syntax hues.
+    pub ansi: [Hsla; 16],
     pub origin: Origins,
 }
 
@@ -145,6 +147,7 @@ impl Theme {
             warning: alpha(0xe0a84a, 1.),
             shadow: alpha(0x000000, 0.35),
             syntax: Syntax::dark(),
+            ansi: [0x2a2c31, 0xf28b82, 0xb9d98c, 0xe6c87a, 0x8fc8ff, 0xc3a6ff, 0x7fd8c4, 0xc8ccd3, 0x5c626d, 0xffa69e, 0xcfe8a8, 0xf2d892, 0xb0d8ff, 0xd8c4ff, 0xa0ead8, 0xeceef1].map(|c| alpha(c, 1.)),
             origin: Origins {
                 user: alpha(ACCENT, 1.),
                 system: alpha(0xffffff, 0.7),
@@ -180,6 +183,8 @@ impl Theme {
             warning: alpha(0x9a6700, 1.),
             shadow: alpha(0x000000, 0.14),
             syntax: Syntax::light(),
+            // "White" stays readable on the light surface.
+            ansi: [0x1c1f24, 0xb3261e, 0x4f7a1f, 0x8a6a10, 0x2f6db3, 0x7a4fd0, 0x167a6a, 0x6b717c, 0x434852, 0xd0453a, 0x5f8f2a, 0x9a6700, 0x3f82cc, 0x8f62e0, 0x1d8f7c, 0x80868f].map(|c| alpha(c, 1.)),
             origin: Origins {
                 user: alpha(ACCENT_LIGHT, 1.),
                 system: alpha(0x000000, 0.55),
@@ -241,6 +246,7 @@ impl Theme {
             warning: m(self.warning, to.warning),
             shadow: m(self.shadow, to.shadow),
             syntax: self.syntax.mix(&to.syntax, t),
+            ansi: std::array::from_fn(|i| m(self.ansi[i], to.ansi[i])),
             origin: Origins {
                 user: m(self.origin.user, to.origin.user),
                 system: m(self.origin.system, to.origin.system),

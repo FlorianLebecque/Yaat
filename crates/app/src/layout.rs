@@ -20,6 +20,8 @@ pub enum TabKind {
     /// Relative to the project root.
     File(PathBuf),
     Agent,
+    /// A shell in the project folder; a fresh one after a restart.
+    Terminal,
     /// A file in a viewer (Stele: project/scroll/architecture/viewer-tabs):
     /// the viewer's registered id, the path relative to the project root.
     Viewer { viewer: String, path: PathBuf },

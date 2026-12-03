@@ -7,6 +7,7 @@ mod file_tree;
 mod layout;
 mod registry;
 mod settings;
+mod terminal_view;
 mod viewers;
 mod workspace;
 
@@ -20,13 +21,14 @@ use c4_view::C4Module;
 use editor::EditorModule;
 use file_tree::FileTreeModule;
 use registry::Registry;
+use terminal_view::TerminalModule;
 use workspace::{Workspace, WorkspaceModule};
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &TerminalModule],
             settings::user_path().as_deref(),
             cx,
         );

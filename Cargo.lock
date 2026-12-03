@@ -4286,6 +4286,7 @@ dependencies = [
  "scroll-agent",
  "scroll-c4",
  "scroll-core",
+ "scroll-terminal",
  "scroll-ui",
  "serde",
  "serde_json",
