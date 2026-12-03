@@ -18,7 +18,7 @@ use gpui::{
     AnimationExt as _,
     App, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontStyle,
     Global, HighlightStyle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    ScrollEvent, ShapedLine, SharedString, StyledText, Subscription, TextRun, TouchPhase,
+    ContentMask, ScrollEvent, ShapedGlyph, ShapedLine, SharedString, Subscription, TextRun, TouchPhase,
     UTF16Selection, WeakEntity, Window, canvas, div, font, point, prelude::*, px, size,
 };
 use scroll_core::{
@@ -549,7 +549,7 @@ impl Editor {
         let version = b.version();
         // Selections follow changes made by others (agents, other views).
         self.edit.sync(b);
-        self.fresh.sync(b, Instant::now(), motion::TEXT_IN.mul_f32(self.motion_scale));
+        self.fresh.sync(b, Instant::now(), (motion::TEXT_IN + motion::TEXT_STAGGER_MAX).mul_f32(self.motion_scale));
         self.lines = (0..b.line_count()).map(|i| SharedString::from(b.slice(b.line_start(i)..b.line_end(i)))).collect();
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
@@ -904,14 +904,11 @@ impl Render for Editor {
         let now = Instant::now();
         self.motion_scale = if cx.reduce_motion() { 0. } else { settings.motion.clamp(0., 4.) };
         let (text_in, text_out) = (motion::TEXT_IN.mul_f32(self.motion_scale), motion::TEXT_OUT.mul_f32(self.motion_scale));
-        self.fresh.expire(now, text_in);
+        self.fresh.expire(now, text_in + motion::TEXT_STAGGER_MAX.mul_f32(self.motion_scale));
         let fading = !self.fresh.is_empty() && self.motion_scale > 0.;
         if fading {
             window.request_animation_frame();
         }
-        // Text moving aside is reflow: the `standard` curve, which keeps
-        // easing to the end instead of jumping most of the way at once.
-        let fade_curve = motion::standard();
         let t = self.theme;
         let gutter_w = px(self.gutter_w());
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
@@ -975,15 +972,7 @@ impl Render for Editor {
         // runs past the line's end) and text fading in.
         let decorate = |ix: usize| -> LineMarks {
             let (ls, le) = (b.line_start(ix), b.line_end(ix));
-            let mut marks = LineMarks::default();
-            if fading {
-                for (r, age) in self.fresh.spans(now) {
-                    if r.start < le && r.end > ls {
-                        let shown = fade_curve(age.as_secs_f32() / text_in.as_secs_f32());
-                        marks.fades.push((r.start.max(ls) - ls..r.end.min(le) - ls, shown));
-                    }
-                }
-            }
+            let mut marks = LineMarks { fades: fx.fades.get(&ix).cloned().unwrap_or_default(), ..Default::default() };
             for (i, s) in self.edit.selections().iter().enumerate() {
                 let r = s.range();
                 if !s.is_empty() && r.start <= le && r.end > ls {
@@ -1010,14 +999,12 @@ impl Render for Editor {
         let rows: Vec<gpui::Div> = (first..last)
             .map(|r| {
                 let dy = fx.row_offset(r);
-                let alpha = fx.row_alpha(r);
                 let row = div()
                     .h(px(line_h))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .when(dy != 0., |d| d.relative().top(px(dy)))
-                    .when(alpha < 1., |d| d.opacity(alpha));
+                    .when(dy != 0., |d| d.relative().top(px(dy)));
                 let gutter = |label: String| {
                     div()
                         .w(gutter_w)
@@ -1064,15 +1051,17 @@ impl Render for Editor {
                                 (a < z || (past && e >= seg_end)).then(|| (a.min(z) - seg_start, z - seg_start, past, None))
                             })
                             .collect();
-                        let fades = marks.map(|m| m.fades.clone()).unwrap_or_default().into_iter().filter_map(|(r, shown)| {
-                            Some((clip(r)?, HighlightStyle { fade_out: Some(1. - shown), ..Default::default() }))
-                        });
-                        let highlights: Vec<_> = gpui::combine_highlights(highlights, fades).collect();
-                        let shaped = (!spans.is_empty()).then(|| self.shape(&text, window));
+                        let fades: Vec<_> = marks
+                            .map(|m| m.fades.clone())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|(r, shown)| Some((clip(r)?, shown)))
+                            .collect();
+                        let (shaped, colors) = self.shape_styled(&text, &highlights, window);
                         let line_ix = *ix;
                         let shift = |i: usize| if whole { fx.shift_x(line_ix, i) } else { 0. };
-                        let x = |i: usize| shaped.as_ref().map_or(0., |l| l.x_for_index(i).as_f32()) + shift(i);
-                        let inline = if whole { fx.inline.get(ix).map(Vec::as_slice).unwrap_or(&[]) } else { &[] };
+                        let x = |i: usize| shaped.x_for_index(i).as_f32() + shift(i);
+                        let inline = if whole { fx.inline.get(ix).cloned().unwrap_or_default() } else { Vec::new() };
                         // A selection that takes the line break shows half a space past the end.
                         let past_w = self.font_size * 0.3;
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
@@ -1095,7 +1084,7 @@ impl Render for Editor {
                                         let right = right.max(left) + if past { past_w } else { 0. };
                                         div().absolute().top_0().bottom_0().left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
-                                    .child(line_text(text, highlights, inline, t.text_muted)),
+                                    .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
                             )
                     }
                     Row::Removed(text) => row
@@ -1160,7 +1149,7 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .children(rows)
-                            // Removed lines fade out in the gap that closes over them.
+                            // Removed lines erase in the gap, which closes over them once they are gone.
                             .children(fx.gaps.iter().filter(|g| (first..last).contains(&g.row)).map(|g| {
                                 let row_top = (g.row - first) as f32 * line_h + fx.row_offset(g.row);
                                 let top = if g.above { row_top - g.height } else { row_top + line_h };
@@ -1171,9 +1160,17 @@ impl Render for Editor {
                                     .top(px(top))
                                     .h(px(g.height))
                                     .overflow_hidden()
-                                    .opacity(g.alpha)
-                                    .text_color(t.text_muted)
-                                    .children(g.lines.iter().map(|l| div().h(px(line_h)).flex().items_center().whitespace_nowrap().child(l.clone())))
+                                    .children(g.lines.iter().map(|(l, fades)| {
+                                        let colors = vec![(l.len(), t.text_muted)];
+                                        div().h(px(line_h)).flex().items_center().child(motion_line(
+                                            l.clone(),
+                                            colors,
+                                            fades.clone(),
+                                            Vec::new(),
+                                            t.text_muted,
+                                            line_h,
+                                        ))
+                                    }))
                             })),
                     )
                     // An empty prompt shows what it is for, focused or not, under
@@ -1259,17 +1256,31 @@ struct Slide {
 struct Gap {
     row: usize,
     above: bool,
-    lines: Vec<SharedString>,
+    /// Each removed line, with how much of each character is left (by byte span).
+    lines: Vec<(ShapedLine, Fades)>,
     height: f32,
-    alpha: f32,
 }
 
-/// Text changing inside a line, drawn in a box whose width eases.
+/// Characters by byte span, with how much of each is shown (0 to 1).
+type Fades = Vec<(std::ops::Range<usize>, f32)>;
+
+/// One character of an edit inside a line: its byte span (in the line, or
+/// in the deleted text), how much of its width is open (0 to 1), its width.
+#[derive(Clone)]
+struct Char {
+    span: std::ops::Range<usize>,
+    open: f32,
+    w: f32,
+}
+
+/// Text changing inside a line. Each character opens or closes on its own
+/// clock, so the text after it slides over character by character.
+#[derive(Clone)]
 enum Inline {
-    /// Deleted text at a column: `left` of its width still open (1 to 0).
-    Closing { col: usize, text: SharedString, left: f32, w: f32 },
-    /// Inserted text, a byte range of the line: `open` of its width shown (0 to 1).
-    Opening { start: usize, end: usize, open: f32, w: f32 },
+    /// Deleted text at a column, laid out on its own.
+    Closing { col: usize, text: Box<ShapedLine>, chars: Vec<Char> },
+    /// Inserted text: its characters, spans of the line.
+    Opening { start: usize, chars: Vec<Char> },
 }
 
 impl Inline {
@@ -1279,6 +1290,22 @@ impl Inline {
             Inline::Opening { start, .. } => *start,
         }
     }
+
+    /// How far it moves what sits at `col` from where it will rest: right by
+    /// deleted text still open before it (at `col` too when `at_col`: the
+    /// caret sits left of a ghost, the text right of it), left by inserted
+    /// text not open yet.
+    fn shift(&self, col: usize, at_col: bool) -> f32 {
+        match self {
+            Inline::Closing { col: c, chars, .. } if *c < col || (at_col && *c == col) => chars.iter().map(|c| c.open * c.w).sum(),
+            Inline::Opening { chars, .. } => chars.iter().filter(|c| c.span.start < col).map(|c| -(1. - c.open) * c.w).sum(),
+            _ => 0.,
+        }
+    }
+}
+
+fn shift(items: &[Inline], col: usize, at_col: bool) -> f32 {
+    items.iter().map(|i| i.shift(col, at_col)).sum()
 }
 
 /// How text that changed a moment ago is drawn this frame (Stele:
@@ -1286,8 +1313,8 @@ impl Inline {
 #[derive(Default)]
 struct TextMotion {
     slides: Vec<Slide>,
-    /// Rows of new lines, fading in.
-    fading_rows: Vec<(std::ops::Range<usize>, f32)>,
+    /// Per line, inserted characters by byte span, with how far faded in (0 to 1).
+    fades: std::collections::HashMap<usize, Vec<(std::ops::Range<usize>, f32)>>,
     gaps: Vec<Gap>,
     /// Per line, text opening or closing inside it, sorted by column.
     inline: std::collections::HashMap<usize, Vec<Inline>>,
@@ -1298,25 +1325,9 @@ impl TextMotion {
         self.slides.iter().filter(|s| row > s.row || (s.inclusive && row == s.row)).map(|s| s.dy).sum()
     }
 
-    fn row_alpha(&self, row: usize) -> f32 {
-        self.fading_rows.iter().filter(|(r, _)| r.contains(&row)).map(|(_, a)| *a).fold(1., f32::min)
-    }
-
-    /// How far a column of a line sits from where it will rest: right by
-    /// deleted text before it not closed yet, left by inserted text not open yet.
+    /// How far a caret at a column of a line sits from where it will rest.
     fn shift_x(&self, line: usize, col: usize) -> f32 {
-        let Some(items) = self.inline.get(&line) else { return 0. };
-        items
-            .iter()
-            .map(|i| match *i {
-                Inline::Closing { col: c, left, w, .. } if c < col => left * w,
-                Inline::Opening { start, end, open, w } if col > start => {
-                    let part = if col >= end { 1. } else { (col - start) as f32 / (end - start) as f32 };
-                    -(1. - open) * w * part
-                }
-                _ => 0.,
-            })
-            .sum()
+        self.inline.get(&line).map_or(0., |items| shift(items, col, false))
     }
 }
 
@@ -1326,67 +1337,110 @@ const MAX_SLIDE_LINES: usize = 40;
 impl Editor {
     /// Slides, fades and gaps for text inserted or deleted a moment ago.
     fn text_motion(&self, b: &scroll_core::buffer::Buffer, now: Instant, text_in: Duration, text_out: Duration, window: &Window) -> TextMotion {
+        // Text moving aside is reflow: the `standard` curve, which keeps
+        // easing to the end instead of jumping most of the way at once.
         let curve = motion::standard();
         let h = self.line_h;
         let mut fx = TextMotion::default();
         let row_of = |line: usize| self.line_rows.get(line).copied();
+        let (per, most) = (
+            motion::TEXT_STAGGER.mul_f32(self.motion_scale).as_secs_f32(),
+            motion::TEXT_STAGGER_MAX.mul_f32(self.motion_scale).as_secs_f32(),
+        );
+        // The delay between the characters of an edit of `n` of them.
+        let step = |n: usize| per.min(most / n.max(1) as f32);
+        // How far through `life` a character starting `delay` into an edit `age` old is.
+        let progress = |age: Duration, delay: f32, life: Duration| curve(((age.as_secs_f32() - delay) / life.as_secs_f32()).clamp(0., 1.));
+        let width = |l: &ShapedLine, span: &std::ops::Range<usize>| l.x_for_index(span.end).as_f32() - l.x_for_index(span.start).as_f32();
         for (r, age) in self.fresh.spans(now) {
-            let k = b.slice(r.clone()).matches('\n').count();
-            let p = curve(age.as_secs_f32() / text_in.as_secs_f32());
+            let inserted = b.slice(r.clone());
+            let k = inserted.matches('\n').count();
             let line = b.line_of(r.start);
-            if k == 0 {
-                // Within a line: the text after it moves aside as it opens.
-                let (ls, text) = (b.line_start(line), &self.lines[line.min(self.lines.len().saturating_sub(1))]);
-                let (start, end) = (r.start - ls, r.end - ls);
-                // At the line's end nothing moves aside: the text only fades in, drawn
-                // whole. Opening it would draw it as separate pieces, each snapped to the
-                // pixel grid and unkerned, which shift when it lands (typing wobbles).
-                if end < text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                    let w = self.shape(&SharedString::from(text[start..end].to_string()), window).width.as_f32();
-                    fx.inline.entry(line).or_default().push(Inline::Opening { start, end, open: p, w });
+            let step = step(inserted.chars().count());
+            // Characters type in left to right.
+            let (mut l, mut ls) = (line, b.line_start(line));
+            let mut chars = Vec::new();
+            for (i, (o, c)) in inserted.char_indices().enumerate() {
+                let at = r.start + o;
+                if c == '\n' {
+                    (l, ls) = (l + 1, at + 1);
+                    continue;
                 }
+                let p = progress(age, i as f32 * step, text_in);
+                let span = at - ls..at - ls + c.len_utf8();
+                fx.fades.entry(l).or_default().push((span.clone(), p));
+                chars.push((span, p));
+            }
+            if k == 0 {
+                // Within a line: the text after it moves aside as each character opens.
+                let Some(text) = self.lines.get(line) else { continue };
+                let shaped = self.shape(text, window);
+                let chars = chars
+                    .into_iter()
+                    .filter(|(span, _)| span.end <= text.len())
+                    .map(|(span, open)| Char { w: width(&shaped, &span), span, open })
+                    .collect();
+                fx.inline.entry(line).or_default().push(Inline::Opening { start: r.start - b.line_start(line), chars });
                 continue;
             }
             if k > MAX_SLIDE_LINES {
                 continue;
             }
             let Some(row) = row_of(line) else { continue };
-            // Lines below start where they were and move down; the new ones grow out of the line above.
+            // Lines below start where they were and move down; the new ones type in.
+            let p = progress(age, 0., text_in);
             fx.slides.push(Slide { row, inclusive: false, dy: -(k as f32) * h * (1. - p) });
-            if let (Some(a), Some(z)) = (row_of(line + 1), row_of(line + k)) {
-                fx.fading_rows.push((a..z + 1, p));
-            }
         }
         for (g, age) in self.fresh.ghosts(now) {
-            let q = age.as_secs_f32() / text_out.as_secs_f32();
-            if q >= 1. || g.at > b.len() {
+            let n = g.text.chars().count();
+            let step = step(n);
+            // The gap closes as the last character to go (the first) goes.
+            let gap_left = 1. - progress(age, n.saturating_sub(1) as f32 * step, text_out);
+            if gap_left <= 0. || g.at > b.len() {
                 continue;
             }
-            let left = 1. - curve(q);
             let line = b.line_of(g.at);
             let Some(row) = row_of(line) else { continue };
-            let mut parts = g.text.split('\n');
-            let head = parts.next().unwrap_or_default();
-            let rest: Vec<&str> = parts.collect();
-            let whole_lines = g.at == b.line_start(line) && g.text.ends_with('\n');
-            if whole_lines {
+            // Characters erase from the end back, as held Backspace does: (byte, char, how much is left).
+            let chars: Vec<(usize, char, f32)> =
+                g.text.char_indices().enumerate().map(|(i, (o, c))| (o, c, 1. - progress(age, (n - 1 - i) as f32 * step, text_out))).collect();
+            // A deleted line, from its byte offset in the deleted text, with its characters' fades.
+            let gap_line = |(o, part): (usize, &str)| {
+                let fades = chars.iter().filter(|(b, ..)| (o..o + part.len()).contains(b)).map(|(b, c, left)| (b - o..b - o + c.len_utf8(), *left)).collect();
+                (self.shape(&SharedString::from(part.to_string()), window), fades)
+            };
+            let mut pieces = Vec::new();
+            let mut o = 0;
+            for part in g.text.split('\n') {
+                pieces.push((o, part.strip_suffix('\r').unwrap_or(part)));
+                o += part.len() + 1;
+            }
+            if g.at == b.line_start(line) && g.text.ends_with('\n') {
                 // Cut lines: the gap is where they were, above what follows.
-                let lines: Vec<SharedString> = g.text.lines().map(|l| SharedString::from(l.to_string())).collect();
-                let height = lines.len() as f32 * h * left;
+                let lines: Vec<_> = pieces[..pieces.len() - 1].iter().copied().map(gap_line).collect();
+                let height = lines.len() as f32 * h * gap_left;
                 fx.slides.push(Slide { row, inclusive: true, dy: height });
-                fx.gaps.push(Gap { row, above: true, lines, height, alpha: left });
+                fx.gaps.push(Gap { row, above: true, lines, height });
                 continue;
             }
+            let head = pieces[0].1;
             if !head.is_empty() {
-                let text = SharedString::from(head.to_string());
-                let w = self.shape(&text, window).width.as_f32();
-                fx.inline.entry(line).or_default().push(Inline::Closing { col: g.at - b.line_start(line), text, left, w });
+                let text = self.shape(&SharedString::from(head.to_string()), window);
+                let chars = chars
+                    .iter()
+                    .filter(|(o, ..)| *o < head.len())
+                    .map(|&(o, c, open)| {
+                        let span = o..o + c.len_utf8();
+                        Char { w: width(&text, &span), span, open }
+                    })
+                    .collect();
+                fx.inline.entry(line).or_default().push(Inline::Closing { col: g.at - b.line_start(line), text: Box::new(text), chars });
             }
-            if !rest.is_empty() {
-                let height = rest.len() as f32 * h * left;
-                let lines = rest.iter().map(|l| SharedString::from(l.to_string())).collect();
+            if pieces.len() > 1 {
+                let lines: Vec<_> = pieces[1..].iter().copied().map(gap_line).collect();
+                let height = lines.len() as f32 * h * gap_left;
                 fx.slides.push(Slide { row, inclusive: false, dy: height });
-                fx.gaps.push(Gap { row, above: false, lines, height, alpha: left });
+                fx.gaps.push(Gap { row, above: false, lines, height });
             }
         }
         for items in fx.inline.values_mut() {
@@ -1397,58 +1451,127 @@ impl Editor {
     }
 }
 
-/// A line's text, with inserted text opening and deleted text closing inside it.
-fn line_text(
-    text: SharedString,
-    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
-    items: &[Inline],
-    ghost_color: Hsla,
-) -> gpui::AnyElement {
-    let fits = |i: usize| i <= text.len() && text.is_char_boundary(i);
-    let items: Vec<&Inline> = items
-        .iter()
-        .filter(|i| match i {
-            Inline::Closing { col, .. } => fits(*col),
-            Inline::Opening { start, end, .. } => fits(*start) && fits(*end) && start < end,
-        })
-        .collect();
-    if items.is_empty() {
-        return StyledText::new(text).with_highlights(highlights).into_any_element();
-    }
-    let piece = |a: usize, z: usize| {
-        let hl: Vec<_> = highlights
-            .iter()
-            .filter(|(r, _)| r.start < z && r.end > a)
-            .map(|(r, st)| (r.start.max(a) - a..r.end.min(z) - a, *st))
-            .collect();
-        StyledText::new(SharedString::from(text[a..z].to_string())).with_highlights(hl)
-    };
-    let boxed = |w: f32| div().flex_none().w(px(w)).overflow_hidden().whitespace_nowrap();
-    let mut out = div().flex().items_center().whitespace_nowrap();
-    let mut at = 0;
-    for item in items {
-        // Overlapping changes (rare, mid-flight): the later one waits.
-        if item.col() < at {
-            continue;
-        }
-        if item.col() > at {
-            out = out.child(piece(at, item.col()));
-        }
-        at = item.col();
-        match item {
-            Inline::Closing { text: ghost, left, w, .. } => {
-                out = out.child(boxed(w * left).opacity(*left).text_color(ghost_color).child(ghost.clone()));
+/// A line painted glyph by glyph from its resting layout (`colors`: byte
+/// lengths and their colors). Inserted characters fade (`fades`) and open,
+/// deleted ones close in `ghost`, and the rest slides by what is open. The
+/// line is never re-laid out mid-motion, so kerning and ligatures hold and
+/// the last frame is the resting frame: nothing settles when motion ends.
+fn motion_line(
+    line: ShapedLine,
+    colors: Vec<(usize, Hsla)>,
+    fades: Vec<(std::ops::Range<usize>, f32)>,
+    items: Vec<Inline>,
+    ghost: Hsla,
+    line_h: f32,
+) -> impl IntoElement {
+    let width = (line.width.as_f32() + shift(&items, line.len(), true)).max(0.);
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let o = bounds.origin;
+            let baseline = o.y + (bounds.size.height - line.ascent - line.descent) / 2. + line.ascent;
+            let color_at = |i: usize| {
+                let mut end = 0;
+                colors.iter().find(|(len, _)| {
+                    end += len;
+                    i < end
+                })
+                .or(colors.last())
+                .map_or(ghost, |c| c.1)
+            };
+            // A glyph at `x`, cut to `clip` px wide while it opens or closes.
+            let paint = |window: &mut Window, x: Pixels, font_id, g: &ShapedGlyph, color: Hsla, clip: Option<f32>| {
+                let origin = point(x, baseline);
+                let draw = |window: &mut Window| {
+                    let _ = if g.is_emoji {
+                        window.paint_emoji(origin, font_id, g.id, line.font_size)
+                    } else {
+                        window.paint_glyph(origin, font_id, g.id, line.font_size, color)
+                    };
+                };
+                match clip {
+                    Some(w) => window.with_content_mask(Some(ContentMask { bounds: Bounds::new(point(x, o.y), size(px(w), bounds.size.height)) }), draw),
+                    None => draw(window),
+                }
+            };
+            for run in &line.runs {
+                for g in &run.glyphs {
+                    let i = g.index;
+                    let alpha = fades.iter().find(|(r, _)| r.contains(&i)).map_or(1., |f| f.1);
+                    if alpha <= 0. {
+                        continue;
+                    }
+                    let clip = items.iter().find_map(|it| match it {
+                        Inline::Opening { chars, .. } => chars.iter().find(|c| c.span.contains(&i)).and_then(|c| (c.open < 1.).then_some(c.open * c.w)),
+                        Inline::Closing { .. } => None,
+                    });
+                    let mut color = color_at(i);
+                    color.a *= alpha;
+                    paint(window, o.x + g.position.x + px(shift(&items, i, true)), run.font_id, g, color, clip);
+                }
             }
-            Inline::Opening { start, end, open, w } => {
-                out = out.child(boxed(w * open).child(piece(*start, *end)));
-                at = *end;
+            for (k, it) in items.iter().enumerate() {
+                let Inline::Closing { col, text, chars } = it else { continue };
+                // After everything before it, including newer ghosts at its column.
+                let mut x = o.x + line.x_for_index(*col) + px(shift(&items[..k], *col, true));
+                for c in chars {
+                    if c.open > 0. {
+                        let from = text.x_for_index(c.span.start);
+                        for run in &text.runs {
+                            for g in run.glyphs.iter().filter(|g| c.span.contains(&g.index)) {
+                                paint(window, x + g.position.x - from, run.font_id, g, Hsla { a: ghost.a * c.open, ..ghost }, Some(c.open * c.w));
+                            }
+                        }
+                    }
+                    x += px(c.open * c.w);
+                }
             }
+        },
+    )
+    .flex_none()
+    .w(px(width))
+    .h(px(line_h))
+}
+
+impl Editor {
+    /// A line laid out in its syntax colors and font styles, with its colors
+    /// by run (byte length, color) for `motion_line`.
+    fn shape_styled(
+        &self,
+        text: &SharedString,
+        highlights: &[(std::ops::Range<usize>, HighlightStyle)],
+        window: &Window,
+    ) -> (ShapedLine, Vec<(usize, Hsla)>) {
+        let base = font(self.font_family.clone());
+        let run = |len: usize, style: Option<&HighlightStyle>| TextRun {
+            len,
+            font: match style.and_then(|s| s.font_style) {
+                Some(s) => gpui::Font { style: s, ..base.clone() },
+                None => base.clone(),
+            },
+            color: style.and_then(|s| s.color).unwrap_or(self.theme.text),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut runs = Vec::new();
+        let mut at = 0;
+        for (r, style) in highlights {
+            if r.start < at || r.end > text.len() || r.start >= r.end {
+                continue;
+            }
+            if r.start > at {
+                runs.push(run(r.start - at, None));
+            }
+            runs.push(run(r.end - r.start, Some(style)));
+            at = r.end;
         }
+        if at < text.len() || runs.is_empty() {
+            runs.push(run(text.len() - at, None));
+        }
+        let colors = runs.iter().map(|r| (r.len, r.color)).collect();
+        (window.text_system().shape_line(text.clone(), px(self.font_size), &runs, None), colors)
     }
-    if at < text.len() {
-        out = out.child(piece(at, text.len()));
-    }
-    out.into_any_element()
 }
 
 pub(crate) fn highlight_style(colors: &Syntax, kind: Kind) -> HighlightStyle {
