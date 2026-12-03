@@ -55,9 +55,57 @@ pub enum RunError {
     NotForAgents,
 }
 
+/// What a menu item does: run a command, or open a submenu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuEntry {
+    Command(SharedString),
+    Submenu { menu: SharedString, title: SharedString },
+}
+
+/// An item a module adds to a menu.
+#[derive(Clone, Debug)]
+pub struct MenuItem {
+    pub menu: SharedString,
+    pub entry: MenuEntry,
+    /// Items are grouped by this name, groups sorted by it ("1_open",
+    /// "2_close"), with a divider between groups.
+    pub group: SharedString,
+    pub order: i32,
+    pub when: Option<When>,
+}
+
+/// A title in the application menu bar, opening the menu `menu`.
+#[derive(Clone, Debug)]
+pub struct MenuBarEntry {
+    pub menu: SharedString,
+    pub title: SharedString,
+    pub order: i32,
+}
+
+/// A menu item ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownItem {
+    pub entry: MenuEntry,
+    pub title: SharedString,
+    /// The first keybinding, as shown ("Ctrl Shift J").
+    pub keys: Option<SharedString>,
+    pub enabled: bool,
+}
+
+/// How a menu treats items whose conditions are false.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// Menu bar: shown, dimmed. The menu keeps its shape.
+    Disable,
+    /// Context menus: left out. Only what applies is offered.
+    Hide,
+}
+
 #[derive(Default)]
 pub struct Registry {
     commands: BTreeMap<SharedString, Command>,
+    menu_items: Vec<MenuItem>,
+    menu_bar: Vec<MenuBarEntry>,
     pub settings: SettingsStore,
     /// Bumped whenever a settings layer changes; drops the cache.
     settings_generation: u64,
@@ -105,6 +153,68 @@ impl CommandBuilder<'_> {
     }
 }
 
+/// Builder returned by [`Registry::menu_command`] and [`Registry::submenu`].
+pub struct MenuItemBuilder<'a> {
+    registry: &'a mut Registry,
+}
+
+impl MenuItemBuilder<'_> {
+    fn item(&mut self) -> &mut MenuItem {
+        self.registry.menu_items.last_mut().unwrap()
+    }
+
+    pub fn group(mut self, group: &str) -> Self {
+        self.item().group = group.to_string().into();
+        self
+    }
+
+    pub fn order(mut self, order: i32) -> Self {
+        self.item().order = order;
+        self
+    }
+
+    /// Shown (or enabled) only when the condition holds, on top of the
+    /// command's own condition.
+    pub fn when(mut self, condition: &str) -> Self {
+        match When::parse(condition) {
+            Ok(w) => self.item().when = Some(w),
+            Err(e) => {
+                let menu = self.item().menu.clone();
+                self.registry.problems.push(format!("menu {menu}: when \"{condition}\": {e}"));
+                self.item().when = When::parse("false").ok();
+            }
+        }
+        self
+    }
+}
+
+/// `ctrl-shift-j` as people read it: `Ctrl Shift J`.
+pub fn pretty_keys(keys: &str) -> String {
+    let word = |part: &str| match part {
+        "ctrl" => "Ctrl".to_string(),
+        "shift" => "Shift".to_string(),
+        "alt" => "Alt".to_string(),
+        "cmd" | "super" | "secondary" => "Super".to_string(),
+        p if p.chars().count() == 1 => p.to_uppercase(),
+        p => {
+            let mut c = p.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
+    };
+    keys.split(' ')
+        .map(|stroke| {
+            // The key is what follows the last `-` separator; it can itself
+            // be `-` (`ctrl--`).
+            let (mods, key) = match stroke.strip_suffix("--") {
+                Some(mods) => (mods, "-"),
+                None => stroke.rsplit_once('-').unwrap_or(("", stroke)),
+            };
+            mods.split('-').filter(|m| !m.is_empty()).map(word).chain([word(key)]).collect::<Vec<_>>().join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl Registry {
     pub fn command(
         &mut self,
@@ -128,6 +238,75 @@ impl Registry {
             },
         );
         CommandBuilder { registry: self, id }
+    }
+
+    /// Adds a title to the application menu bar.
+    pub fn menu_bar(&mut self, menu: &str, title: &str, order: i32) {
+        self.menu_bar.push(MenuBarEntry { menu: menu.to_string().into(), title: title.to_string().into(), order });
+        self.menu_bar.sort_by_key(|e| e.order);
+    }
+
+    /// Adds a command to a menu.
+    pub fn menu_command(&mut self, menu: &str, command: &str) -> MenuItemBuilder<'_> {
+        self.add_menu_item(menu, MenuEntry::Command(command.to_string().into()))
+    }
+
+    /// Adds a submenu to a menu; items go into `submenu` like any menu.
+    pub fn submenu(&mut self, menu: &str, submenu: &str, title: &str) -> MenuItemBuilder<'_> {
+        let entry = MenuEntry::Submenu { menu: submenu.to_string().into(), title: title.to_string().into() };
+        self.add_menu_item(menu, entry)
+    }
+
+    fn add_menu_item(&mut self, menu: &str, entry: MenuEntry) -> MenuItemBuilder<'_> {
+        self.menu_items.push(MenuItem { menu: menu.to_string().into(), entry, group: "".into(), order: 0, when: None });
+        MenuItemBuilder { registry: self }
+    }
+
+    pub fn menu_bar_entries(&self) -> &[MenuBarEntry] {
+        &self.menu_bar
+    }
+
+    /// A menu's items for these context keys, in groups, ready to draw.
+    /// An item is available when its own condition and its command's hold;
+    /// a submenu with nothing available in it counts as unavailable.
+    pub fn menu(&self, menu: &str, keys: &when::Context, unavailable: Unavailable) -> Vec<Vec<ShownItem>> {
+        let mut items: Vec<&MenuItem> = self.menu_items.iter().filter(|i| i.menu == menu).collect();
+        items.sort_by(|a, b| a.group.cmp(&b.group).then(a.order.cmp(&b.order)));
+        let mut groups: Vec<(SharedString, Vec<ShownItem>)> = Vec::new();
+        for item in items {
+            let holds = item.when.as_ref().is_none_or(|w| w.eval(keys));
+            let shown = match &item.entry {
+                MenuEntry::Command(id) => {
+                    let Some(command) = self.commands.get(id) else {
+                        continue;
+                    };
+                    let enabled = holds && command.when.as_ref().is_none_or(|w| w.eval(keys));
+                    ShownItem {
+                        entry: item.entry.clone(),
+                        title: command.title.clone(),
+                        keys: command.keys.first().map(|k| pretty_keys(k).into()),
+                        enabled,
+                    }
+                }
+                MenuEntry::Submenu { menu, title } => {
+                    let inner = self.menu(menu, keys, Unavailable::Hide);
+                    ShownItem {
+                        entry: item.entry.clone(),
+                        title: title.clone(),
+                        keys: None,
+                        enabled: holds && !inner.is_empty(),
+                    }
+                }
+            };
+            if !shown.enabled && unavailable == Unavailable::Hide {
+                continue;
+            }
+            match groups.last_mut() {
+                Some((group, list)) if *group == item.group => list.push(shown),
+                _ => groups.push((item.group.clone(), vec![shown])),
+            }
+        }
+        groups.into_iter().map(|(_, list)| list).collect()
     }
 
     pub fn settings<T: Settings>(&mut self) {
@@ -266,6 +445,51 @@ mod tests {
         assert_eq!(r.check("tab.close", Origin::Agent, &keys).err(), Some(RunError::NotForAgents));
         assert!(r.check("dock.toggle", Origin::Agent, &keys).is_ok());
         assert!(r.check("tab.close", Origin::System, &keys).is_ok());
+    }
+
+    #[test]
+    fn menus_group_order_and_gate_items() {
+        let mut r = registry();
+        r.menu_bar("app.view", "View", 1);
+        r.menu_bar("app.file", "File", 0);
+        r.menu_command("app.file", "tab.close").group("2_close");
+        r.menu_command("app.file", "dock.toggle").group("1_view").order(2);
+        r.submenu("app.file", "app.file.more", "More").group("1_view").order(1);
+        r.menu_command("app.file.more", "dock.toggle").when("dock.visible");
+        r.menu_command("app.file", "missing.command").group("3_gone");
+
+        let titles: Vec<_> = r.menu_bar_entries().iter().map(|e| e.title.to_string()).collect();
+        assert_eq!(titles, ["File", "View"]);
+
+        let mut keys = when::Context::new();
+        keys.set("pane.tab_count", 0usize);
+        let groups = r.menu("app.file", &keys, Unavailable::Disable);
+        let shape: Vec<Vec<(String, bool)>> = groups
+            .iter()
+            .map(|g| g.iter().map(|i| (i.title.to_string(), i.enabled)).collect())
+            .collect();
+        // Groups by name, items by order; an empty submenu and a command
+        // whose condition fails are dimmed; unknown commands are dropped.
+        assert_eq!(
+            shape,
+            [vec![("More".into(), false), ("Toggle Dock".into(), true)], vec![("Close Tab".into(), false)]]
+        );
+        assert_eq!(groups[1][0].keys.as_deref(), Some("Ctrl W"));
+
+        // Context menus leave out what does not apply.
+        let hidden = r.menu("app.file", &keys, Unavailable::Hide);
+        assert_eq!(hidden.len(), 1);
+        keys.set("dock.visible", true);
+        assert!(r.menu("app.file", &keys, Unavailable::Hide)[0][0].enabled, "the submenu has an item now");
+    }
+
+    #[test]
+    fn keys_read_like_people_say_them() {
+        assert_eq!(pretty_keys("ctrl-shift-j"), "Ctrl Shift J");
+        assert_eq!(pretty_keys("ctrl-,"), "Ctrl ,");
+        assert_eq!(pretty_keys("ctrl-k ctrl-s"), "Ctrl K, Ctrl S");
+        assert_eq!(pretty_keys("ctrl-`"), "Ctrl `");
+        assert_eq!(pretty_keys("ctrl--"), "Ctrl -");
     }
 
     #[test]
