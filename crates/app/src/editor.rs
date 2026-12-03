@@ -11,12 +11,14 @@
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, FontStyle, HighlightStyle, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ShapedLine, SharedString, StyledText,
-    Subscription, TextRun, TouchPhase, Window, canvas, div, font, prelude::*, px,
+    App, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontStyle,
+    Global, HighlightStyle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    ScrollEvent, ShapedLine, SharedString, StyledText, Subscription, TextRun, TouchPhase,
+    UTF16Selection, WeakEntity, Window, canvas, div, font, point, prelude::*, px, size,
 };
 use scroll_core::{
-    editing::{EditState, Selection},
+    buffer::Author,
+    editing::{Delete, EditState, Motion, Selection},
     review::Hunk,
     syntax::{self, Kind, Language, LineSpans},
 };
@@ -58,7 +60,89 @@ pub struct EditorModule;
 impl Module for EditorModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<EditorSettings>();
+        // Editing commands act on the focused text field; their keys are
+        // bound in its `TextEdit` key context only.
+        let motions: [(&str, &str, &str, Motion); 12] = [
+            ("left", "Left", "left", Motion::Left),
+            ("right", "Right", "right", Motion::Right),
+            ("up", "Up", "up", Motion::Up),
+            ("down", "Down", "down", Motion::Down),
+            ("word_left", "Word Left", "ctrl-left", Motion::WordLeft),
+            ("word_right", "Word Right", "ctrl-right", Motion::WordRight),
+            ("line_start", "Line Start", "home", Motion::LineStart),
+            ("line_end", "Line End", "end", Motion::LineEnd),
+            ("doc_start", "Document Start", "ctrl-home", Motion::DocStart),
+            ("doc_end", "Document End", "ctrl-end", Motion::DocEnd),
+            ("page_up", "Page Up", "pageup", Motion::PageUp(0)),
+            ("page_down", "Page Down", "pagedown", Motion::PageDown(0)),
+        ];
+        for (id, title, key, m) in motions {
+            edit_command(r, &format!("edit.move_{id}"), &format!("Move {title}"), key, move |e, _, cx| e.motion(m, false, cx));
+            edit_command(r, &format!("edit.select_{id}"), &format!("Select {title}"), &format!("shift-{key}"), move |e, _, cx| {
+                e.motion(m, true, cx)
+            });
+        }
+        let deletes: [(&str, &str, &str, Delete); 4] = [
+            ("backspace", "Delete Back", "backspace", Delete::Back),
+            ("delete", "Delete Forward", "delete", Delete::Forward),
+            ("delete_word_back", "Delete Word Back", "ctrl-backspace", Delete::WordBack),
+            ("delete_word_forward", "Delete Word Forward", "ctrl-delete", Delete::WordForward),
+        ];
+        for (id, title, key, d) in deletes {
+            edit_command(r, &format!("edit.{id}"), title, key, move |e, _, cx| e.delete(d, cx));
+        }
+        edit_command(r, "edit.newline", "New Line", "enter", |e, _, cx| e.newline(cx));
+        edit_command(r, "edit.tab", "Indent", "tab", |e, _, cx| e.tab(cx));
     }
+}
+
+/// Registers a command run on the focused text field.
+fn edit_command(
+    r: &mut Registry,
+    id: &str,
+    title: &str,
+    key: &str,
+    run: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+) {
+    r.command(id, title, move |_, window, cx| {
+        if let Some(editor) = focused(window, cx) {
+            editor.update(cx, |e, cx| run(e, window, cx));
+        }
+    })
+    .key(key)
+    .key_context("TextEdit");
+}
+
+/// Every live text field, so commands find the focused one.
+#[derive(Default)]
+struct TextEdits(Vec<WeakEntity<Editor>>);
+
+impl Global for TextEdits {}
+
+/// The text field holding focus, if any.
+pub fn focused(window: &Window, cx: &mut App) -> Option<Entity<Editor>> {
+    let all = &mut cx.default_global::<TextEdits>().0;
+    all.retain(|e| e.upgrade().is_some());
+    let live: Vec<Entity<Editor>> = all.iter().filter_map(WeakEntity::upgrade).collect();
+    live.into_iter().find(|e| e.read(cx).focus.is_focused(window))
+}
+
+/// Selected spans of a line (start, end, runs past its end) and its caret.
+type LineMarks = (Vec<(usize, usize, bool)>, Option<usize>);
+
+fn to_utf16(text: &str, byte: usize) -> usize {
+    text[..byte.min(text.len())].encode_utf16().count()
+}
+
+fn from_utf16(text: &str, units: usize) -> usize {
+    let mut seen = 0;
+    for (i, c) in text.char_indices() {
+        if seen >= units {
+            return i;
+        }
+        seen += c.len_utf16();
+    }
+    text.len()
 }
 
 /// One drawn row.
@@ -84,6 +168,8 @@ pub struct Editor {
     area: Rc<Cell<Bounds<Pixels>>>,
     /// A left-button drag is selecting.
     dragging: bool,
+    /// Text an input method is composing (bytes), shown until committed.
+    marked: Option<std::ops::Range<usize>>,
     /// Code font, from settings at the last render.
     font_family: SharedString,
     font_size: f32,
@@ -117,6 +203,7 @@ impl Editor {
             focus: cx.focus_handle(),
             area: Rc::new(Cell::new(Bounds::default())),
             dragging: false,
+            marked: None,
             font_family: defaults.font_family.into(),
             font_size: defaults.font_size,
             hunks: Vec::new(),
@@ -130,7 +217,71 @@ impl Editor {
             _observe: observe,
         };
         editor.refresh(cx);
+        let me = cx.entity().downgrade();
+        cx.default_global::<TextEdits>().0.push(me);
         editor
+    }
+
+    /// Lines a page moves: what fits in the view, less one for context.
+    fn page_lines(&self) -> usize {
+        ((self.area.get().size.height.as_f32() / self.line_h) as usize).saturating_sub(1).max(1)
+    }
+
+    pub fn motion(&mut self, m: Motion, extend: bool, cx: &mut Context<Self>) {
+        let m = match m {
+            Motion::PageUp(_) => Motion::PageUp(self.page_lines()),
+            Motion::PageDown(_) => Motion::PageDown(self.page_lines()),
+            m => m,
+        };
+        self.edit.motion(&self.buffer.read(cx).buffer, m, extend);
+        self.marked = None;
+        self.reveal_caret(cx);
+        cx.notify();
+    }
+
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let buffer = self.buffer.clone();
+        buffer.update(cx, |f, cx| {
+            if let Err(e) = self.edit.insert(&mut f.buffer, Author::User, text) {
+                eprintln!("scroll: edit failed: {e}");
+            }
+            cx.notify();
+        });
+        self.reveal_caret(cx);
+        cx.notify();
+    }
+
+    pub fn delete(&mut self, d: Delete, cx: &mut Context<Self>) {
+        let buffer = self.buffer.clone();
+        buffer.update(cx, |f, cx| {
+            if let Err(e) = self.edit.delete(&mut f.buffer, Author::User, d) {
+                eprintln!("scroll: edit failed: {e}");
+            }
+            cx.notify();
+        });
+        self.marked = None;
+        self.reveal_caret(cx);
+        cx.notify();
+    }
+
+    /// Enter: a new line indented like the current one.
+    pub fn newline(&mut self, cx: &mut Context<Self>) {
+        let b = &self.buffer.read(cx).buffer;
+        let start = b.line_start(b.line_of(self.edit.primary().head));
+        let indent: String = b
+            .slice(start..b.line_end(b.line_of(start)))
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        self.insert(&format!("\n{indent}"), cx);
+    }
+
+    /// Tab: indents with what the line already uses (a tab, else four spaces).
+    pub fn tab(&mut self, cx: &mut Context<Self>) {
+        let b = &self.buffer.read(cx).buffer;
+        let start = b.line_start(b.line_of(self.edit.primary().head));
+        let unit = if b.char_at(start) == Some('\t') { "\t" } else { "    " };
+        self.insert(unit, cx);
     }
 
     /// Rebuilds lines, hunks and rows from the buffer; re-parses colors when
@@ -237,6 +388,10 @@ impl Editor {
             }
             cx.notify();
         });
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     fn gutter_w(&self) -> f32 {
@@ -411,7 +566,7 @@ impl Render for Editor {
         let b = &self.buffer.read(cx).buffer;
         // Per visible line: selected byte spans (and whether the selection
         // runs past the line's end) and the caret's byte, if on it.
-        let decorate = |ix: usize| -> (Vec<(usize, usize, bool)>, Option<usize>) {
+        let decorate = |ix: usize| -> LineMarks {
             let (ls, le) = (b.line_start(ix), b.line_end(ix));
             let mut spans = Vec::new();
             let mut caret = None;
@@ -429,7 +584,7 @@ impl Render for Editor {
             }
             (spans, caret)
         };
-        let mut decorations: std::collections::HashMap<usize, (Vec<(usize, usize, bool)>, Option<usize>)> = (first..last)
+        let mut decorations: std::collections::HashMap<usize, LineMarks> = (first..last)
             .filter_map(|r| match self.rows[r] {
                 Row::Line { ix, .. } => Some((ix, decorate(ix))),
                 _ => None,
@@ -507,6 +662,8 @@ impl Render for Editor {
 
         let in_review = !self.hunks.is_empty();
         let area = self.area.clone();
+        let focus = self.focus.clone();
+        let entity = cx.entity();
         div()
             .id("editor")
             .key_context("TextEdit")
@@ -530,7 +687,15 @@ impl Render for Editor {
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                     // Records where the lines area is, for hit tests.
-                    .child(canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {}).absolute().size_full())
+                    .child(
+                        canvas(
+                            move |bounds, _, _| area.set(bounds),
+                            // Typed text and input methods reach the focused field through this.
+                            move |bounds, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx),
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -601,5 +766,112 @@ fn highlight_style(colors: &Syntax, kind: Kind) -> HighlightStyle {
         color: Some(color),
         font_style: (kind == Kind::Comment).then_some(FontStyle::Italic),
         ..Default::default()
+    }
+}
+
+impl EntityInputHandler for Editor {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        adjusted: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.buffer.read(cx).buffer.text();
+        let (start, end) = (from_utf16(&text, range.start), from_utf16(&text, range.end));
+        *adjusted = Some(to_utf16(&text, start)..to_utf16(&text, end));
+        Some(text[start..end].to_string())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, cx: &mut Context<Self>) -> Option<UTF16Selection> {
+        let text = self.buffer.read(cx).buffer.text();
+        let s = self.edit.primary();
+        let r = s.range();
+        Some(UTF16Selection { range: to_utf16(&text, r.start)..to_utf16(&text, r.end), reversed: s.head < s.anchor })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        let text = self.buffer.read(cx).buffer.text();
+        self.marked.clone().map(|r| to_utf16(&text, r.start)..to_utf16(&text, r.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.marked = None;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_for_input(range, cx);
+        self.marked = None;
+        self.insert(text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _: Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_for_input(range, cx);
+        self.insert(new_text, cx);
+        let end = self.edit.primary().head;
+        self.marked = (!new_text.is_empty()).then(|| end - new_text.len()..end);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let b = &self.buffer.read(cx).buffer;
+        let at = from_utf16(&b.text(), range.start);
+        let line = b.line_of(at);
+        let row = *self.line_rows.get(line)?;
+        let text = self.lines.get(line)?.clone();
+        let column = at - b.line_start(line);
+        let x = if text.is_empty() { 0. } else { self.shape(&text, window).x_for_index(column).as_f32() };
+        let area = self.area.get();
+        let y = metrics::GAP + row as f32 * self.line_h - self.scroll.offset();
+        Some(Bounds::new(
+            area.origin + point(px(self.gutter_w() + x), px(y)),
+            size(px(2.), px(self.line_h)),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let at = self.offset_at(position, window, cx);
+        Some(to_utf16(&self.buffer.read(cx).buffer.text(), at))
+    }
+}
+
+impl Editor {
+    /// Before input replaces text: select the range it names (UTF-16), or
+    /// the text being composed.
+    fn select_for_input(&mut self, range: Option<std::ops::Range<usize>>, cx: &mut Context<Self>) {
+        let b = &self.buffer.read(cx).buffer;
+        let range = match range {
+            Some(r) => {
+                let text = b.text();
+                Some(from_utf16(&text, r.start)..from_utf16(&text, r.end))
+            }
+            None => self.marked.clone(),
+        };
+        if let Some(r) = range {
+            self.edit.set_selections(b, vec![Selection::new(r.start, r.end)]);
+        }
     }
 }
