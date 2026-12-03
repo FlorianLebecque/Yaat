@@ -1,0 +1,336 @@
+//! Claude Code backend: one `claude -p` child per session, stream-json in and
+//! out, with the Agent SDK's control protocol on the same pipe (permission
+//! prompts, Scroll's MCP tools, usage queries, interrupt, stop task).
+//!
+//! Protocol notes from the spike: Stele
+//! `project/scroll/architecture/claude-backend-spike-results`.
+
+mod protocol;
+mod tools;
+
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use anyhow::{Context as _, anyhow};
+use async_channel::{Receiver, Sender};
+use serde_json::{Value, json};
+
+use crate::{AgentEvent, AgentSession, PermissionDecision, PermissionRequest};
+
+/// How to start a Claude Code session.
+#[derive(Debug, Clone)]
+pub struct ClaudeConfig {
+    /// Project root; the agent's working directory.
+    pub cwd: PathBuf,
+    /// The `claude` executable.
+    pub program: PathBuf,
+    pub model: Option<String>,
+    /// `default`, `acceptEdits`, `plan`, `auto`, ...
+    pub permission_mode: Option<String>,
+    /// Session id to resume.
+    pub resume: Option<String>,
+    /// Appended to the command line as given.
+    pub extra_args: Vec<String>,
+}
+
+impl ClaudeConfig {
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self {
+            cwd: cwd.into(),
+            program: "claude".into(),
+            model: None,
+            permission_mode: None,
+            resume: None,
+            extra_args: Vec::new(),
+        }
+    }
+
+    fn args(&self) -> Vec<String> {
+        let mcp = json!({ "mcpServers": { (tools::SERVER): { "type": "sdk", "name": tools::SERVER } } });
+        let mut a: Vec<String> = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--permission-prompt-tool", "stdio",
+        ]
+        .map(String::from)
+        .into();
+        a.extend(["--mcp-config".into(), mcp.to_string()]);
+        a.extend(["--disallowedTools".into(), tools::DISALLOWED.into()]);
+        a.extend(["--allowedTools".into(), tools::ALLOWED.into()]);
+        if let Some(m) = &self.model {
+            a.extend(["--model".into(), m.clone()]);
+        }
+        if let Some(m) = &self.permission_mode {
+            a.extend(["--permission-mode".into(), m.clone()]);
+        }
+        if let Some(r) = &self.resume {
+            a.push(format!("--resume={r}"));
+        }
+        a.extend(self.extra_args.iter().cloned());
+        a
+    }
+}
+
+/// What a control request we sent is waiting for.
+enum Pending {
+    Init,
+    Usage,
+    Context,
+    Ack(&'static str),
+}
+
+#[derive(Default)]
+struct State {
+    /// A turn is running (prompt sent, `result` not yet seen).
+    busy: bool,
+    /// Live background tasks, from `background_tasks_changed`.
+    background: usize,
+    shutdown_requested: bool,
+}
+
+struct Inner {
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Child>,
+    state: Mutex<State>,
+    pending: Mutex<HashMap<String, Pending>>,
+    /// Input of each open permission request, echoed back on a plain allow.
+    permission_inputs: Mutex<HashMap<String, Value>>,
+    next_id: AtomicU64,
+    events: Sender<AgentEvent>,
+}
+
+/// A running Claude Code session. Cheap to clone; all clones drive the same process.
+#[derive(Clone)]
+pub struct ClaudeSession {
+    inner: Arc<Inner>,
+}
+
+impl ClaudeSession {
+    /// Starts `claude` and returns the session and its event stream. The
+    /// stream ends after `AgentEvent::Exited`.
+    pub fn spawn(config: ClaudeConfig) -> anyhow::Result<(Self, Receiver<AgentEvent>)> {
+        let mut child = Command::new(&config.program)
+            .args(config.args())
+            .current_dir(&config.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("cannot start {}", config.program.display()))?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (tx, rx) = async_channel::unbounded();
+        let session = Self {
+            inner: Arc::new(Inner {
+                stdin: Mutex::new(child.stdin.take()),
+                child: Mutex::new(child),
+                state: Mutex::new(State::default()),
+                pending: Mutex::new(HashMap::new()),
+                permission_inputs: Mutex::new(HashMap::new()),
+                next_id: AtomicU64::new(1),
+                events: tx,
+            }),
+        };
+
+        session.request(Pending::Init, json!({ "subtype": "initialize", "sdkMcpServers": [tools::SERVER] }))?;
+
+        let tools = tools::Tools { cwd: config.cwd.clone() };
+        let reader = session.clone();
+        std::thread::Builder::new().name("claude-stdout".into()).spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Value>(&line) {
+                    Ok(msg) => reader.on_message(&msg, &tools),
+                    Err(_) => reader.emit(AgentEvent::Log(line)),
+                }
+            }
+            reader.inner.stdin.lock().unwrap().take();
+            let code = reader.inner.child.lock().unwrap().wait().ok().and_then(|s| s.code());
+            reader.emit(AgentEvent::Exited { code });
+            reader.inner.events.close();
+        })?;
+
+        let logger = session.clone();
+        std::thread::Builder::new().name("claude-stderr".into()).spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                logger.emit(AgentEvent::Log(line));
+            }
+        })?;
+
+        Ok((session, rx))
+    }
+
+    fn emit(&self, e: AgentEvent) {
+        let _ = self.inner.events.try_send(e);
+    }
+
+    fn write(&self, v: &Value) -> anyhow::Result<()> {
+        let mut guard = self.inner.stdin.lock().unwrap();
+        let stdin = guard.as_mut().ok_or_else(|| anyhow!("the Claude session has ended"))?;
+        writeln!(stdin, "{v}")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn request(&self, kind: Pending, request: Value) -> anyhow::Result<()> {
+        let id = format!("scroll-{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed));
+        self.inner.pending.lock().unwrap().insert(id.clone(), kind);
+        self.write(&json!({ "type": "control_request", "request_id": id, "request": request }))
+    }
+
+    fn reply(&self, request_id: &Value, response: Value) {
+        let _ = self.write(&json!({ "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": response } }));
+    }
+
+    fn reply_error(&self, request_id: &Value, error: String) {
+        let _ = self.write(&json!({ "type": "control_response",
+            "response": { "subtype": "error", "request_id": request_id, "error": error } }));
+    }
+
+    fn on_message(&self, m: &Value, tools: &tools::Tools) {
+        match m["type"].as_str().unwrap_or("") {
+            "control_request" => self.on_control_request(m, tools),
+            "control_response" => self.on_control_response(&m["response"]),
+            "control_cancel_request" => {
+                let id = m["request_id"].as_str().unwrap_or("").to_string();
+                self.inner.permission_inputs.lock().unwrap().remove(&id);
+                self.emit(AgentEvent::PermissionCancelled { request_id: id });
+            }
+            _ => {
+                for e in protocol::to_events(m) {
+                    match &e {
+                        AgentEvent::TurnFinished(_) => self.inner.state.lock().unwrap().busy = false,
+                        AgentEvent::BackgroundTasks(t) => self.inner.state.lock().unwrap().background = t.len(),
+                        _ => {}
+                    }
+                    self.emit(e);
+                }
+                self.close_if_done();
+            }
+        }
+    }
+
+    fn on_control_request(&self, m: &Value, tools: &tools::Tools) {
+        let id = &m["request_id"];
+        let r = &m["request"];
+        match r["subtype"].as_str().unwrap_or("") {
+            "can_use_tool" => {
+                let request_id = id.as_str().unwrap_or("").to_string();
+                let opt = |k: &str| r[k].as_str().map(str::to_string);
+                self.inner.permission_inputs.lock().unwrap().insert(request_id.clone(), r["input"].clone());
+                self.emit(AgentEvent::PermissionRequest(PermissionRequest {
+                    request_id,
+                    tool_name: opt("tool_name").unwrap_or_default(),
+                    input: r["input"].clone(),
+                    tool_use_id: opt("tool_use_id"),
+                    agent_id: opt("agent_id"),
+                    title: opt("title"),
+                    description: opt("description"),
+                    reason: opt("decision_reason"),
+                }));
+            }
+            "mcp_message" if r["server_name"] == tools::SERVER => {
+                let (reply, edit) = tools.handle(&r["message"]);
+                self.reply(id, json!({ "mcp_response": reply }));
+                if let Some(edit) = edit {
+                    self.emit(AgentEvent::FileEdited(edit));
+                }
+            }
+            other => self.reply_error(id, format!("Scroll does not handle {other}")),
+        }
+    }
+
+    fn on_control_response(&self, r: &Value) {
+        let id = r["request_id"].as_str().unwrap_or("");
+        let Some(kind) = self.inner.pending.lock().unwrap().remove(id) else { return };
+        if r["subtype"] == "error" {
+            let what = match kind {
+                Pending::Init => "initialize",
+                Pending::Usage => "get_usage",
+                Pending::Context => "get_context_usage",
+                Pending::Ack(name) => name,
+            };
+            self.emit(AgentEvent::Log(format!("{what} failed: {}", r["error"])));
+            return;
+        }
+        match kind {
+            Pending::Usage => self.emit(AgentEvent::PlanUsage(protocol::plan_usage(&r["response"]))),
+            Pending::Context => self.emit(protocol::context_usage(&r["response"])),
+            Pending::Init | Pending::Ack(_) => {}
+        }
+    }
+
+    /// Closing stdin ends the process; doing it while background tasks run
+    /// kills their pending permission requests, so wait for them.
+    fn close_if_done(&self) {
+        let s = self.inner.state.lock().unwrap();
+        if s.shutdown_requested && !s.busy && s.background == 0 {
+            drop(s);
+            self.inner.stdin.lock().unwrap().take();
+        }
+    }
+}
+
+impl AgentSession for ClaudeSession {
+    fn prompt(&self, text: &str) -> anyhow::Result<()> {
+        self.inner.state.lock().unwrap().busy = true;
+        self.write(&json!({
+            "type": "user",
+            "message": { "role": "user", "content": text },
+            "parent_tool_use_id": null,
+            "session_id": ""
+        }))
+    }
+
+    fn respond_permission(&self, request_id: &str, decision: PermissionDecision) -> anyhow::Result<()> {
+        let input = self.inner.permission_inputs.lock().unwrap().remove(request_id);
+        let response = match decision {
+            PermissionDecision::Allow { updated_input } => {
+                json!({ "behavior": "allow", "updatedInput": updated_input.or(input).unwrap_or(json!({})) })
+            }
+            PermissionDecision::Deny { message } => json!({ "behavior": "deny", "message": message }),
+        };
+        self.write(&json!({ "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": response } }))
+    }
+
+    fn interrupt(&self) -> anyhow::Result<()> {
+        self.request(Pending::Ack("interrupt"), json!({ "subtype": "interrupt" }))
+    }
+
+    fn stop_task(&self, task_id: &str) -> anyhow::Result<()> {
+        self.request(Pending::Ack("stop_task"), json!({ "subtype": "stop_task", "task_id": task_id }))
+    }
+
+    fn request_usage(&self) -> anyhow::Result<()> {
+        self.request(Pending::Usage, json!({ "subtype": "get_usage", "skip_behaviors": true }))
+    }
+
+    fn request_context_usage(&self) -> anyhow::Result<()> {
+        self.request(Pending::Context, json!({ "subtype": "get_context_usage", "detail": "summary" }))
+    }
+
+    fn shutdown(&self) {
+        self.inner.state.lock().unwrap().shutdown_requested = true;
+        self.close_if_done();
+    }
+
+    fn kill(&self) {
+        self.inner.stdin.lock().unwrap().take();
+        let _ = self.inner.child.lock().unwrap().kill();
+    }
+}

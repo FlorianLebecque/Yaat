@@ -4183,6 +4183,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scroll-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "pollster",
+ "serde_json",
+]
+
+[[package]]
 name = "scroll-core"
 version = "0.1.0"
 dependencies = [

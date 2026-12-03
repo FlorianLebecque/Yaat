@@ -1,0 +1,30 @@
+//! Scroll's agent interface and its backends. Nothing here depends on GPUI:
+//! a session runs its process on threads and hands events over an
+//! `async_channel`, which any executor can await.
+//!
+//! Decisions: Stele `project/scroll/architecture/agents-over-acp` and
+//! `project/scroll/architecture/agent-edits-are-reviewed-proposals`.
+
+pub mod claude;
+mod events;
+
+pub use events::*;
+
+/// One running agent session, whatever the backend.
+pub trait AgentSession: Send + Sync {
+    /// Send a user message. Allowed while a turn runs; it is queued.
+    fn prompt(&self, text: &str) -> anyhow::Result<()>;
+    fn respond_permission(&self, request_id: &str, decision: PermissionDecision) -> anyhow::Result<()>;
+    /// Stop the current turn.
+    fn interrupt(&self) -> anyhow::Result<()>;
+    /// Stop one background task (subagent, background command).
+    fn stop_task(&self, task_id: &str) -> anyhow::Result<()>;
+    /// Ask for plan limits and session cost; answered by `AgentEvent::PlanUsage`.
+    fn request_usage(&self) -> anyhow::Result<()>;
+    /// Answered by `AgentEvent::ContextUsage`.
+    fn request_context_usage(&self) -> anyhow::Result<()>;
+    /// End the session once no background task is left.
+    fn shutdown(&self);
+    /// End the session now.
+    fn kill(&self);
+}
