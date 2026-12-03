@@ -149,6 +149,8 @@ impl Module for WorkspaceModule {
         r.menu_command("file_tree.entry", "file.open").group("1_open").order(0).when("!resource.is_dir");
         r.menu_command("file_tree.entry", "file.open_to_side").group("1_open").order(1).when("!resource.is_dir");
         r.menu_command("file_tree.entry", "file.reveal_in_file_manager").group("2_reveal");
+        r.command("file.move_to_trash", "Move to Trash", |w, _, cx| w.move_target_to_trash(cx)).when("resource.path");
+        r.menu_command("file_tree.entry", "file.move_to_trash").group("4_trash");
         r.menu_command("file_tree.entry", "file.copy_path").group("3_path").order(0);
         r.menu_command("file_tree.entry", "file.copy_relative_path").group("3_path").order(1);
 
@@ -707,6 +709,40 @@ impl Workspace {
         let tab = self.layout.open_file(&relative);
         if side && self.layout.panes[&beside].tabs.len() > 1 && self.layout.pane_of(tab) == Some(beside) {
             self.layout.move_tab(tab, Target::Split { pane: beside, edge: Edge::Right });
+        }
+        self.changed(cx);
+    }
+
+    /// Moves the target file or folder to the system trash (undoable from
+    /// the file manager, so no confirmation). Its open tabs close, their
+    /// buffers go, and the tree re-reads the folder.
+    fn move_target_to_trash(&mut self, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.target_path() else { return };
+        if path == self.root {
+            return;
+        }
+        if let Err(e) = trash::delete(&path) {
+            eprintln!("scroll: cannot move {} to the trash: {e}", path.display());
+            return;
+        }
+        let gone: Vec<TabId> = self
+            .layout
+            .tabs
+            .iter()
+            .filter(|(_, k)| matches!(k, TabKind::File(rel) if self.root.join(rel).starts_with(&path)))
+            .map(|(t, _)| *t)
+            .collect();
+        for tab in gone {
+            self.close_tab(tab, cx);
+        }
+        self.buffers.retain(|p, _| !p.starts_with(&path));
+        for item in self.items.values() {
+            if let Item::Tree(tree) = item {
+                tree.update(cx, |tree, cx| tree.refresh(cx));
+            }
+        }
+        if let Some(tree) = self.layout.find_tab(&TabKind::FileTree).and_then(|t| self.layout.pane_of(t)) {
+            self.flash(Flash::Pane(tree));
         }
         self.changed(cx);
     }

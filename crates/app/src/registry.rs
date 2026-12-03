@@ -516,7 +516,7 @@ mod tests {
         folder.set("resource.path", "/p/src").set("resource.is_dir", true).set("menu.surface", "file_tree.entry");
         assert_eq!(
             titles(&folder, "file_tree.entry"),
-            ["Reveal in File Manager", "Copy Path", "Copy Relative Path"]
+            ["Reveal in File Manager", "Copy Path", "Copy Relative Path", "Move to Trash"]
         );
         folder.set("resource.is_dir", false);
         assert_eq!(titles(&folder, "file_tree.entry")[..2], ["Open", "Open to the Side"]);

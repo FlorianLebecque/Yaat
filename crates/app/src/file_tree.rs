@@ -105,6 +105,14 @@ impl FileTreeView {
         cx.notify();
     }
 
+    /// Re-reads the folders from disk (something was created, moved or
+    /// trashed), keeping what is expanded.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.tree.refresh();
+        self.update_bounds();
+        cx.notify();
+    }
+
     pub fn set_selected(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.selected != path {
             self.selected = path;
