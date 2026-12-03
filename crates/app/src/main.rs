@@ -1,3 +1,4 @@
+mod agent_view;
 mod editor;
 mod file_tree;
 mod layout;
@@ -8,13 +9,14 @@ use gpui::{
     WindowDecorations, WindowOptions, prelude::*, px, size,
 };
 
-use workspace::{CloseTab, Quit, ToggleAgentPanel, ToggleBottomPanel, ToggleSidebar, Workspace};
+use workspace::{CloseTab, NewAgent, Quit, ToggleAgentPanel, ToggleBottomPanel, ToggleSidebar, Workspace};
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("ctrl-b", ToggleSidebar, None),
             KeyBinding::new("ctrl-j", ToggleAgentPanel, None),
+            KeyBinding::new("ctrl-shift-j", NewAgent, None),
             KeyBinding::new("ctrl-`", ToggleBottomPanel, None),
             KeyBinding::new("ctrl-w", CloseTab, None),
             KeyBinding::new("ctrl-q", Quit, None),

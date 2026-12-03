@@ -4178,10 +4178,12 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "scroll-agent",
  "scroll-core",
  "scroll-ui",
  "serde",
  "serde_json",
+ "similar",
 ]
 
 [[package]]

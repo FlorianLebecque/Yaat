@@ -1,0 +1,689 @@
+//! One agent tab: a Claude Code session, its transcript, permission prompts,
+//! usage gauges and background tasks (Stele: project/scroll/architecture/
+//! agent-sessions-are-tabs, agents-over-acp). The session starts with the
+//! first prompt and ends when the tab closes.
+
+use std::{collections::HashMap, path::PathBuf};
+
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, ClipboardItem, Context, ElementId, EventEmitter,
+    FocusHandle, FontWeight, Hsla, KeyDownEvent, ScrollHandle, SharedString, Window, div,
+    prelude::*, px, rgb,
+};
+use scroll_agent::{
+    AgentEvent, AgentSession, FileEdit, PermissionDecision, RateLimits, TaskInfo,
+    claude::{ClaudeConfig, ClaudeSession},
+};
+use scroll_ui::{
+    Theme, motion,
+    theme::{fonts, metrics},
+};
+use serde_json::Value;
+
+/// What the workspace needs to hear from an agent tab.
+pub enum AgentViewEvent {
+    /// The agent wrote a file; it is on disk already.
+    #[allow(dead_code)] // `session` keys the review once agent edits reach buffers.
+    FileEdited { session: String, edit: FileEdit },
+    /// The tab's title: the session's first prompt.
+    Titled(SharedString),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ToolState {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PermState {
+    Pending,
+    Allowed,
+    Denied,
+    Withdrawn,
+}
+
+enum EntryKind {
+    User(SharedString),
+    Assistant(SharedString),
+    Tool { name: SharedString, summary: SharedString, state: ToolState, output: Option<SharedString> },
+    Permission { request_id: String, tool: SharedString, summary: SharedString, state: PermState },
+    Edit { path: SharedString, added: usize, removed: usize },
+    Notice(SharedString),
+}
+
+struct Entry {
+    id: u64,
+    /// Tool-use id of the subagent that produced it.
+    parent: Option<String>,
+    kind: EntryKind,
+}
+
+pub struct AgentView {
+    root: PathBuf,
+    session: Option<ClaudeSession>,
+    session_id: Option<String>,
+    model: Option<SharedString>,
+    entries: Vec<Entry>,
+    next_entry: u64,
+    /// Entry index of each tool call, by tool-use id.
+    tools: HashMap<String, usize>,
+    /// Entry index of each permission request, by request id.
+    permissions: HashMap<String, usize>,
+    background: Vec<TaskInfo>,
+    busy: bool,
+    cost_usd: f64,
+    context_percent: Option<f64>,
+    limits: RateLimits,
+    input: String,
+    input_focus: FocusHandle,
+    scroll: ScrollHandle,
+    theme: Theme,
+}
+
+impl EventEmitter<AgentViewEvent> for AgentView {}
+
+impl Drop for AgentView {
+    fn drop(&mut self) {
+        // Closing the tab ends the session.
+        if let Some(s) = &self.session {
+            s.kill();
+        }
+    }
+}
+
+const AMBER: u32 = 0xe0a84a;
+
+impl AgentView {
+    pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
+        Self {
+            root,
+            session: None,
+            session_id: None,
+            model: None,
+            entries: Vec::new(),
+            next_entry: 0,
+            tools: HashMap::new(),
+            permissions: HashMap::new(),
+            background: Vec::new(),
+            busy: false,
+            cost_usd: 0.,
+            context_percent: None,
+            limits: RateLimits::default(),
+            input: String::new(),
+            input_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            theme,
+        }
+    }
+
+    pub fn input_focus(&self) -> FocusHandle {
+        self.input_focus.clone()
+    }
+
+    fn push(&mut self, parent: Option<String>, kind: EntryKind) -> usize {
+        self.entries.push(Entry { id: self.next_entry, parent, kind });
+        self.next_entry += 1;
+        self.entries.len() - 1
+    }
+
+    fn near_bottom(&self) -> bool {
+        let (offset, max) = (self.scroll.offset().y.as_f32(), self.scroll.max_offset().y.as_f32());
+        -offset >= max - 48.
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) -> anyhow::Result<ClaudeSession> {
+        if let Some(s) = &self.session {
+            return Ok(s.clone());
+        }
+        let (session, events) = ClaudeSession::spawn(ClaudeConfig::new(self.root.clone()))?;
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.session = Some(session.clone());
+        Ok(session)
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.input.clear();
+        if !self.entries.iter().any(|e| matches!(e.kind, EntryKind::User(_))) {
+            cx.emit(AgentViewEvent::Titled(text.clone().into()));
+        }
+        self.push(None, EntryKind::User(text.clone().into()));
+        match self.start(cx).and_then(|s| s.prompt(&text)) {
+            Ok(()) => self.busy = true,
+            Err(e) => {
+                self.push(None, EntryKind::Notice(format!("Could not start Claude Code: {e}").into()));
+            }
+        }
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.session {
+            let _ = s.interrupt();
+        }
+        cx.notify();
+    }
+
+    fn answer(&mut self, request_id: String, allow: bool, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let decision = if allow {
+            PermissionDecision::Allow { updated_input: None }
+        } else {
+            PermissionDecision::Deny { message: "The user declined this in Scroll.".into() }
+        };
+        if session.respond_permission(&request_id, decision).is_ok()
+            && let Some(&ix) = self.permissions.get(&request_id)
+            && let EntryKind::Permission { state, .. } = &mut self.entries[ix].kind
+        {
+            *state = if allow { PermState::Allowed } else { PermState::Denied };
+        }
+        cx.notify();
+    }
+
+    fn stop_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if let Some(s) = &self.session {
+            let _ = s.stop_task(&task_id);
+        }
+        cx.notify();
+    }
+
+    fn on_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
+        let follow = self.near_bottom();
+        match event {
+            AgentEvent::SessionInfo(info) => {
+                let first = self.session_id.is_none();
+                self.session_id = Some(info.session_id);
+                self.model = Some(info.model.into());
+                if first && let Some(s) = &self.session {
+                    let _ = s.request_usage();
+                }
+            }
+            AgentEvent::Text { text, parent } => {
+                self.push(parent, EntryKind::Assistant(text.trim().to_string().into()));
+            }
+            AgentEvent::Thinking { .. } => {}
+            // Claude loading Scroll's tools: plumbing, not work.
+            AgentEvent::ToolCall { name, .. } if name == "ToolSearch" => {}
+            AgentEvent::ToolCall { id, name, input, parent } => {
+                let summary = tool_summary(&name, &input, &self.root);
+                let ix = self.push(
+                    parent,
+                    EntryKind::Tool { name: tool_label(&name).into(), summary: summary.into(), state: ToolState::Running, output: None },
+                );
+                self.tools.insert(id, ix);
+            }
+            AgentEvent::ToolResult { tool_use_id, output, is_error, .. } => {
+                if let Some(&ix) = self.tools.get(&tool_use_id)
+                    && let EntryKind::Tool { state, output: out, .. } = &mut self.entries[ix].kind
+                {
+                    *state = if is_error { ToolState::Failed } else { ToolState::Done };
+                    let root = format!("{}/", self.root.display());
+                    let first = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().replace(&root, "");
+                    *out = (!first.is_empty()).then(|| truncate(&first, 160).into());
+                }
+            }
+            AgentEvent::PermissionRequest(p) => {
+                let summary = tool_summary(&p.tool_name, &p.input, &self.root);
+                let ix = self.push(
+                    p.agent_id.clone(),
+                    EntryKind::Permission {
+                        request_id: p.request_id.clone(),
+                        tool: tool_label(&p.tool_name).into(),
+                        summary: summary.into(),
+                        state: PermState::Pending,
+                    },
+                );
+                self.permissions.insert(p.request_id, ix);
+            }
+            AgentEvent::PermissionCancelled { request_id } => {
+                if let Some(&ix) = self.permissions.get(&request_id)
+                    && let EntryKind::Permission { state, .. } = &mut self.entries[ix].kind
+                    && *state == PermState::Pending
+                {
+                    *state = PermState::Withdrawn;
+                }
+            }
+            AgentEvent::FileEdited(edit) => {
+                let (added, removed) = line_delta(edit.before.as_deref().unwrap_or(""), &edit.after);
+                let path = edit.path.strip_prefix(&self.root).unwrap_or(&edit.path).display().to_string();
+                self.push(None, EntryKind::Edit { path: path.into(), added, removed });
+                if let Some(session) = self.session_id.clone() {
+                    cx.emit(AgentViewEvent::FileEdited { session, edit });
+                }
+            }
+            AgentEvent::TurnFinished(r) => {
+                self.busy = false;
+                self.cost_usd = r.total_cost_usd;
+                if r.is_error {
+                    self.push(None, EntryKind::Notice(format!("The turn ended with {}", r.subtype).into()));
+                }
+                if let Some(s) = &self.session {
+                    let _ = s.request_context_usage();
+                }
+            }
+            AgentEvent::TaskStarted(_) | AgentEvent::TaskProgress(_) => {}
+            AgentEvent::TaskFinished(t) => {
+                if t.status != "completed" {
+                    self.push(None, EntryKind::Notice(format!("A background task {}", t.status).into()));
+                }
+            }
+            AgentEvent::BackgroundTasks(tasks) => self.background = tasks,
+            AgentEvent::RateLimits(l) => self.limits = l,
+            AgentEvent::PlanUsage(u) => {
+                // Fill the gauges before the first push arrives.
+                for l in u.limits {
+                    let w = Some(scroll_agent::LimitWindow { utilization: l.percent / 100., resets_at: None, status: l.severity });
+                    match l.kind.as_str() {
+                        "session" if self.limits.five_hour.is_none() => self.limits.five_hour = w,
+                        "weekly_all" if self.limits.seven_day.is_none() => self.limits.seven_day = w,
+                        _ => {}
+                    }
+                }
+            }
+            AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
+            AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
+            AgentEvent::Exited { code } => {
+                self.busy = false;
+                self.background.clear();
+                self.session = None;
+                self.session_id = None;
+                let msg = match code {
+                    Some(0) | None => "The session ended. A new prompt starts a new one.".to_string(),
+                    Some(c) => format!("Claude Code exited with code {c}. A new prompt starts a new session."),
+                };
+                self.push(None, EntryKind::Notice(msg.into()));
+            }
+        }
+        if follow {
+            self.scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        match k.key.as_str() {
+            "enter" if m.shift => self.input.push('\n'),
+            "enter" => return self.submit(cx),
+            "escape" if self.busy => return self.stop(cx),
+            "backspace" => {
+                self.input.pop();
+            }
+            "v" if m.control || m.platform => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c: ClipboardItem| c.text()) {
+                    self.input.push_str(&text);
+                }
+            }
+            _ if !(m.control || m.alt || m.platform) => match &k.key_char {
+                Some(c) => self.input.push_str(c),
+                None => return,
+            },
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn render_header(&self) -> impl IntoElement {
+        let t = self.theme;
+        let gauge = |label: &'static str, value: Option<f64>| {
+            let v = value.unwrap_or(0.).clamp(0., 100.);
+            let color: Hsla = if v >= 80. { rgb(AMBER).into() } else { t.text_muted };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(div().text_color(t.text_faint).child(label))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(t.card)
+                        .child(div().h_full().rounded_full().w(px(30. * v as f32 / 100.)).bg(color)),
+                )
+                .child(div().text_color(t.text_muted).child(match value {
+                    Some(v) => format!("{v:.0}\u{202f}%"),
+                    None => "–".into(),
+                }))
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(12.))
+            .gap_y(px(4.))
+            .px(px(metrics::GAP * 1.5))
+            .py(px(8.))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().size(px(7.)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
+                    .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| "Claude".into()))),
+            )
+            .child(div().flex_1())
+            .child(gauge("Context", self.context_percent))
+            .child(gauge("5h", self.limits.five_hour.as_ref().map(|w| w.utilization * 100.)))
+            .child(gauge("Week", self.limits.seven_day.as_ref().map(|w| w.utilization * 100.)))
+    }
+
+    fn render_entry(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let e = &self.entries[ix];
+        let body: AnyElement = match &e.kind {
+            EntryKind::User(text) => div()
+                .ml(px(32.))
+                .p(px(metrics::GAP))
+                .rounded(px(metrics::ROW_RADIUS))
+                .bg(t.card)
+                .text_color(t.text)
+                .child(text.clone())
+                .into_any_element(),
+            EntryKind::Assistant(text) => div().text_color(t.text).child(text.clone()).into_any_element(),
+            EntryKind::Notice(text) => {
+                div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(text.clone()).into_any_element()
+            }
+            EntryKind::Tool { name, summary, state, output } => {
+                let mark = match state {
+                    ToolState::Running => div().size(px(6.)).rounded_full().bg(t.accent),
+                    ToolState::Done => div().size(px(6.)).rounded_full().bg(t.text_faint),
+                    ToolState::Failed => div().size(px(6.)).rounded_full().bg(rgb(AMBER)),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .border_1()
+                    .border_color(t.hairline)
+                    .text_size(px(fonts::SECONDARY))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(mark)
+                            .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(name.clone()))
+                            .child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_faint).child(summary.clone())),
+                    )
+                    .when_some(output.clone(), |d, out| {
+                        d.child(div().pl(px(13.)).truncate().font_family(fonts::CODE).text_color(t.text_faint).child(out))
+                    })
+                    .into_any_element()
+            }
+            EntryKind::Edit { path, added, removed } => div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(metrics::ROW_RADIUS))
+                .bg(t.accent_fill)
+                .text_size(px(fonts::SECONDARY))
+                .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child("Edited"))
+                .child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_muted).child(path.clone()))
+                .child(div().flex_1())
+                .child(div().text_color(t.text_muted).child(format!("+{added} −{removed}")))
+                .into_any_element(),
+            EntryKind::Permission { request_id, tool, summary, state } => {
+                let pending = *state == PermState::Pending;
+                let button = |id: &'static str, label: &'static str, primary: bool, allow: bool| {
+                    let request_id = request_id.clone();
+                    div()
+                        .id(ElementId::NamedInteger(id.into(), e.id))
+                        .px(px(12.))
+                        .py(px(4.))
+                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                        .cursor_pointer()
+                        .bg(if primary { t.accent_fill_strong } else { t.card })
+                        .hover(|d| d.bg(if primary { t.accent_fill_strong } else { t.card_hover }))
+                        .text_color(t.text)
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), allow, cx)))
+                };
+                let status = match state {
+                    PermState::Pending => None,
+                    PermState::Allowed => Some("Allowed"),
+                    PermState::Denied => Some("Denied"),
+                    PermState::Withdrawn => Some("Withdrawn"),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(metrics::GAP))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .bg(if pending { t.glass_raised } else { t.card })
+                    .border_1()
+                    .border_color(if pending { t.accent_fill_strong } else { t.hairline })
+                    .text_size(px(fonts::SECONDARY))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(format!("Allow {tool}?")))
+                            .when_some(status, |d, s| d.child(div().flex_1()).child(div().text_color(t.text_faint).child(s))),
+                    )
+                    .child(div().font_family(fonts::CODE).text_color(t.text_muted).child(summary.clone()))
+                    .when(pending, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .child(button("allow", "Allow", true, true))
+                                .child(button("deny", "Deny", false, false)),
+                        )
+                    })
+                    .into_any_element()
+            }
+        };
+        div()
+            .when(e.parent.is_some(), |d| d.ml(px(10.)).pl(px(10.)).border_l_1().border_color(t.hairline))
+            .child(body)
+            .with_animation(
+                ElementId::NamedInteger("entry-in".into(), e.id),
+                Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
+                |d, p| d.opacity(p).mt(px(4. * (1. - p))),
+            )
+            .into_any_element()
+    }
+
+    fn render_tasks(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let t = self.theme;
+        if self.background.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .mx(px(metrics::GAP))
+                .text_size(px(12.))
+                .children(self.background.iter().enumerate().map(|(i, task)| {
+                    let id = task.task_id.clone();
+                    let kind = if task.task_type == "local_agent" { "Subagent" } else { "Background" };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(metrics::ROW_RADIUS))
+                        .bg(t.card)
+                        .child(div().size(px(6.)).rounded_full().bg(t.accent))
+                        .child(div().text_color(t.text_muted).child(kind))
+                        .child(div().flex_1().min_w_0().truncate().text_color(t.text_faint).child(task.description.clone()))
+                        .child(
+                            div()
+                                .id(ElementId::NamedInteger("stop-task".into(), i as u64))
+                                .px(px(6.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_color(t.text_faint)
+                                .hover(|d| d.bg(t.card_hover).text_color(t.text))
+                                .child("Stop")
+                                .on_click(cx.listener(move |this, _, _, cx| this.stop_task(id.clone(), cx))),
+                        )
+                })),
+        )
+    }
+
+    fn render_input(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let focused = self.input_focus.is_focused(window);
+        let empty = self.input.is_empty();
+        div()
+            .flex_none()
+            .m(px(metrics::GAP))
+            .flex()
+            .items_end()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("prompt")
+                    .track_focus(&self.input_focus)
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.on_key(e, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| window.focus(&this.input_focus, cx)))
+                    .flex_1()
+                    .min_h(px(36.))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .p(px(metrics::GAP))
+                    .rounded(px(metrics::ROW_RADIUS))
+                    .bg(t.card)
+                    .border_1()
+                    .border_color(if focused { t.accent_fill_strong } else { t.hairline })
+                    .cursor_text()
+                    .text_size(px(fonts::BODY))
+                    .text_color(if empty { t.text_faint } else { t.text })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .child(if empty { "Ask Claude".to_string() } else { self.input.clone() })
+                            // A static caret: the design has no looping motion.
+                            .when(focused, |d| d.child(div().w(px(1.5)).h(px(16.)).bg(t.accent))),
+                    ),
+            )
+            .when(self.busy, |d| {
+                d.child(
+                    div()
+                        .id("stop")
+                        .flex_none()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(metrics::ROW_RADIUS))
+                        .cursor_pointer()
+                        .bg(t.card)
+                        .hover(|d| d.bg(t.card_hover))
+                        .text_size(px(fonts::SECONDARY))
+                        .text_color(t.text)
+                        .child("Stop")
+                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                )
+            })
+    }
+}
+
+impl Render for AgentView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let entries: Vec<AnyElement> = (0..self.entries.len()).map(|ix| self.render_entry(ix, cx)).collect();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(fonts::UI)
+            .text_size(px(fonts::BODY))
+            .child(self.render_header())
+            .child(
+                div()
+                    .id("transcript")
+                    .track_scroll(&self.scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(metrics::GAP * 1.5))
+                    .py(px(metrics::GAP))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .when(entries.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(fonts::SECONDARY))
+                                .text_color(t.text_faint)
+                                .child("Claude Code works in this project. Its edits show in the editor as changes to keep or revert."),
+                        )
+                    })
+                    .children(entries),
+            )
+            .children(self.render_tasks(cx))
+            .child(self.render_input(window, cx))
+    }
+}
+
+fn tool_label(name: &str) -> String {
+    match name {
+        "mcp__scroll__edit_file" => "Edit".into(),
+        "mcp__scroll__write_file" => "Write".into(),
+        n => n.strip_prefix("mcp__").map(|r| r.replace("__", " ")).unwrap_or_else(|| n.to_string()),
+    }
+}
+
+/// The one line that says what a tool call does.
+fn tool_summary(name: &str, input: &Value, root: &std::path::Path) -> String {
+    let field = |k: &str| input[k].as_str().map(str::to_string);
+    let rel = |p: String| p.strip_prefix(&format!("{}/", root.display())).map(str::to_string).unwrap_or(p);
+    let s = match name {
+        "Bash" => field("command"),
+        "Agent" | "Task" => field("description"),
+        "Grep" | "Glob" => field("pattern"),
+        "WebFetch" => field("url"),
+        "WebSearch" => field("query"),
+        _ => field("file_path").map(rel),
+    }
+    .or_else(|| input.as_object().and_then(|o| o.values().find_map(|v| v.as_str().map(str::to_string))))
+    .unwrap_or_default();
+    truncate(s.lines().next().unwrap_or(""), 200)
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s.to_string() }
+}
+
+fn line_delta(before: &str, after: &str) -> (usize, usize) {
+    let diff = similar::TextDiff::from_lines(before, after);
+    let (mut added, mut removed) = (0, 0);
+    for c in diff.iter_all_changes() {
+        match c.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    (added, removed)
+}

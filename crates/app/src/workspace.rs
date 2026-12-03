@@ -30,12 +30,13 @@ use scroll_ui::{
 };
 
 use crate::{
+    agent_view::{AgentView, AgentViewEvent},
     editor::Editor,
     file_tree::{FileTreeEvent, FileTreeView},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
 };
 
-actions!(scroll, [ToggleSidebar, ToggleAgentPanel, ToggleBottomPanel, CloseTab, Quit]);
+actions!(scroll, [ToggleSidebar, ToggleAgentPanel, ToggleBottomPanel, NewAgent, CloseTab, Quit]);
 
 const TITLEBAR_H: f32 = 40.;
 const TAB_STRIP_H: f32 = 38.;
@@ -102,40 +103,6 @@ impl Render for TabChip {
                 "chip-lift",
                 Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
                 |d, p| d.opacity(p).mt(px(6. * (1. - p))),
-            )
-    }
-}
-
-/// Placeholder until the ACP client lands.
-struct AgentView {
-    theme: Theme,
-}
-
-impl Render for AgentView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .font_family(fonts::UI)
-            .child(
-                div()
-                    .flex_1()
-                    .p(px(metrics::GAP * 1.5))
-                    .text_size(px(fonts::SECONDARY))
-                    .text_color(t.text_faint)
-                    .child("The ACP client goes here: streamed messages, tool calls, inline diffs."),
-            )
-            .child(
-                div()
-                    .m(px(metrics::GAP))
-                    .p(px(metrics::GAP))
-                    .rounded(px(metrics::ROW_RADIUS))
-                    .bg(t.card)
-                    .text_size(px(fonts::BODY))
-                    .text_color(t.text_faint)
-                    .child("Ask Claude"),
             )
     }
 }
@@ -241,7 +208,6 @@ struct LeavingTab {
 pub enum Origin {
     User,
     System,
-    #[allow(dead_code)] // Agents act once the ACP client lands.
     Agent,
 }
 
@@ -260,6 +226,10 @@ pub struct Workspace {
     /// Views of tabs shown so far. A moved tab keeps its view, so its state
     /// (scroll, agent session) survives the move.
     items: HashMap<TabId, Item>,
+    /// Agent tab titles: the session's first prompt, shortened.
+    agent_titles: HashMap<TabId, SharedString>,
+    /// Focus the prompt of the right dock's active agent on the next frame.
+    focus_agent: bool,
     subscriptions: HashMap<TabId, Subscription>,
     docks: HashMap<DockSide, DockAnim>,
     /// Set when a drag starts, read while `cx.has_active_drag()`.
@@ -317,6 +287,8 @@ impl Workspace {
             root,
             layout,
             items: HashMap::new(),
+            agent_titles: HashMap::new(),
+            focus_agent: false,
             subscriptions: HashMap::new(),
             docks,
             drag: Rc::new(Cell::new(None)),
@@ -381,7 +353,22 @@ impl Workspace {
                 let path = self.root.join(relative);
                 Item::Editor(cx.new(|cx| Editor::new(path, theme, cx)))
             }
-            TabKind::Agent => Item::Agent(cx.new(|_| AgentView { theme })),
+            TabKind::Agent => {
+                let root = self.root.clone();
+                let view = cx.new(|cx| AgentView::new(root, theme, cx));
+                let sub = cx.subscribe(&view, move |this, _, event, cx| match event {
+                    AgentViewEvent::FileEdited { edit, .. } => this.on_agent_edit(&edit.path, cx),
+                    AgentViewEvent::Titled(title) => {
+                        let line = title.lines().next().unwrap_or("");
+                        let short: String = line.chars().take(24).collect();
+                        let short = if short.len() < line.len() { format!("{short}…") } else { short };
+                        this.agent_titles.insert(tab, short.into());
+                        cx.notify();
+                    }
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::Agent(view)
+            }
         };
         self.items.insert(tab, item);
     }
@@ -403,6 +390,7 @@ impl Workspace {
         self.origin = Origin::User;
         self.layout.close(tab);
         self.items.remove(&tab);
+        self.agent_titles.remove(&tab);
         self.subscriptions.remove(&tab);
         self.changed(cx);
     }
@@ -434,6 +422,28 @@ impl Workspace {
         self.changed(cx);
     }
 
+    /// Ctrl Shift J: a new agent session, as a tab in the right dock.
+    fn new_agent(&mut self, cx: &mut Context<Self>) {
+        self.origin = Origin::User;
+        let pane = self.layout.dock_pane(DockSide::Right);
+        let tab = self.layout.add_tab(TabKind::Agent, pane);
+        self.layout.activate(tab);
+        self.focus_agent = true;
+        self.changed(cx);
+    }
+
+    /// An agent wrote a file: an open tab of it reloads and flashes.
+    fn on_agent_edit(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path).to_path_buf();
+        if let Some(tab) = self.layout.find_tab(&TabKind::File(relative)) {
+            // Rebuilt from disk on the next render.
+            self.items.remove(&tab);
+            self.origin = Origin::Agent;
+            self.flash(Flash::Tab(tab));
+        }
+        cx.notify();
+    }
+
     fn close_active_tab(&mut self, cx: &mut Context<Self>) {
         if let Some(tab) = self.layout.panes[&self.layout.active_center].active_tab() {
             self.close_tab(tab, cx);
@@ -459,7 +469,7 @@ impl Workspace {
         cx.has_active_drag() && self.drag.get() == Some(DragKind::Resize)
     }
 
-    fn tab_title(&self, kind: &TabKind) -> SharedString {
+    fn tab_title(&self, tab: TabId, kind: &TabKind) -> SharedString {
         match kind {
             TabKind::FileTree => self
                 .root
@@ -472,7 +482,8 @@ impl Workspace {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
                 .into(),
-            TabKind::Agent => "Agent".into(),
+            // An agent tab is named after its first prompt.
+            TabKind::Agent => self.agent_titles.get(&tab).cloned().unwrap_or_else(|| "Agent".into()),
         }
     }
 
@@ -483,7 +494,7 @@ impl Workspace {
             .tabs
             .iter()
             .map(|&tab| {
-                let title = self.tab_title(&layout.tabs[&tab]);
+                let title = self.tab_title(tab, &layout.tabs[&tab]);
                 let run = TextRun {
                     len: title.len(),
                     font: font(fonts::UI),
@@ -876,7 +887,7 @@ impl Workspace {
             }
             for &(tab, x, w) in &slots {
                 seen.insert(tab);
-                let title = self.tab_title(&shown.tabs[&tab]);
+                let title = self.tab_title(tab, &shown.tabs[&tab]);
                 let arriving = match self.tabs.get(&tab) {
                     None => true,
                     Some(anim) if anim.pane != pane => {
@@ -1023,7 +1034,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let title = self.tab_title(&shown.tabs[&tab]);
+        let title = self.tab_title(tab, &shown.tabs[&tab]);
         let group: SharedString = format!("tab-{tab}").into();
         let flag = self.drag.clone();
         let dragged = self.dragged_tab(cx) == Some(tab);
@@ -1453,6 +1464,13 @@ impl Render for Workspace {
                 self.ensure_item(tab, &shown.tabs[&tab], cx);
             }
         }
+        if std::mem::take(&mut self.focus_agent)
+            && let Some(tab) = shown.panes[&shown.dock_pane(DockSide::Right)].active_tab()
+            && let Some(Item::Agent(view)) = self.items.get(&tab)
+        {
+            let focus = view.read(cx).input_focus();
+            window.focus(&focus, cx);
+        }
         let active_file = self.active_file();
         for item in self.items.values() {
             if let Item::Tree(tree) = item {
@@ -1472,7 +1490,11 @@ impl Render for Workspace {
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_dock(DockSide::Left, cx)))
-            .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| this.toggle_dock(DockSide::Right, cx)))
+            .on_action(cx.listener(|this, _: &ToggleAgentPanel, _, cx| {
+                this.toggle_dock(DockSide::Right, cx);
+                this.focus_agent = this.layout.dock_visible(DockSide::Right);
+            }))
+            .on_action(cx.listener(|this, _: &NewAgent, _, cx| this.new_agent(cx)))
             .on_action(cx.listener(|this, _: &ToggleBottomPanel, _, cx| this.toggle_dock(DockSide::Bottom, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_active_tab(cx)))
             .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| this.on_tab_drop(dragged, cx)))
