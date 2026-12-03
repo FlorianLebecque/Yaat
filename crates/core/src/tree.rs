@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::project::{Entry, list_dir};
+use crate::project::{Entry, ListOptions, list_dir};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -22,11 +22,12 @@ pub struct FileTree {
     expanded: BTreeSet<PathBuf>,
     children: HashMap<PathBuf, Vec<Entry>>,
     rows: Vec<Row>,
+    options: ListOptions,
 }
 
 impl FileTree {
     pub fn new(root: PathBuf) -> Self {
-        let mut tree = Self { root, expanded: BTreeSet::new(), children: HashMap::new(), rows: Vec::new() };
+        let mut tree = Self { root, expanded: BTreeSet::new(), children: HashMap::new(), rows: Vec::new(), options: ListOptions::default() };
         tree.rebuild();
         tree
     }
@@ -62,6 +63,14 @@ impl FileTree {
         self.rebuild();
     }
 
+    /// Changes what listings leave out; re-reads the folders if it changed.
+    pub fn set_options(&mut self, options: ListOptions) {
+        if self.options != options {
+            self.options = options;
+            self.refresh();
+        }
+    }
+
     /// Re-reads every folder from disk, keeping what is expanded.
     pub fn refresh(&mut self) {
         self.children.clear();
@@ -79,7 +88,7 @@ impl FileTree {
         let entries = self
             .children
             .entry(dir.to_path_buf())
-            .or_insert_with(|| list_dir(dir))
+            .or_insert_with(|| list_dir(dir, &self.options))
             .clone();
         for entry in entries {
             let expanded = entry.is_dir && self.expanded.contains(&entry.path);

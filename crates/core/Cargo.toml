@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 ropey = "1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 similar = "2"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"

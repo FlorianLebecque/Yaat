@@ -3,5 +3,7 @@
 pub mod buffer;
 pub mod project;
 pub mod review;
+pub mod settings;
 pub mod syntax;
 pub mod tree;
+pub mod when;

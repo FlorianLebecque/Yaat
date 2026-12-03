@@ -82,6 +82,23 @@ pub enum Language {
 }
 
 impl Language {
+    /// The id settings use for per-language sections: `"[rust]"`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Python => "python",
+            Self::JavaScript => "javascript",
+            Self::TypeScript => "typescript",
+            Self::Tsx => "tsx",
+            Self::Json => "json",
+            Self::Toml => "toml",
+            Self::C => "c",
+            Self::Cpp => "cpp",
+            Self::Go => "go",
+            Self::Bash => "bash",
+        }
+    }
+
     pub fn for_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
         Some(match ext {
