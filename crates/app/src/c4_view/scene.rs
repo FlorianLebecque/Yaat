@@ -8,6 +8,8 @@ use scroll_c4::{layout::Rect, parse::Style};
 
 pub const MIN_ZOOM: f32 = 0.08;
 pub const MAX_ZOOM: f32 = 3.;
+/// The outline of a ghost's zone card.
+const ZONE: f32 = 0.42;
 
 /// Screen = diagram × zoom + (x, y), in the canvas's own pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,6 +49,72 @@ impl Camera {
         self.x += dx;
         self.y += dy;
     }
+
+    /// The camera `f` of the way (0 to 1) toward `to`: zoom moves evenly in
+    /// log scale, about the one screen point both cameras show the same
+    /// diagram point at, so a zoom at the cursor stays on the cursor and a
+    /// drill-down zooms into the card. Equal zooms: a straight pan.
+    pub fn toward(&self, to: Camera, f: f32) -> Camera {
+        let f = f.clamp(0., 1.);
+        let zoom = self.zoom * (to.zoom / self.zoom).powf(f);
+        if (to.zoom / self.zoom - 1.).abs() < 1e-5 {
+            return Camera { zoom, x: self.x + (to.x - self.x) * f, y: self.y + (to.y - self.y) * f };
+        }
+        let fixed = |a: f32, b: f32| (a * to.zoom - b * self.zoom) / (to.zoom - self.zoom);
+        let (sx, sy) = (fixed(self.x, to.x), fixed(self.y, to.y));
+        let k = zoom / self.zoom;
+        Camera { zoom, x: sx - (sx - self.x) * k, y: sy - (sy - self.y) * k }
+    }
+
+    /// Close enough to `to` that one more frame would not show.
+    pub fn near(&self, to: Camera) -> bool {
+        (to.zoom / self.zoom - 1.).abs() < 1e-4 && (to.x - self.x).abs() < 0.05 && (to.y - self.y).abs() < 0.05
+    }
+}
+
+/// How one diagram sits inside another: `inner = outer × scale + offset`.
+/// From a drill-down, the card that was clicked in the outer diagram holds
+/// the whole inner diagram.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Link {
+    pub scale: f32,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+impl Link {
+    /// The outer diagram's `card` holding the inner diagram's `frame`, centred,
+    /// as large as fits.
+    pub fn card(card: Rect, frame: Rect) -> Link {
+        let scale = (frame.w / card.w).max(frame.h / card.h);
+        let (cx, cy) = (card.x + card.w / 2., card.y + card.h / 2.);
+        let (fx, fy) = (frame.x + frame.w / 2., frame.y + frame.h / 2.);
+        Link { scale, dx: fx - cx * scale, dy: fy - cy * scale }
+    }
+
+    /// The other way round: outer from inner.
+    pub fn inverse(self) -> Link {
+        Link { scale: 1. / self.scale, dx: -self.dx / self.scale, dy: -self.dy / self.scale }
+    }
+
+    /// The camera that shows the outer diagram where `inner` shows the inner one.
+    pub fn outer(self, inner: Camera) -> Camera {
+        Camera { zoom: inner.zoom * self.scale, x: inner.x + inner.zoom * self.dx, y: inner.y + inner.zoom * self.dy }
+    }
+
+    /// The camera that shows the inner diagram where `outer` shows the outer one.
+    pub fn inner(self, outer: Camera) -> Camera {
+        let zoom = outer.zoom / self.scale;
+        Camera { zoom, x: outer.x - zoom * self.dx, y: outer.y - zoom * self.dy }
+    }
+}
+
+/// How a diagram is painted: `alpha` scales every colour; a ghost is
+/// outlines only: no fills, no backing, no arrowheads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub alpha: f32,
+    pub ghost: bool,
 }
 
 fn rgb(hex: u32, a: f32) -> Hsla {
@@ -151,6 +219,9 @@ pub struct NodeDraw {
     /// Fill strength of a box around nested nodes.
     pub compound_alpha: f32,
     pub hovered: bool,
+    /// In a ghost, the card a drill-down zoomed into: its outline is the
+    /// zone the current view sits in, drawn stronger than the rest.
+    pub zone: bool,
 }
 
 pub struct EdgeDraw {
@@ -168,18 +239,30 @@ fn with_alpha(c: Hsla, a: f32) -> Hsla {
 /// Paints boxes, then edges, then nodes over them. `origin`: the canvas's
 /// window position; `backing`: the opaque surface under every node, so
 /// edges never show through; `zoom` scales strokes and decorations.
-pub fn paint(nodes: &[NodeDraw], edges: &[EdgeDraw], origin: Point<Pixels>, zoom: f32, backing: Hsla, window: &mut Window) {
+pub fn paint(
+    nodes: &[NodeDraw],
+    edges: &[EdgeDraw],
+    origin: Point<Pixels>,
+    zoom: f32,
+    backing: Hsla,
+    look: Look,
+    window: &mut Window,
+) {
     let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
     let bounds = |r: Rect| Bounds { origin: at(r.x, r.y), size: size(px(r.w), px(r.h)) };
     let line_w = (1.2 * zoom).clamp(0.75, 2.);
+    let with_alpha = |c: Hsla, a: f32| with_alpha(c, a * look.alpha);
+    let clear = Hsla { a: 0., ..backing };
+    let backing = if look.ghost { clear } else { with_alpha(backing, 1.) };
+    let fill_of = |c: Hsla, a: f32| if look.ghost { clear } else { with_alpha(c, a) };
 
     for n in nodes.iter().filter(|n| n.compound) {
         window.paint_quad(quad(
             bounds(n.rect),
             px(14. * zoom),
-            with_alpha(n.color, n.compound_alpha),
+            fill_of(n.color, n.compound_alpha),
             px(1.),
-            with_alpha(n.color, 0.28),
+            if look.ghost && n.zone { self::with_alpha(n.color, ZONE) } else { with_alpha(n.color, 0.28) },
             BorderStyle::Solid,
         ));
     }
@@ -210,7 +293,7 @@ pub fn paint(nodes: &[NodeDraw], edges: &[EdgeDraw], origin: Point<Pixels>, zoom
         if let Ok(p) = path.build() {
             window.paint_path(p, color);
         }
-        if let (true, Some(tip)) = (e.head, e.tip) {
+        if let (true, false, Some(tip)) = (e.head, look.ghost, e.tip) {
             let (dx, dy) = (tip.0 - last.0, tip.1 - last.1);
             let len = (dx * dx + dy * dy).sqrt().max(0.01);
             let (ux, uy) = (dx / len, dy / len);
@@ -229,8 +312,12 @@ pub fn paint(nodes: &[NodeDraw], edges: &[EdgeDraw], origin: Point<Pixels>, zoom
     }
 
     for n in nodes.iter().filter(|n| !n.compound) {
-        let fill = with_alpha(n.color, if n.hovered { 0.26 } else { 0.17 });
-        let edge = with_alpha(n.color, if n.hovered { 0.9 } else { 0.55 });
+        let fill = fill_of(n.color, if n.hovered { 0.26 } else { 0.17 });
+        let edge = match (look.ghost && n.zone, n.hovered) {
+            (true, _) => self::with_alpha(n.color, ZONE),
+            (_, true) => with_alpha(n.color, 0.9),
+            _ => with_alpha(n.color, 0.55),
+        };
         let r = n.rect;
         match n.shape {
             Shape::Storage => paint_cylinder(r, zoom, backing, fill, edge, line_w, &at, window),
@@ -349,6 +436,47 @@ mod tests {
         assert!((before.0 - after.0).abs() < 1e-4 && (before.1 - after.1).abs() < 1e-4);
         c.zoom_at(100., 0., 0.);
         assert_eq!(c.zoom, MAX_ZOOM);
+    }
+
+    fn close(a: Camera, b: Camera) -> bool {
+        (a.zoom - b.zoom).abs() < 1e-4 && (a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2
+    }
+
+    #[test]
+    fn a_glide_ends_on_its_target_and_zooms_about_the_cursor() {
+        let from = Camera { zoom: 1., x: 10., y: 20. };
+        let mut to = from;
+        to.zoom_at(2., 300., 200.);
+        assert!(close(from.toward(to, 0.), from) && close(from.toward(to, 1.), to));
+        // Halfway the zoom is the geometric mean and the cursor's point holds.
+        let mid = from.toward(to, 0.5);
+        assert!((mid.zoom - 2f32.sqrt()).abs() < 1e-5);
+        let under = |c: Camera| ((300. - c.x) / c.zoom, (200. - c.y) / c.zoom);
+        let (a, b) = (under(from), under(mid));
+        assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3);
+        // Same zoom: a straight pan.
+        let moved = Camera { x: 110., ..from };
+        assert!(close(from.toward(moved, 0.5), Camera { x: 60., ..from }));
+        assert!(from.toward(moved, 1.).near(moved) && !from.near(moved));
+    }
+
+    #[test]
+    fn a_link_puts_the_inner_diagram_inside_the_card() {
+        let card = Rect { x: 100., y: 50., w: 320., h: 180. };
+        let frame = Rect { x: -20., y: -20., w: 1640., h: 640. };
+        let link = Link::card(card, frame);
+        // The frame is as wide as the card (the narrower fit), centred in it.
+        assert!((link.scale - 1640. / 320.).abs() < 1e-5);
+        let outer = Camera { zoom: 0.5, x: 7., y: 9. };
+        let inner = link.inner(outer);
+        let on_screen = inner.rect(frame);
+        let card_on_screen = outer.rect(card);
+        assert!((on_screen.w - card_on_screen.w).abs() < 1e-3);
+        assert!((on_screen.x - card_on_screen.x).abs() < 1e-3);
+        assert!(((on_screen.y + on_screen.h / 2.) - (card_on_screen.y + card_on_screen.h / 2.)).abs() < 1e-3);
+        assert!(close(link.outer(inner), outer));
+        let back = link.inverse();
+        assert!(close(back.inner(inner), outer) && close(back.outer(outer), inner));
     }
 
     #[test]
