@@ -93,6 +93,14 @@ impl Module for EditorModule {
         }
         edit_command(r, "edit.newline", "New Line", "enter", |e, _, cx| e.newline(cx));
         edit_command(r, "edit.tab", "Indent", "tab", |e, _, cx| e.tab(cx));
+        edit_command(r, "edit.copy", "Copy", "ctrl-c", |e, _, cx| e.copy(false, cx));
+        edit_command(r, "edit.cut", "Cut", "ctrl-x", |e, _, cx| e.copy(true, cx));
+        edit_command(r, "edit.paste", "Paste", "ctrl-v", |e, _, cx| e.paste(cx));
+        edit_command(r, "edit.select_all", "Select All", "ctrl-a", |e, _, cx| e.select_all(cx));
+        edit_command(r, "edit.undo", "Undo", "ctrl-z", |e, _, cx| e.undo(false, cx));
+        edit_command(r, "edit.redo", "Redo", "ctrl-shift-z", |e, _, cx| e.undo(true, cx));
+        edit_command(r, "edit.redo_alt", "Redo", "ctrl-y", |e, _, cx| e.undo(true, cx));
+        edit_command(r, "file.save", "Save", "ctrl-s", |e, _, cx| e.save(cx));
     }
 }
 
@@ -262,6 +270,66 @@ impl Editor {
         self.marked = None;
         self.reveal_caret(cx);
         cx.notify();
+    }
+
+    /// Copies the selections (Cut also deletes them). Nothing selected: the
+    /// whole line, with its line break, as most editors do.
+    pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let b = &self.buffer.read(cx).buffer;
+        if self.edit.selections().iter().all(|s| s.is_empty()) {
+            let line = b.line_of(self.edit.primary().head);
+            let range = b.line_start(line)..b.line_start(line + 1);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(b.slice(range.clone())));
+            if cut {
+                self.edit.set_selections(b, vec![Selection::new(range.start, range.end)]);
+                self.delete(Delete::Back, cx);
+            }
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.edit.selected_text(b)));
+        if cut {
+            self.delete(Delete::Back, cx);
+        }
+    }
+
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            self.insert(&text, cx);
+        }
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.edit.select_all(&self.buffer.read(cx).buffer);
+        cx.notify();
+    }
+
+    /// Undo (or redo) the user's last step in this buffer. Agents' changes
+    /// are not touched: they are kept or reverted through review.
+    pub fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let buffer = self.buffer.clone();
+        buffer.update(cx, |f, cx| {
+            let result = if redo {
+                self.edit.redo(&mut f.buffer, &Author::User)
+            } else {
+                self.edit.undo(&mut f.buffer, &Author::User)
+            };
+            if let Err(e) = result {
+                eprintln!("scroll: cannot {}: {e}", if redo { "redo" } else { "undo" });
+            }
+            cx.notify();
+        });
+        self.marked = None;
+        self.reveal_caret(cx);
+        cx.notify();
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        self.buffer.update(cx, |f, cx| {
+            if let Err(e) = f.save() {
+                eprintln!("scroll: cannot save {}: {e}", f.path.display());
+            }
+            cx.notify();
+        });
     }
 
     /// Enter: a new line indented like the current one.
