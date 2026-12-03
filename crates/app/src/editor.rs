@@ -101,6 +101,18 @@ impl Module for EditorModule {
         edit_command(r, "edit.cut", "Cut", "ctrl-x", |e, _, cx| e.copy(true, cx));
         edit_command(r, "edit.paste", "Paste", "ctrl-v", |e, _, cx| e.paste(cx));
         edit_command(r, "edit.select_all", "Select All", "ctrl-a", |e, _, cx| e.select_all(cx));
+        // More carets: each edits like the first.
+        edit_command(r, "edit.add_caret_above", "Add Caret Above", "ctrl-alt-up", |e, _, cx| e.add_carets(|s, b| s.add_caret_vertical(b, false), cx));
+        edit_command(r, "edit.add_caret_below", "Add Caret Below", "ctrl-alt-down", |e, _, cx| e.add_carets(|s, b| s.add_caret_vertical(b, true), cx));
+        edit_command(r, "edit.select_next_occurrence", "Select Next Occurrence", "ctrl-d", |e, _, cx| {
+            e.add_carets(|s, b| s.select_next_occurrence(b), cx)
+        });
+        edit_command(r, "edit.select_all_occurrences", "Select All Occurrences", "ctrl-shift-l", |e, _, cx| {
+            e.add_carets(|s, b| {
+                s.select_all_occurrences(b);
+                None
+            }, cx)
+        });
         edit_command(r, "edit.undo", "Undo", "ctrl-z", |e, _, cx| e.undo(false, cx));
         edit_command(r, "edit.redo", "Redo", "ctrl-shift-z", |e, _, cx| e.undo(true, cx));
         edit_command(r, "edit.redo_alt", "Redo", "ctrl-y", |e, _, cx| e.undo(true, cx));
@@ -381,10 +393,33 @@ impl Editor {
         }
     }
 
+    /// With as many lines as carets, each caret gets one line.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        let lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(&text).split('\n').collect();
+        let carets = self.edit.selections().len();
+        if carets > 1 && lines.len() == carets {
+            let buffer = self.buffer.clone();
+            buffer.update(cx, |f, cx| {
+                if let Err(e) = self.edit.insert_each(&mut f.buffer, Author::User, &lines) {
+                    eprintln!("scroll: edit failed: {e}");
+                }
+                cx.notify();
+            });
+            self.reveal_caret(cx);
+            cx.notify();
+        } else {
             self.insert(&text, cx);
         }
+    }
+
+    /// Runs a selection command that may add a caret, and brings what it
+    /// returns into view.
+    fn add_carets(&mut self, add: impl FnOnce(&mut EditState, &scroll_core::buffer::Buffer) -> Option<usize>, cx: &mut Context<Self>) {
+        let at = add(&mut self.edit, &self.buffer.read(cx).buffer);
+        self.marked = None;
+        self.reveal_offset(at.unwrap_or(self.edit.primary().head), cx);
+        cx.notify();
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -608,6 +643,13 @@ impl Editor {
         match e.click_count {
             2 => self.edit.select_word(b, at),
             n if n >= 3 => self.edit.select_line(b, at),
+            // Alt click adds a caret, or takes one away.
+            _ if e.modifiers.alt => {
+                self.edit.toggle_caret(b, at);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             _ if e.modifiers.shift => {
                 let anchor = self.edit.primary().anchor;
                 self.edit.set_selections(b, vec![Selection::new(anchor, at)]);
@@ -633,7 +675,11 @@ impl Editor {
 
     /// Scrolls so the caret stays in view, with a line of margin.
     pub fn reveal_caret(&mut self, cx: &gpui::App) {
-        let line = self.buffer.read(cx).buffer.line_of(self.edit.primary().head);
+        self.reveal_offset(self.edit.primary().head, cx);
+    }
+
+    fn reveal_offset(&mut self, at: usize, cx: &gpui::App) {
+        let line = self.buffer.read(cx).buffer.line_of(at);
         let Some(&row) = self.line_rows.get(line) else { return };
         let height = self.area.get().size.height.as_f32() - 2. * self.pad();
         if height > 0. {
