@@ -281,6 +281,8 @@ pub enum AgentViewEvent {
     FileEdited { session: String, edit: FileEdit },
     /// The tab's title: the session's first prompt.
     Titled(SharedString),
+    /// The Claude Code session the tab shows: started or reopened.
+    Session(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -587,6 +589,7 @@ impl AgentView {
     /// Shows stored session `id`'s transcript; the next prompt resumes it.
     pub fn reopen(&mut self, id: String, cx: &mut Context<Self>) {
         self.resume = Some(id.clone());
+        cx.emit(AgentViewEvent::Session(id.clone()));
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
             let (replay, modified) = cx.background_spawn(async move { history::replay(&root, &id) }).await;
@@ -1196,6 +1199,9 @@ impl AgentView {
         match event {
             AgentEvent::SessionInfo(info) => {
                 let first = self.session_id.is_none();
+                if first {
+                    cx.emit(AgentViewEvent::Session(info.session_id.clone()));
+                }
                 self.session_id = Some(info.session_id);
                 self.model = Some(info.model.into());
                 if !info.permission_mode.is_empty() {

@@ -155,6 +155,9 @@ pub struct Layout {
     /// File tree folders that are expanded, relative to the root.
     #[serde(default)]
     pub expanded: Vec<PathBuf>,
+    /// The Claude Code session each agent tab shows, reopened on restart.
+    #[serde(default)]
+    pub sessions: BTreeMap<TabId, String>,
     next_id: u64,
 }
 
@@ -171,6 +174,7 @@ impl Default for Layout {
             center: Node::Pane(0),
             active_center: 0,
             expanded: Vec::new(),
+            sessions: BTreeMap::new(),
             next_id: 1,
         };
         for side in DockSide::ALL {
@@ -301,6 +305,7 @@ impl Layout {
         if let Some(pane) = self.pane_of(tab) {
             self.detach(tab, pane);
             self.tabs.remove(&tab);
+            self.sessions.remove(&tab);
             self.cleanup();
         }
     }
@@ -424,6 +429,7 @@ impl Layout {
         for tab in gone {
             self.close(tab);
         }
+        self.sessions.retain(|t, _| self.tabs.contains_key(t));
         let used = self.all_panes();
         self.panes.retain(|id, _| used.contains(id));
         for pane in self.panes.values_mut() {
