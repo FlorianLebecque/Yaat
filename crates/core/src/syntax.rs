@@ -120,6 +120,23 @@ impl Language {
         })
     }
 
+    /// The language a Markdown fence names (```` ```rust ````): a language
+    /// name or one of its file extensions.
+    pub fn for_name(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        let ext = match name.as_str() {
+            "rust" => "rs",
+            "python" => "py",
+            "javascript" | "node" => "js",
+            "typescript" => "ts",
+            "shell" | "console" | "shellscript" => "sh",
+            "golang" => "go",
+            "c++" => "cpp",
+            other => other,
+        };
+        Self::for_path(Path::new(&format!("x.{ext}")))
+    }
+
     /// Built once per language, on first use.
     fn config(self) -> Option<&'static HighlightConfiguration> {
         static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; 11] =
@@ -228,6 +245,14 @@ pub fn highlight(language: Language, source: &str) -> Option<Vec<LineSpans>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fence_names() {
+        assert_eq!(Language::for_name("Rust"), Some(Language::Rust));
+        assert_eq!(Language::for_name("py"), Some(Language::Python));
+        assert_eq!(Language::for_name("shell"), Some(Language::Bash));
+        assert_eq!(Language::for_name("mermaid"), None);
+    }
 
     #[test]
     fn every_language_loads() {

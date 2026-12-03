@@ -7,6 +7,8 @@ mod file_tree;
 mod layout;
 mod registry;
 mod settings;
+#[allow(dead_code)] // Used by the preview tab and agent replies, next.
+mod markdown;
 mod viewers;
 mod workspace;
 
