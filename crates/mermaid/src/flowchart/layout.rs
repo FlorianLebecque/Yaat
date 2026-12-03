@@ -6,10 +6,8 @@
 //! leaves exactly the room the app's font needs instead of measuring with
 //! its own fonts.
 
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
+pub use scroll_graph::{EdgePath, LayoutError};
+use scroll_graph::Graph;
 
 use super::{Direction, End, Flowchart, LineStyle, Marker, Shape};
 use crate::{Measure, Rect};
@@ -37,19 +35,13 @@ pub struct SubgraphBox {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct EdgePath {
-    /// A cubic Bézier spline: the start, then three points per segment.
-    pub points: Vec<(f32, f32)>,
-    /// Where the marker at each end reaches, past the spline's first and
-    /// last points; `None` without a marker there.
-    pub start_tip: Option<(f32, f32)>,
-    pub end_tip: Option<(f32, f32)>,
+pub struct FlowEdge {
+    /// The spline; its tips are where the markers reach, `None` without a
+    /// marker there; its label's lines, from `\n`.
+    pub path: EdgePath,
     pub start: Marker,
     pub end: Marker,
     pub style: LineStyle,
-    pub label: Option<String>,
-    /// The centre of the label.
-    pub label_at: Option<(f32, f32)>,
 }
 
 /// A flowchart's geometry, in points, origin top left, y down.
@@ -62,23 +54,7 @@ pub struct FlowLayout {
     /// One per subgraph, same order.
     pub subgraphs: Vec<SubgraphBox>,
     /// One per edge, same order.
-    pub edges: Vec<EdgePath>,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum LayoutError {
-    /// `dot` is not installed (not on `PATH`).
-    NoDot,
-    Dot(String),
-}
-
-impl std::fmt::Display for LayoutError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LayoutError::NoDot => write!(f, "Graphviz is not installed: `dot` is needed to lay flowcharts out"),
-            LayoutError::Dot(e) => write!(f, "Graphviz failed: {e}"),
-        }
-    }
+    pub edges: Vec<FlowEdge>,
 }
 
 /// A node's size for a label of `label` size, in points. Beyond the
@@ -119,27 +95,7 @@ pub fn node_size(shape: Shape, label: (f32, f32)) -> (f32, f32) {
 /// Lays `chart` out by running `dot`, labels sized by `measure`.
 pub fn layout(chart: &Flowchart, measure: Measure) -> Result<FlowLayout, LayoutError> {
     let sizes = Sizes::new(chart, measure);
-    let mut child = Command::new("dot")
-        .arg("-Tjson")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => LayoutError::NoDot,
-            _ => LayoutError::Dot(e.to_string()),
-        })?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(to_dot(chart, &sizes).as_bytes())
-        .map_err(|e| LayoutError::Dot(e.to_string()))?;
-    let out = child.wait_with_output().map_err(|e| LayoutError::Dot(e.to_string()))?;
-    if !out.status.success() {
-        return Err(LayoutError::Dot(String::from_utf8_lossy(&out.stderr).trim().to_string()));
-    }
-    from_json(chart, &sizes, &String::from_utf8_lossy(&out.stdout)).map_err(LayoutError::Dot)
+    Ok(read(chart, &sizes, &scroll_graph::dot(&to_dot(chart, &sizes))?))
 }
 
 /// Every measured size the layout needs, once.
@@ -259,84 +215,49 @@ fn to_dot(chart: &Flowchart, sizes: &Sizes) -> String {
     out
 }
 
-fn numbers(s: &str) -> Vec<f32> {
-    s.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|x| x.parse().ok()).collect()
+/// Reads `dot -Tjson` output for `chart` (from `to_dot`).
+#[cfg(test)]
+fn from_json(chart: &Flowchart, sizes: &Sizes, json: &str) -> Result<FlowLayout, String> {
+    Ok(read(chart, sizes, &Graph::from_json(json)?))
 }
 
-/// Reads `dot -Tjson` output for `chart` (from `to_dot`).
-fn from_json(chart: &Flowchart, sizes: &Sizes, json: &str) -> Result<FlowLayout, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("bad dot output: {e}"))?;
-    let [_, _, width, height] = numbers(v["bb"].as_str().ok_or("no bounding box")?)[..] else {
-        return Err("bad bounding box".into());
-    };
-    let flip = |x: f32, y: f32| (x, height - y);
-    let point = |s: Option<&str>| match numbers(s.unwrap_or(""))[..] {
-        [x, y] => Some(flip(x, y)),
-        _ => None,
-    };
-
-    let mut nodes: Vec<NodeBox> = chart
+fn read(chart: &Flowchart, sizes: &Sizes, g: &Graph) -> FlowLayout {
+    let nodes = chart
         .nodes
         .iter()
-        .map(|n| NodeBox { rect: Rect::default(), shape: n.shape, label: n.label.clone() })
-        .collect();
-    let mut subgraphs: Vec<SubgraphBox> = chart
-        .subgraphs
-        .iter()
-        .map(|s| SubgraphBox { rect: Rect::default(), title: s.title.clone(), title_at: None })
-        .collect();
-    for o in v["objects"].as_array().map(Vec::as_slice).unwrap_or_default() {
-        let name = o["name"].as_str().unwrap_or("");
-        if let Some(s) = name.strip_prefix("cluster_").and_then(|s| s.parse::<usize>().ok()).filter(|&s| s < subgraphs.len()) {
-            if let [x0, y0, x1, y1] = numbers(o["bb"].as_str().unwrap_or(""))[..] {
-                let (x, y) = flip(x0, y1);
-                subgraphs[s].rect = Rect { x, y, w: x1 - x0, h: y1 - y0 };
-            }
-            if sizes.titles[s].is_some() {
-                subgraphs[s].title_at = point(o["lp"].as_str());
-            }
-        } else if let Some(i) = name.strip_prefix('n').and_then(|i| i.parse::<usize>().ok()).filter(|&i| i < nodes.len())
-            && let Some((cx, cy)) = point(o["pos"].as_str())
-        {
+        .enumerate()
+        .map(|(i, n)| {
             let (w, h) = sizes.nodes[i];
-            nodes[i].rect = Rect { x: cx - w / 2., y: cy - h / 2., w, h };
-        }
-    }
-
-    let mut edges: Vec<EdgePath> = chart
-        .edges
-        .iter()
-        .map(|e| EdgePath {
-            points: Vec::new(),
-            start_tip: None,
-            end_tip: None,
-            start: e.start,
-            end: e.end,
-            style: e.style,
-            label: e.label.clone(),
-            label_at: None,
+            NodeBox { rect: g.node(&format!("n{i}"), w, h).unwrap_or_default(), shape: n.shape, label: n.label.clone() }
         })
         .collect();
-    for e in v["edges"].as_array().map(Vec::as_slice).unwrap_or_default() {
-        let Some(path) = e["id"].as_str().and_then(|id| id.strip_prefix('e')).and_then(|k| k.parse::<usize>().ok()).and_then(|k| edges.get_mut(k)) else {
-            continue;
-        };
-        // `pos` is `[s,x,y] [e,x,y] x,y x,y …`: the optional tips, then the spline.
-        for part in e["pos"].as_str().unwrap_or("").split_whitespace() {
-            let tip = point(Some(part.trim_start_matches(['e', 's', ','])));
-            if part.starts_with("s,") {
-                path.start_tip = tip;
-            } else if part.starts_with("e,") {
-                path.end_tip = tip;
-            } else if let Some(p) = tip {
-                path.points.push(p);
+    let subgraphs = chart
+        .subgraphs
+        .iter()
+        .enumerate()
+        .map(|(s, sub)| {
+            let name = format!("cluster_{s}");
+            SubgraphBox {
+                rect: g.cluster(&name).unwrap_or_default(),
+                title: sub.title.clone(),
+                title_at: sizes.titles[s].and_then(|_| g.label_at(&name)),
             }
-        }
-        if path.label.is_some() {
-            path.label_at = point(e["lp"].as_str());
-        }
-    }
-    Ok(FlowLayout { width, height, nodes, subgraphs, edges })
+        })
+        .collect();
+    let edges = chart
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(k, e)| {
+            let label: Vec<String> = e.label.iter().filter(|l| !l.is_empty()).flat_map(|l| l.split('\n')).map(str::to_string).collect();
+            let mut path = g.edge(&format!("e{k}")).unwrap_or_default();
+            if label.is_empty() {
+                path.label_at = None;
+            }
+            FlowEdge { path: EdgePath { label, ..path }, start: e.start, end: e.end, style: e.style }
+        })
+        .collect();
+    FlowLayout { width: g.width, height: g.height, nodes, subgraphs, edges }
 }
 
 #[cfg(test)]
@@ -421,14 +342,14 @@ mod tests {
         assert_eq!(l.subgraphs[0].title_at, Some((100., 20.)));
         let (w, h) = sizes.nodes[0];
         assert_eq!(l.nodes[0].rect, Rect { x: 100. - w / 2., y: 50. - h / 2., w, h });
-        let e = &l.edges[1];
+        let e = &l.edges[1].path;
         assert_eq!(e.points, [(100., 170.), (100., 200.), (100., 220.), (100., 230.)]);
         assert_eq!((e.start_tip, e.end_tip), (None, Some((100., 240.))));
-        assert_eq!((e.label.as_deref(), e.label_at), (Some("yes"), Some((120., 210.))));
+        assert_eq!((e.label.as_slice(), e.label_at), (["yes".to_string()].as_slice(), Some((120., 210.))));
         let e = &l.edges[2];
-        assert_eq!((e.start_tip, e.end_tip), (Some((90., 240.)), Some((90., 60.))));
+        assert_eq!((e.path.start_tip, e.path.end_tip), (Some((90., 240.)), Some((90., 60.))));
         assert_eq!((e.start, e.end), (Marker::Arrow, Marker::Arrow));
-        assert!(l.edges[0].points.is_empty());
+        assert!(l.edges[0].path.points.is_empty());
     }
 
     /// From the Mermaid docs' flowchart page, with a subgraph and a
@@ -465,7 +386,7 @@ mod tests {
         }
         assert!(l.subgraphs[0].title_at.is_some_and(|(x, y)| s.contains(x, y)));
 
-        for (e, path) in chart(SHOPPING).edges.iter().zip(&l.edges) {
+        for (e, path) in chart(SHOPPING).edges.iter().zip(l.edges.iter().map(|e| &e.path)) {
             let (End::Node(from), End::Node(to)) = (e.from, e.to) else { unreachable!() };
             assert!(path.points.len() >= 4 && (path.points.len() - 1) % 3 == 0, "{path:?}");
             let first = path.start_tip.unwrap_or(path.points[0]);
@@ -477,9 +398,9 @@ mod tests {
             if let Some((x, y)) = path.label_at {
                 assert!(bounds.contains(x, y));
             }
-            assert_eq!(path.label.is_some(), path.label_at.is_some());
+            assert_eq!(!path.label.is_empty(), path.label_at.is_some());
         }
-        assert!(l.edges[5].start_tip.is_some() && l.edges[5].end_tip.is_some());
+        assert!(l.edges[5].path.start_tip.is_some() && l.edges[5].path.end_tip.is_some());
     }
 
     #[test]
@@ -489,11 +410,11 @@ mod tests {
         };
         let two = l.subgraphs[1].rect;
         for e in &l.edges[2..] {
-            let tip = e.end_tip.unwrap();
+            let tip = e.path.end_tip.unwrap();
             assert!(to_outline(two, tip) <= 2., "{tip:?} on {two:?}");
         }
         let one = l.subgraphs[0].rect;
-        assert!(to_outline(one, l.edges[2].points[0]) <= 2.);
+        assert!(to_outline(one, l.edges[2].path.points[0]) <= 2.);
     }
 
     #[test]

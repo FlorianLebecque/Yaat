@@ -5,6 +5,7 @@ mod buffers;
 mod c4_view;
 mod editor;
 mod file_tree;
+mod graph_paint;
 mod layout;
 mod registry;
 mod sessions_view;

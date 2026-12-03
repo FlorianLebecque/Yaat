@@ -779,7 +779,7 @@ impl C4View {
                 let style = if style.color.is_some() || style.line.is_some() { style.clone() } else { first.unwrap_or_default() };
                 EdgeDraw {
                     points: path.points.iter().map(|&(x, y)| cam.point(x, y)).collect(),
-                    tip: path.tip.map(|(x, y)| cam.point(x, y)),
+                    tip: path.end_tip.map(|(x, y)| cam.point(x, y)),
                     color: scene::color(style.color.as_deref(), &custom, "gray"),
                     line: Line::of(&style),
                     head: style.head.as_deref() != Some("none"),

@@ -6,6 +6,8 @@
 use gpui::{BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, Window, point, px, quad, size};
 use scroll_c4::{layout::Rect, parse::Style};
 
+use crate::graph_paint::{self, Stroke};
+
 pub const MIN_ZOOM: f32 = 0.08;
 pub const MAX_ZOOM: f32 = 3.;
 /// The outline of a ghost's zone card.
@@ -282,42 +284,17 @@ pub fn paint(
             continue;
         }
         let color = with_alpha(e.color, 0.8);
-        let mut path = PathBuilder::stroke(px(line_w));
-        path = match e.line {
-            Line::Solid => path,
-            Line::Dashed => path.dash_array(&DASH.map(|d| px(d * zoom.max(0.4)))),
-            Line::Dotted => path.dash_array(&DOTS.map(|d| px(d * zoom.max(0.5)))),
+        let dash = match e.line {
+            Line::Solid => None,
+            Line::Dashed => Some(DASH.map(|d| d * zoom.max(0.4))),
+            Line::Dotted => Some(DOTS.map(|d| d * zoom.max(0.5))),
         };
-        path.move_to(at(e.points[0].0, e.points[0].1));
-        for c in e.points[1..].chunks_exact(3) {
-            path.cubic_bezier_to(at(c[2].0, c[2].1), at(c[0].0, c[0].1), at(c[1].0, c[1].1));
-        }
-        let last = *e.points.last().unwrap();
-        if let Some(tip) = e.tip {
-            // The spline stops short of the node; the arrowhead covers the
-            // rest, or a straight piece does when there is no head.
-            if !e.head {
-                path.line_to(at(tip.0, tip.1));
-            }
-        }
-        if let Ok(p) = path.build() {
-            window.paint_path(p, color);
-        }
+        // The spline stops short of the node; the arrowhead covers the
+        // rest, or a straight piece does when there is no head.
+        let to = e.tip.filter(|_| !e.head);
+        graph_paint::spline(&e.points, to, &Stroke { width: line_w, color, dash }, &at, window);
         if let (true, false, Some(tip)) = (e.head, look.ghost, e.tip) {
-            let (dx, dy) = (tip.0 - last.0, tip.1 - last.1);
-            let len = (dx * dx + dy * dy).sqrt().max(0.01);
-            let (ux, uy) = (dx / len, dy / len);
-            let head = (10. * zoom).max(5.);
-            let (bx, by) = (tip.0 - ux * head, tip.1 - uy * head);
-            let (wx, wy) = (-uy * head * 0.42, ux * head * 0.42);
-            let mut tri = PathBuilder::fill();
-            tri.move_to(at(tip.0, tip.1));
-            tri.line_to(at(bx + wx, by + wy));
-            tri.line_to(at(bx - wx, by - wy));
-            tri.close();
-            if let Ok(p) = tri.build() {
-                window.paint_path(p, color);
-            }
+            graph_paint::arrowhead(*e.points.last().unwrap(), tip, (10. * zoom).max(5.), 0.42, color, &at, window);
         }
     }
 

@@ -28,6 +28,8 @@ use scroll_ui::{
     theme::{fonts, metrics, space},
 };
 
+use crate::graph_paint::{self, Stroke};
+
 /// Label text size, in points (the layout's unit).
 const LABEL_SIZE: f32 = fonts::SECONDARY;
 const LINE_H: f32 = LABEL_SIZE * 1.35;
@@ -240,8 +242,8 @@ fn centre(r: &Rect) -> (f32, f32) {
 fn flow_labels(l: &FlowLayout, t: Theme) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = l.nodes.iter().map(|n| label(&n.label, centre(&n.rect), t.text, None)).collect();
     out.extend(l.subgraphs.iter().filter_map(|s| s.title_at.map(|at| label(&s.title, at, t.text_muted, None))));
-    out.extend(l.edges.iter().filter_map(|e| match (&e.label, e.label_at) {
-        (Some(text), Some(at)) if e.style != LineStyle::Invisible => Some(label(text, at, t.text_muted, Some(t.editor))),
+    out.extend(l.edges.iter().filter_map(|e| match e.path.label_at {
+        Some(at) if e.style != LineStyle::Invisible => Some(label(&e.path.label.join("\n"), at, t.text_muted, Some(t.editor))),
         _ => None,
     }));
     out
@@ -378,12 +380,8 @@ impl Pen {
         let (ux, uy) = (dx / len, dy / len);
         match kind {
             Marker::None => {}
-            Marker::Arrow => {
-                let head = 9.;
-                let (bx, by) = (tip.0 - ux * head, tip.1 - uy * head);
-                let (wx, wy) = (-uy * head * 0.45, ux * head * 0.45);
-                self.polygon(&[tip, (bx + wx, by + wy), (bx - wx, by - wy)], color, color, window);
-            }
+            // Outlined as well as filled, a touch fuller than a C4 head.
+            Marker::Arrow => self.polygon(&graph_paint::arrow(from, tip, 9., 0.45), color, color, window),
             Marker::Circle => {
                 let r = 4.;
                 let c = Rect { x: tip.0 - ux * r - r, y: tip.1 - uy * r - r, w: 2. * r, h: 2. * r };
@@ -404,25 +402,16 @@ fn paint_flow(l: &FlowLayout, origin: Point<Pixels>, t: Theme, window: &mut Wind
     for s in &l.subgraphs {
         pen.rect(&s.rect, 8., Hsla { a: t.accent_fill.a * 0.5, ..t.accent_fill }, t.hairline, window);
     }
-    for e in l.edges.iter().filter(|e| e.style != LineStyle::Invisible && e.points.len() >= 4) {
-        let mut p = PathBuilder::stroke(px(if e.style == LineStyle::Thick { 2.5 } else { 1.25 }));
-        if e.style == LineStyle::Dotted {
-            p = p.dash_array(&DOTTED.map(px));
-        }
-        p.move_to(pen.at(e.points[0].0, e.points[0].1));
-        for c in e.points[1..].chunks_exact(3) {
-            // GPUI takes the end point first, then the two controls.
-            p.cubic_bezier_to(pen.at(c[2].0, c[2].1), pen.at(c[0].0, c[0].1), pen.at(c[1].0, c[1].1));
-        }
-        if let Ok(path) = p.build() {
-            window.paint_path(path, ink);
-        }
-        let (first, last) = (e.points[0], *e.points.last().unwrap());
-        if let Some(tip) = e.end_tip {
+    for (e, p) in l.edges.iter().map(|e| (e, &e.path)).filter(|(e, p)| e.style != LineStyle::Invisible && p.points.len() >= 4) {
+        let width = if e.style == LineStyle::Thick { 2.5 } else { 1.25 };
+        let stroke = Stroke { width, color: ink, dash: (e.style == LineStyle::Dotted).then_some(DOTTED) };
+        graph_paint::spline(&p.points, None, &stroke, &|x, y| pen.at(x, y), window);
+        let (first, last) = (p.points[0], *p.points.last().unwrap());
+        if let Some(tip) = p.end_tip {
             pen.line(&[last, tip], 1.25, None, ink, window);
             pen.marker(e.end, last, tip, ink, window);
         }
-        if let Some(tip) = e.start_tip {
+        if let Some(tip) = p.start_tip {
             pen.line(&[first, tip], 1.25, None, ink, window);
             pen.marker(e.start, first, tip, ink, window);
         }
@@ -519,12 +508,8 @@ fn paint_seq(l: &SequenceLayout, origin: Point<Pixels>, t: Theme, window: &mut W
             Head::Arrow => pen.marker(Marker::Arrow, from, tip, ink, window),
             Head::Cross => pen.marker(Marker::Cross, from, tip, ink, window),
             Head::Open => {
-                let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
-                let len = (dx * dx + dy * dy).sqrt().max(0.01);
-                let (ux, uy) = (dx / len, dy / len);
-                let (bx, by) = (tip.0 - ux * 9., tip.1 - uy * 9.);
-                let (wx, wy) = (-uy * 4., ux * 4.);
-                pen.line(&[(bx + wx, by + wy), tip, (bx - wx, by - wy)], 1.25, None, ink, window);
+                let [_, a, b] = graph_paint::arrow(from, tip, 9., 4. / 9.);
+                pen.line(&[a, tip, b], 1.25, None, ink, window);
             }
         }
     }
