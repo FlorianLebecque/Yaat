@@ -342,6 +342,103 @@ impl EditState {
         Ok(id)
     }
 
+    /// Alt click: adds a caret at `at`, or removes the selection there when
+    /// there are others. Returns the new caret's offset.
+    pub fn toggle_caret(&mut self, buffer: &Buffer, at: usize) -> Option<usize> {
+        self.sync(buffer);
+        self.run = None;
+        let at = at.min(buffer.len());
+        let hit = self.selections.iter().position(|s| s.head == at || (s.range().start < at && at < s.range().end));
+        match hit {
+            Some(i) if self.selections.len() > 1 => {
+                self.selections.remove(i);
+                None
+            }
+            Some(_) => None,
+            None => {
+                self.selections.push(Selection::caret(at));
+                self.normalize();
+                Some(at)
+            }
+        }
+    }
+
+    /// Ctrl Alt Up / Down: a caret one line above the topmost caret (or below
+    /// the bottommost), at its column. Returns the new caret's offset.
+    pub fn add_caret_vertical(&mut self, buffer: &Buffer, down: bool) -> Option<usize> {
+        self.sync(buffer);
+        self.run = None;
+        let edge = if down { *self.selections.last()? } else { self.selections[0] };
+        let line = buffer.line_of(edge.head);
+        if (down && line + 1 >= buffer.line_count()) || (!down && line == 0) {
+            return None;
+        }
+        let (head, goal) = target(buffer, &edge, if down { Motion::Down } else { Motion::Up });
+        self.selections.push(Selection { anchor: head, head, goal });
+        self.normalize();
+        Some(head)
+    }
+
+    /// Ctrl D. On a caret, selects the word there. On a selection, also
+    /// selects the next occurrence of its text, wrapping at the end. Returns
+    /// the offset to bring into view.
+    pub fn select_next_occurrence(&mut self, buffer: &Buffer) -> Option<usize> {
+        self.sync(buffer);
+        self.run = None;
+        let last = self.primary();
+        if last.is_empty() {
+            let others: Vec<Selection> = self.selections[..self.selections.len() - 1].to_vec();
+            self.select_word(buffer, last.head);
+            let word = self.primary();
+            self.selections.extend(others);
+            self.normalize();
+            return Some(word.head);
+        }
+        let text = buffer.text();
+        let needle = buffer.slice(last.range());
+        let after = last.range().end;
+        let starts = text[after..].match_indices(&needle).map(|(i, _)| after + i).chain(text[..after].match_indices(&needle).map(|(i, _)| i));
+        for start in starts {
+            let r = start..start + needle.len();
+            if !self.selections.iter().any(|s| s.range().start < r.end && r.start < s.range().end) {
+                self.selections.push(Selection::new(r.start, r.end));
+                self.normalize();
+                return Some(r.end);
+            }
+        }
+        None
+    }
+
+    /// Ctrl Shift L: every occurrence of the last selection's text (or of the
+    /// word at the caret) becomes a selection.
+    pub fn select_all_occurrences(&mut self, buffer: &Buffer) {
+        if self.primary().is_empty() {
+            self.select_next_occurrence(buffer);
+        }
+        let last = self.primary();
+        if last.is_empty() {
+            return;
+        }
+        let needle = buffer.slice(last.range());
+        let all = buffer.text().match_indices(&needle).map(|(i, _)| Selection::new(i, i + needle.len())).collect();
+        self.set_selections(buffer, all);
+    }
+
+    /// Replaces each selection with its own text (a paste of as many lines
+    /// as there are carets). Falls back to `insert` of the joined text when
+    /// the counts differ.
+    pub fn insert_each(&mut self, buffer: &mut Buffer, author: Author, texts: &[&str]) -> Result<TxId, EditError> {
+        self.sync(buffer);
+        if texts.len() != self.selections.len() {
+            return self.insert(buffer, author, &texts.join("\n"));
+        }
+        let changes: Vec<Change> = self.selections.iter().zip(texts).map(|(s, t)| Change::new(s.range(), *t)).collect();
+        let group = buffer.new_group();
+        let id = self.apply(buffer, author, changes, group, |start, inserted| start + inserted)?;
+        self.run = None;
+        Ok(id)
+    }
+
     /// The selected text of every selection, joined by newlines (for copy).
     pub fn selected_text(&self, buffer: &Buffer) -> String {
         self.selections.iter().filter(|s| !s.is_empty()).map(|s| buffer.slice(s.range())).collect::<Vec<_>>().join("\n")
@@ -476,6 +573,56 @@ mod tests {
         let (b, mut st) = parse(marked);
         st.motion(&b, m, extend);
         show(&b, &st)
+    }
+
+    #[test]
+    fn carets_are_added_and_removed() {
+        let (b, mut st) = parse("ab|c\nxyz\nq");
+        assert_eq!(st.add_caret_vertical(&b, true), Some(6));
+        assert_eq!(show(&b, &st), "ab|c\nxy|z\nq");
+        // The last line is shorter: the caret keeps its goal column.
+        st.add_caret_vertical(&b, true);
+        assert_eq!(show(&b, &st), "ab|c\nxy|z\nq|");
+        assert_eq!(st.add_caret_vertical(&b, true), None, "no line below");
+        assert_eq!(st.add_caret_vertical(&b, false), None, "no line above");
+        st.toggle_caret(&b, 0);
+        assert_eq!(show(&b, &st), "|ab|c\nxy|z\nq|");
+        st.toggle_caret(&b, 6);
+        assert_eq!(show(&b, &st), "|ab|c\nxyz\nq|");
+        // Typing goes to every caret.
+        let mut b = b;
+        st.insert(&mut b, Author::User, "-").unwrap();
+        assert_eq!(show(&b, &st), "-|ab-|c\nxyz\nq-|");
+    }
+
+    #[test]
+    fn next_and_all_occurrences() {
+        let (b, mut st) = parse("let a|b = ab + ab;");
+        st.select_next_occurrence(&b);
+        assert_eq!(show(&b, &st), "let [ab] = ab + ab;");
+        st.select_next_occurrence(&b);
+        assert_eq!(show(&b, &st), "let [ab] = [ab] + ab;");
+        st.select_next_occurrence(&b);
+        st.select_next_occurrence(&b);
+        assert_eq!(show(&b, &st), "let [ab] = [ab] + [ab];", "wraps, then finds nothing new");
+
+        // Wrapping from the last occurrence back to the first.
+        let (b, mut st) = parse("ab ab [ab]");
+        st.select_next_occurrence(&b);
+        assert_eq!(show(&b, &st), "[ab] ab [ab]");
+
+        let (b, mut st) = parse("x = y|y + yy");
+        st.select_all_occurrences(&b);
+        assert_eq!(show(&b, &st), "x = [yy] + [yy]");
+    }
+
+    #[test]
+    fn paste_spreads_lines_over_carets() {
+        let (mut b, mut st) = parse("|a\n|b\n|c");
+        st.insert_each(&mut b, Author::User, &["1", "2", "3"]).unwrap();
+        assert_eq!(show(&b, &st), "1|a\n2|b\n3|c");
+        st.insert_each(&mut b, Author::User, &["x", "y"]).unwrap();
+        assert_eq!(b.text(), "1x\nya\n2x\nyb\n3x\nyc");
     }
 
     #[test]

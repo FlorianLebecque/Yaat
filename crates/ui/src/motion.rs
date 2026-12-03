@@ -43,6 +43,8 @@ pub const RESIZE: Duration = Duration::from_millis(220);
 pub const THEME: Duration = Duration::from_millis(320);
 /// New text (typed, pasted, streamed, written by an agent) fading in.
 pub const TEXT_IN: Duration = Duration::from_millis(240);
+/// Deleted text fading out as its gap closes: about 60 % of `TEXT_IN`.
+pub const TEXT_OUT: Duration = Duration::from_millis(150);
 
 /// How long layout moves take to settle: the remaining distance shrinks by
 /// `e` every `GLIDE_TAU` seconds, so a move is visually done in about 3 TAU.

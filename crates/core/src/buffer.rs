@@ -94,6 +94,17 @@ impl Transaction {
         })
     }
 
+    /// The text each change removed, with where its place is in the text
+    /// after this transaction.
+    pub fn deleted(&self) -> impl Iterator<Item = (usize, &str)> + '_ {
+        let mut shift: isize = 0;
+        self.changes.iter().filter_map(move |c| {
+            let at = (c.range.start as isize + shift) as usize + c.inserted.len();
+            shift += c.inserted.len() as isize - c.deleted.len() as isize;
+            (!c.deleted.is_empty()).then_some((at, c.deleted.as_str()))
+        })
+    }
+
     /// The changes as a list against the text before this transaction.
     pub fn changes(&self) -> impl Iterator<Item = Change> + '_ {
         self.changes.iter().map(|c| Change::new(c.range.clone(), c.inserted.clone()))
