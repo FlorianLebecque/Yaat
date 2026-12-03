@@ -1,3 +1,4 @@
+mod agent_graph;
 mod agent_view;
 mod appearance;
 mod buffers;

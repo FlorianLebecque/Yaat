@@ -3,7 +3,7 @@
 //! agent-sessions-are-tabs, agents-over-acp). The session starts with the
 //! first prompt and ends when the tab closes.
 
-use std::{collections::HashMap, path::PathBuf, time::Instant};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter,
@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    agent_graph,
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
     registry::{self, Module, Registry},
@@ -150,6 +151,8 @@ enum TaskStatus {
 /// A subagent or background command, from its `task_*` events.
 struct Task {
     info: TaskInfo,
+    /// The tool call that started it: for a subagent, the `parent` of its messages.
+    tool_use_id: Option<String>,
     status: TaskStatus,
     /// What it is doing now ("Running cargo test").
     activity: Option<String>,
@@ -225,6 +228,9 @@ pub struct AgentView {
     background: Vec<TaskInfo>,
     /// Every task of the session (subagents, background commands), in start order, kept after they end.
     tasks: Vec<Task>,
+    /// The agent graph modal, while open: the picked node, if any.
+    graph: Option<Option<usize>>,
+    graph_focus: FocusHandle,
     busy: bool,
     cost_usd: f64,
     context_percent: Option<f64>,
@@ -285,6 +291,8 @@ impl AgentView {
             permissions: HashMap::new(),
             background: Vec::new(),
             tasks: Vec::new(),
+            graph: None,
+            graph_focus: cx.focus_handle(),
             busy: false,
             cost_usd: 0.,
             context_percent: None,
@@ -472,6 +480,80 @@ impl AgentView {
         }
     }
 
+    fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph = Some(None);
+        // Escape closes the graph, not the turn: take focus from the prompt.
+        window.focus(&self.graph_focus, cx);
+        cx.notify();
+    }
+
+    fn close_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph = None;
+        window.focus(&self.prompt.read(cx).focus_handle(), cx);
+        cx.notify();
+    }
+
+    fn pick_node(&mut self, node: usize, cx: &mut Context<Self>) {
+        if let Some(picked) = &mut self.graph {
+            *picked = Some(node);
+        }
+        cx.notify();
+    }
+
+    /// The main agent (node 0), then every task in start order. A task's parent is
+    /// the subagent whose transcript holds the tool call that started it, else the main agent.
+    fn graph_nodes(&self) -> Vec<agent_graph::Node> {
+        use agent_graph::{Node, NodeState};
+        let title = self.entries.iter().find_map(|e| match &e.kind {
+            EntryKind::User(text) => Some(SharedString::from(truncate(text, 60))),
+            _ => None,
+        });
+        let mut nodes = vec![Node {
+            title: title.unwrap_or_else(|| "Main agent".into()),
+            kind: format!("Claude · {}", self.model.as_deref().unwrap_or("agent")).into(),
+            detail: Some(if self.busy { "Working" } else { "Idle" }.into()),
+            stats: (self.cost_usd > 0.).then(|| format!("${:.2}", self.cost_usd).into()),
+            state: if self.busy { NodeState::Running } else { NodeState::Idle },
+            parent: None,
+        }];
+        for task in &self.tasks {
+            let parent = task
+                .tool_use_id
+                .as_ref()
+                .and_then(|id| self.tools.get(id))
+                .and_then(|&ix| self.entries[ix].parent.as_ref())
+                .and_then(|p| self.tasks.iter().position(|t| t.tool_use_id.as_ref() == Some(p)))
+                .map_or(0, |i| i + 1);
+            let kind = match (task.info.task_type.as_str(), &task.info.subagent_type) {
+                ("local_agent", Some(s)) => format!("Subagent · {s}"),
+                ("local_agent", None) => "Subagent".into(),
+                ("local_bash", _) => "Background command".into(),
+                (other, _) => other.to_string(),
+            };
+            let (state, detail) = match task.status {
+                TaskStatus::Running => (NodeState::Running, task.activity.clone()),
+                TaskStatus::Completed => (NodeState::Done, task.summary.clone().or(Some("Done".into()))),
+                TaskStatus::Stopped => (NodeState::Done, Some("Stopped".into())),
+                TaskStatus::Failed => (NodeState::Failed, task.summary.clone().or(Some("Failed".into()))),
+            };
+            let stats = match (task.tool_uses, task.tokens) {
+                (Some(u), Some(n)) => Some(format!("{u} tools · {:.1}k", n as f64 / 1000.)),
+                (None, Some(n)) => Some(format!("{:.1}k tok", n as f64 / 1000.)),
+                (Some(u), None) => Some(format!("{u} tools")),
+                (None, None) => None,
+            };
+            nodes.push(Node {
+                title: task.info.description.clone().into(),
+                kind: kind.into(),
+                detail: detail.map(Into::into),
+                stats: stats.map(Into::into),
+                state,
+                parent: Some(parent),
+            });
+        }
+        nodes
+    }
+
     /// Ask → Auto → Plan → Ask. Before the session starts, the choice is what it starts in.
     fn cycle_mode(&mut self, cx: &mut Context<Self>) {
         let at = self.mode.as_deref().and_then(|m| MODES.iter().position(|x| *x == m));
@@ -606,6 +688,7 @@ impl AgentView {
             }
             AgentEvent::TaskStarted(s) => {
                 let task = Task {
+                    tool_use_id: s.tool_use_id,
                     status: TaskStatus::Running,
                     activity: None,
                     tool_uses: None,
@@ -720,6 +803,21 @@ impl AgentView {
             .text_color(if self.mode.as_deref() == Some("default") { t.text_muted } else { t.text })
             .child(self.mode.as_deref().map_or_else(|| "Claude's default".into(), mode_label))
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
+        let running = self.tasks.iter().filter(|t| t.status == TaskStatus::Running).count();
+        let agents = div()
+            .id("open-agent-graph")
+            .px(px(6.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .bg(t.card)
+            .hover(|d| d.bg(t.card_hover))
+            .text_color(if running > 0 { t.text } else { t.text_muted })
+            .child(match (self.tasks.len(), running) {
+                (0, _) => "Agents".to_string(),
+                (n, 0) => format!("Agents · {n}"),
+                (n, r) => format!("Agents · {r}/{n} running"),
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.open_graph(window, cx)));
         let gauge = |label: &'static str, value: Option<f64>| {
             let v = value.unwrap_or(0.).clamp(0., 100.);
             let color: Hsla = if v >= 80. { t.warning } else { t.text_muted };
@@ -760,6 +858,7 @@ impl AgentView {
                     .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| "Claude".into()))),
             )
             .child(mode)
+            .child(agents)
             .child(div().flex_1())
             .child(gauge("Context", self.context_percent))
             .child(gauge("5h", self.limits.five_hour.as_ref().map(|w| w.utilization * 100.)))
@@ -1163,6 +1262,19 @@ impl Render for AgentView {
             )
             .children(self.render_tasks(cx))
             .child(self.render_input(window, cx))
+            .children(self.graph.map(|picked| {
+                let this = cx.entity().downgrade();
+                let close: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+                    let this = this.clone();
+                    move |window, cx| {
+                        let _ = this.update(cx, |v, cx| v.close_graph(window, cx));
+                    }
+                });
+                let pick: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |node, _, cx| {
+                    let _ = this.update(cx, |v, cx| v.pick_node(node, cx));
+                });
+                agent_graph::modal(&self.graph_nodes(), picked, None, &self.graph_focus, t, close, pick, window)
+            }))
     }
 }
 
