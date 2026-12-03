@@ -125,6 +125,69 @@ impl gpui::Global for AccountLimits {}
 /// The prompt cache's default lifetime; requests can ask for an hour.
 const CACHE_TTL_DEFAULT: Duration = Duration::from_secs(300);
 
+// Lucide `paperclip` (ISC).
+const ATTACH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg>"#;
+
+/// The send arrow and the stop square as one closed outline on a 24 grid,
+/// point for point, so one morphs into the other. The arrow retraces its tip
+/// (tip, right wing, tip, base, tip, left wing); the square is the same six
+/// points spread out (top middle, top right, bottom right, bottom middle,
+/// bottom left, top left), so the wings rise into the top corners and the
+/// tip slides down into the bottom ones.
+const ARROW: [(f32, f32); 6] = [(12., 5.), (19., 12.), (12., 5.), (12., 19.), (12., 5.), (5., 12.)];
+const SQUARE: [(f32, f32); 6] = [(12., 6.5), (17.5, 6.5), (17.5, 17.5), (12., 17.5), (6.5, 17.5), (6.5, 6.5)];
+
+/// The morph's time constant: done in about 3 TAU (~150 ms).
+const MORPH_TAU: f32 = 0.05;
+
+/// The send/stop shape at `t` (0: arrow, 1: square), `size` px wide: a
+/// round-jointed outline, filling in as it becomes the square.
+fn send_stop_icon(t: f32, size: f32, color: Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let s = size / 24.;
+            let at = |i: usize| {
+                let (a, b) = (ARROW[i], SQUARE[i]);
+                bounds.origin + gpui::point(px((a.0 + (b.0 - a.0) * t) * s), px((a.1 + (b.1 - a.1) * t) * s))
+            };
+            let outline = |mut p: gpui::PathBuilder| {
+                p.move_to(at(0));
+                (1..6).for_each(|i| p.line_to(at(i)));
+                p.close();
+                p.build()
+            };
+            let stroke = gpui::StrokeOptions {
+                line_width: 2. * s,
+                line_cap: gpui::LineCap::Round,
+                line_join: gpui::LineJoin::Round,
+                ..Default::default()
+            };
+            if let Ok(path) = outline(gpui::PathBuilder::fill()) {
+                window.paint_path(path, color.opacity(t));
+            }
+            if let Ok(path) = outline(gpui::PathBuilder::default().with_style(gpui::PathStyle::Stroke(stroke))) {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(size))
+}
+
+/// A round, bare icon button.
+fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .child(gpui::svg().data(icon).size(px(15.)).text_color(color))
+}
+
 /// A labelled bar for a percentage; "–" while unknown.
 pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
     let v = value.unwrap_or(0.).clamp(0., 100.);
@@ -329,6 +392,11 @@ pub struct AgentView {
     /// Files pasted or dropped on the prompt, sent with it.
     attachments: Vec<Attachment>,
     _prompt_events: Subscription,
+    /// The prompt holds no text: with a turn running, its button stops.
+    prompt_empty: bool,
+    _prompt_watch: Subscription,
+    /// The send/stop button's shape: 0 the send arrow, 1 the stop square.
+    morph: motion::Glide,
     scroll: ScrollArea,
     /// The transcript keeps its end in view; scrolling up stops that,
     /// scrolling back to the end resumes it.
@@ -370,6 +438,14 @@ impl AgentView {
             EditorEvent::PasteImage(image) => this.attach_image(image, cx),
             EditorEvent::PasteFiles(paths) => this.attach_paths(paths, cx),
         });
+        // Redraw only when the prompt empties or fills, not on every key.
+        let prompt_watch = cx.observe(&prompt, |this, prompt, cx| {
+            let empty = prompt.read(cx).text(cx).trim().is_empty();
+            if empty != this.prompt_empty {
+                this.prompt_empty = empty;
+                cx.notify();
+            }
+        });
         let me = cx.entity().downgrade();
         cx.default_global::<AgentViews>().0.push(me);
         Self {
@@ -404,6 +480,9 @@ impl AgentView {
             prompt,
             attachments: Vec::new(),
             _prompt_events: prompt_events,
+            prompt_empty: true,
+            _prompt_watch: prompt_watch,
+            morph: motion::Glide::new(0.),
             scroll: ScrollArea::new(20.),
             follow: true,
             streaming: HashMap::new(),
@@ -1098,12 +1177,24 @@ impl AgentView {
         cx.notify();
     }
 
+    /// The send/stop button stops: a turn runs and there is nothing to send
+    /// (with something typed, it sends, and the prompt queues).
+    fn stops(&self) -> bool {
+        self.busy && self.prompt_empty && self.attachments.is_empty()
+    }
+
     /// Advances replies' reveals and glides the transcript toward its end.
     fn animate(&mut self, window: &mut Window, cx: &App) {
         let now = Instant::now();
         let dt = self.last_frame.map_or(1. / 60., |t| (now - t).as_secs_f32().min(0.05));
         let reduce = cx.reduce_motion();
         let mut moving = false;
+        self.morph.target = if self.stops() { 1. } else { 0. };
+        if reduce {
+            self.morph.snap();
+        } else {
+            moving |= self.morph.tick(dt, MORPH_TAU);
+        }
         for e in &mut self.entries {
             if let EntryKind::Assistant { text, reveal, .. } = &mut e.kind {
                 if reduce {
@@ -1726,25 +1817,50 @@ impl AgentView {
                     .drag_over::<ExternalPaths>(move |d, _, _, _| d.border_color(t.accent))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_paths(paths.paths(), cx)))
                     .when(!files.is_empty(), |d| d.child(div().pt(px(8.)).child(self.render_files(files.into_iter(), Some("unattach"), cx))))
-                    .child(self.prompt.clone()),
+                    .child(self.prompt.clone())
+                    // Attach on the left; stop (while a turn runs) and send on the right.
+                    // Sending during a turn queues the prompt; stop interrupts the turn.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .pb(px(6.))
+                            .child(
+                                icon_button("attach", ATTACH, t.text_muted)
+                                    .hover(|d| d.bg(t.card_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .id("send-stop")
+                                    .flex_none()
+                                    .size(px(26.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(t.accent_fill_strong)
+                                    .child(send_stop_icon(self.morph.value, 15., t.text))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.stops() { this.stop(cx) } else { this.submit(cx) }
+                                    })),
+                            ),
+                    ),
             )
-            .when(self.busy, |d| {
-                d.child(
-                    div()
-                        .id("stop")
-                        .flex_none()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(metrics::ROW_RADIUS))
-                        .cursor_pointer()
-                        .bg(t.card)
-                        .hover(|d| d.bg(t.card_hover))
-                        .text_size(px(fonts::SECONDARY))
-                        .text_color(t.text)
-                        .child("Stop")
-                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                )
-            })
+    }
+
+    /// The attach button: files from a picker, attached like dropped ones.
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                this.update(cx, |this, cx| this.attach_paths(&paths, cx)).ok();
+            }
+        })
+        .detach();
     }
 }
 
