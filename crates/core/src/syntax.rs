@@ -194,28 +194,50 @@ impl Language {
         CONFIGS[self as usize].get_or_init(|| self.build()).as_ref()
     }
 
+    /// The tree-sitter grammar.
+    fn grammar(self) -> tree_sitter::Language {
+        match self {
+            Self::Rust => tree_sitter_rust::LANGUAGE.into(),
+            Self::Python => tree_sitter_python::LANGUAGE.into(),
+            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            Self::Json => tree_sitter_json::LANGUAGE.into(),
+            Self::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
+            Self::C => tree_sitter_c::LANGUAGE.into(),
+            Self::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+            Self::Go => tree_sitter_go::LANGUAGE.into(),
+            Self::Bash => tree_sitter_bash::LANGUAGE.into(),
+            Self::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+            Self::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+            Self::Yaml => tree_sitter_yaml::LANGUAGE.into(),
+            Self::Xml => tree_sitter_xml::LANGUAGE_XML.into(),
+            Self::Html => tree_sitter_html::LANGUAGE.into(),
+            Self::Css => tree_sitter_css::LANGUAGE.into(),
+            Self::Cmake => tree_sitter_cmake::LANGUAGE.into(),
+            Self::Sql => tree_sitter_sequel::LANGUAGE.into(),
+        }
+    }
+
     fn build(self) -> Option<HighlightConfiguration> {
         use tree_sitter_javascript as js;
         let join = |a: &str, b: &str| format!("{a}\n{b}");
-        let (language, highlights, injections, locals): (tree_sitter::Language, String, &str, &str) =
+        let (highlights, injections, locals): (String, &str, &str) =
             match self {
-                Self::Rust => (tree_sitter_rust::LANGUAGE.into(), tree_sitter_rust::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Python => (tree_sitter_python::LANGUAGE.into(), tree_sitter_python::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Rust => (tree_sitter_rust::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Python => (tree_sitter_python::HIGHLIGHTS_QUERY.into(), "", ""),
                 Self::JavaScript => (
-                    js::LANGUAGE.into(),
                     join(js::HIGHLIGHT_QUERY, js::JSX_HIGHLIGHT_QUERY),
                     "",
                     js::LOCALS_QUERY,
                 ),
                 // The TypeScript queries only add to the JavaScript ones.
                 Self::TypeScript => (
-                    tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
                     join(tree_sitter_typescript::HIGHLIGHTS_QUERY, js::HIGHLIGHT_QUERY),
                     "",
                     tree_sitter_typescript::LOCALS_QUERY,
                 ),
                 Self::Tsx => (
-                    tree_sitter_typescript::LANGUAGE_TSX.into(),
                     format!(
                         "{}\n{}\n{}",
                         tree_sitter_typescript::HIGHLIGHTS_QUERY,
@@ -225,30 +247,29 @@ impl Language {
                     "",
                     tree_sitter_typescript::LOCALS_QUERY,
                 ),
-                Self::Json => (tree_sitter_json::LANGUAGE.into(), tree_sitter_json::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Toml => (tree_sitter_toml_ng::LANGUAGE.into(), tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::C => (tree_sitter_c::LANGUAGE.into(), tree_sitter_c::HIGHLIGHT_QUERY.into(), "", ""),
+                Self::Json => (tree_sitter_json::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Toml => (tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::C => (tree_sitter_c::HIGHLIGHT_QUERY.into(), "", ""),
                 // The C++ query only adds to the C one.
                 Self::Cpp => (
-                    tree_sitter_cpp::LANGUAGE.into(),
                     join(tree_sitter_cpp::HIGHLIGHT_QUERY, tree_sitter_c::HIGHLIGHT_QUERY),
                     "",
                     "",
                 ),
-                Self::Go => (tree_sitter_go::LANGUAGE.into(), tree_sitter_go::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Bash => (tree_sitter_bash::LANGUAGE.into(), tree_sitter_bash::HIGHLIGHT_QUERY.into(), "", ""),
-                Self::CSharp => (tree_sitter_c_sharp::LANGUAGE.into(), tree_sitter_c_sharp::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Go => (tree_sitter_go::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Bash => (tree_sitter_bash::HIGHLIGHT_QUERY.into(), "", ""),
+                Self::CSharp => (tree_sitter_c_sharp::HIGHLIGHTS_QUERY.into(), "", ""),
                 // PHP in an HTML page; the HTML around it stays plain until injections come.
-                Self::Php => (tree_sitter_php::LANGUAGE_PHP.into(), tree_sitter_php::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Yaml => (tree_sitter_yaml::LANGUAGE.into(), tree_sitter_yaml::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Xml => (tree_sitter_xml::LANGUAGE_XML.into(), tree_sitter_xml::XML_HIGHLIGHT_QUERY.into(), "", ""),
-                Self::Html => (tree_sitter_html::LANGUAGE.into(), tree_sitter_html::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Css => (tree_sitter_css::LANGUAGE.into(), tree_sitter_css::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Cmake => (tree_sitter_cmake::LANGUAGE.into(), tree_sitter_cmake::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Sql => (tree_sitter_sequel::LANGUAGE.into(), tree_sitter_sequel::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Php => (tree_sitter_php::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Yaml => (tree_sitter_yaml::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Xml => (tree_sitter_xml::XML_HIGHLIGHT_QUERY.into(), "", ""),
+                Self::Html => (tree_sitter_html::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Css => (tree_sitter_css::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Cmake => (tree_sitter_cmake::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Sql => (tree_sitter_sequel::HIGHLIGHTS_QUERY.into(), "", ""),
             };
         let mut config =
-            HighlightConfiguration::new(language, format!("{self:?}"), &highlights, injections, locals)
+            HighlightConfiguration::new(self.grammar(), format!("{self:?}"), &highlights, injections, locals)
                 .inspect_err(|e| eprintln!("scroll: {self:?} highlight query: {e}"))
                 .ok()?;
         let names: Vec<&str> = CAPTURES.iter().map(|(name, _)| *name).collect();
@@ -301,6 +322,73 @@ pub fn highlight(language: Language, source: &str) -> Option<Vec<LineSpans>> {
     Some(lines)
 }
 
+/// A block of code spanning lines: a function, a body in braces, an element,
+/// a multi-line comment. Folding hides `hidden`; its guide runs down those
+/// lines at `indent`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// The line it opens on, which stays visible when folded.
+    pub line: usize,
+    /// The lines after it up to its end; a last line that only closes it
+    /// (`}`, `</div>`, `else:` of the next branch) stays visible too.
+    pub hidden: Range<usize>,
+    /// Bytes of leading whitespace on `line`.
+    pub indent: usize,
+}
+
+/// The blocks of `source`, by opening line, at most one per line: the
+/// smallest, so `if x {` folds its branch and leaves `} else {` showing.
+/// `None` when the grammar fails to load or the parse fails.
+pub fn blocks(language: Language, source: &str) -> Option<Vec<Block>> {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&language.grammar()).ok()?;
+    let tree = parser.parse(source, None)?;
+    let lines: Vec<&str> = source.split('\n').collect();
+
+    let mut by_line: Vec<Option<Block>> = vec![None; lines.len()];
+    let mut cursor = tree.walk();
+    // Depth first over every node below the root.
+    let mut descended = cursor.goto_first_child();
+    while descended || cursor.goto_next_sibling() || climb(&mut cursor) {
+        let node = cursor.node();
+        let (start, end) = (node.start_position(), node.end_position());
+        // Some grammars end a node at the next line's start.
+        let last = if end.column == 0 && end.row > start.row { end.row - 1 } else { end.row };
+        if last > start.row {
+            let hidden = start.row + 1..if closes(lines[last]) { last } else { last + 1 };
+            let slot = &mut by_line[start.row];
+            if !hidden.is_empty() && slot.as_ref().is_none_or(|b| hidden.end < b.hidden.end) {
+                let line = lines[start.row];
+                let indent = line.len() - line.trim_start().len();
+                *slot = Some(Block { line: start.row, hidden, indent });
+            }
+        }
+        descended = last > start.row && cursor.goto_first_child();
+    }
+    Some(by_line.into_iter().flatten().collect())
+}
+
+/// A line that starts by closing a block: `}`, `)`, `]`, an end tag, the end
+/// of a comment, or a closing keyword (`fi`, `done`, `end`, `endif`).
+fn closes(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with(['}', ')', ']']) || t.starts_with("</") || t.starts_with("*/") || t.starts_with("-->") {
+        return true;
+    }
+    let word = t.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+    matches!(word, "fi" | "done" | "esac" | "end" | "END" | "endif" | "endforeach" | "endwhile" | "endfunction" | "endmacro")
+}
+
+/// Up to the next sibling of an ancestor; false at the root.
+fn climb(cursor: &mut tree_sitter::TreeCursor) -> bool {
+    while cursor.goto_parent() {
+        if cursor.depth() > 0 && cursor.goto_next_sibling() {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +435,34 @@ mod tests {
             let lines = highlight(lang, src).unwrap();
             assert!(!lines[0].is_empty(), "{lang:?} colored nothing");
         }
+    }
+
+    fn shown(lang: Language, src: &str) -> Vec<(usize, Range<usize>, usize)> {
+        blocks(lang, src).unwrap().into_iter().map(|b| (b.line, b.hidden, b.indent)).collect()
+    }
+
+    #[test]
+    fn rust_blocks_keep_their_closing_line() {
+        let src = "fn main() {\n    if x {\n        a();\n    } else {\n        b();\n    }\n}\n";
+        // `if` folds its branch only: `} else {` and `}` stay in view.
+        assert_eq!(shown(Language::Rust, src), vec![(0, 1..6, 0), (1, 2..3, 4), (3, 4..5, 4)]);
+    }
+
+    #[test]
+    fn python_blocks_end_on_their_last_statement() {
+        let src = "def f(a):\n    if a:\n        return 1\n    return 2\n\nx = 1\n";
+        assert_eq!(shown(Language::Python, src), vec![(0, 1..4, 0), (1, 2..3, 4)]);
+    }
+
+    #[test]
+    fn a_block_closed_on_its_next_line_folds_nothing() {
+        assert_eq!(shown(Language::Rust, "fn f() {\n}\n"), vec![]);
+    }
+
+    #[test]
+    fn end_tags_and_keywords_close() {
+        assert_eq!(shown(Language::Html, "<ul>\n  <li>a</li>\n</ul>\n"), vec![(0, 1..2, 0)]);
+        assert_eq!(shown(Language::Bash, "if a; then\n  b\nfi\n"), vec![(0, 1..2, 0)]);
     }
 
     #[test]
