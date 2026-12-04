@@ -55,6 +55,11 @@ pub struct EditorSettings {
     pub motion: f32,
 }
 
+/// How long text motion takes, from `editor.motion`: 0 with reduced motion.
+pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
+    if cx.reduce_motion() { 0. } else { settings.motion.clamp(0., 4.) }
+}
+
 impl Default for EditorSettings {
     fn default() -> Self {
         Self { font_family: fonts::CODE.into(), font_size: fonts::CODE_SIZE, line_height: 22., motion: 1. }
@@ -1073,7 +1078,7 @@ impl Render for Editor {
         }
         // New text fades in, whoever wrote it.
         let now = Instant::now();
-        self.motion_scale = if cx.reduce_motion() { 0. } else { settings.motion.clamp(0., 4.) };
+        self.motion_scale = motion_scale(&settings, cx);
         let (text_in, text_out) = (motion::TEXT_IN.mul_f32(self.motion_scale), motion::TEXT_OUT.mul_f32(self.motion_scale));
         self.fresh.expire(now, text_in + motion::TEXT_STAGGER_MAX.mul_f32(self.motion_scale));
         let fading = !self.fresh.is_empty() && self.motion_scale > 0.;
@@ -1147,13 +1152,8 @@ impl Render for Editor {
         let snap = self.motion_scale == 0.;
         let caret_tau = motion::CARET_TAU * self.motion_scale;
         let mut moving = false;
-        for (g, &(x, y)) in self.carets.iter_mut().zip(&targets) {
-            if snap || (g[1].value - y).abs() > far {
-                *g = [Glide::new(x), Glide::new(y)];
-            }
-            g[0].target = x;
-            g[1].target = y;
-            moving |= g[0].tick(dt, caret_tau) | g[1].tick(dt, caret_tau);
+        for (g, &to) in self.carets.iter_mut().zip(&targets) {
+            moving |= motion::glide_caret(g, to, dt, caret_tau, far, snap);
         }
         if moving {
             self.caret_frame = Some(now);
