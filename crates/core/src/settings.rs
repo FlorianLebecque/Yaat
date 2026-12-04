@@ -118,6 +118,14 @@ impl SettingsStore {
         self.fields.iter().map(|(k, v)| (*k, *v))
     }
 
+    /// Replaces the fields a registered namespace's tab shows, for controls
+    /// whose options are only known at run time (the themes found on disk).
+    pub fn set_fields(&mut self, ns: &'static str, fields: &'static [Field]) {
+        if self.fields.contains_key(ns) {
+            self.fields.insert(ns, fields);
+        }
+    }
+
     /// `ns.key` as a file sets it (plain section, not a language's).
     pub fn layer_value(&self, source: Source, ns: &str, key: &str) -> Option<&Value> {
         self.layers.get(&source)?.value.get(ns)?.get(key)

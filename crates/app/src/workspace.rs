@@ -622,7 +622,7 @@ impl Workspace {
             Err(e) => Some(format!("could not save the theme: {e}")),
             // A project file setting the theme wins over the user file.
             Ok(()) if appearance::choice(cx) != next => {
-                Some("project settings set \"appearance.theme\"; the switch saved yours under it".to_string())
+                Some("project settings set \"appearance.mode\"; the switch saved yours under it".to_string())
             }
             Ok(()) => None,
         };
@@ -781,7 +781,7 @@ impl Workspace {
     }
 
     /// Opens a file in its default viewer, else the text editor.
-    fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) {
         let kind = self.file_tab_kind(path, None, cx);
         let tab = self.layout.open(kind);
         self.focus_tab = Some(tab);
