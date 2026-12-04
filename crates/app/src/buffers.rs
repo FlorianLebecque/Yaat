@@ -3,37 +3,77 @@
 
 use std::path::{Path, PathBuf};
 
-use yaat_core::buffer::{Author, Buffer, EditError};
+use serde::{Deserialize, Serialize};
+use yaat_core::{
+    buffer::{Author, Buffer, EditError},
+    text_file::{self, Format},
+};
+
+/// `"files"` settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesSettings {
+    /// What a file that is not UTF-8 (and has no BOM) is read as.
+    pub encoding: String,
+}
+
+impl Default for FilesSettings {
+    fn default() -> Self {
+        Self { encoding: "windows-1252".into() }
+    }
+}
+
+impl FilesSettings {
+    /// The fallback encoding; an unknown name reads as windows-1252.
+    pub fn fallback(&self) -> &'static encoding_rs::Encoding {
+        text_file::encoding_for(&self.encoding).unwrap_or(encoding_rs::WINDOWS_1252)
+    }
+}
+
+impl yaat_core::settings::Settings for FilesSettings {
+    const NAMESPACE: &'static str = "files";
+    const FIELDS: &'static [yaat_core::settings::Field] = &[yaat_core::settings::Field {
+        key: "encoding",
+        title: "Fallback encoding",
+        help: "What a file that is not UTF-8 is read as: windows-1252 (Latin-1), iso-8859-15, shift_jis, gbk…",
+        kind: yaat_core::settings::Kind::Text { placeholder: "windows-1252" },
+    }];
+}
 
 pub struct FileBuffer {
     pub path: PathBuf,
     pub buffer: Buffer,
-    /// Why the file could not be read as text (not UTF-8, no permission):
-    /// its buffer stays empty and read-only, and is never saved over it.
+    /// How the file is stored: saving writes it back the same way.
+    pub format: Format,
+    /// Why the file could not be read as text (binary, no permission): its
+    /// buffer stays empty and read-only, and is never saved over it.
     pub unreadable: Option<String>,
 }
 
 impl FileBuffer {
     /// A buffer with no file behind it: the agent prompt.
     pub fn scratch() -> Self {
-        Self { path: PathBuf::new(), buffer: Buffer::new(""), unreadable: None }
+        Self { path: PathBuf::new(), buffer: Buffer::new(""), format: Format::default(), unreadable: None }
     }
 
-    /// A file's text; a missing file is empty, to be created on save.
-    pub fn load(path: &Path) -> Self {
-        let (text, unreadable) = match std::fs::read(path).map(String::from_utf8) {
-            Ok(Ok(text)) => (text, None),
-            Ok(Err(_)) => (String::new(), Some("This file is not UTF-8 text.".to_string())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), None),
-            Err(e) => (String::new(), Some(format!("This file cannot be read: {e}."))),
+    /// A file's text, in its encoding (`fallback` when it is not UTF-8); a
+    /// missing file is empty, to be created on save.
+    pub fn load(path: &Path, fallback: &'static encoding_rs::Encoding) -> Self {
+        let (text, format, unreadable) = match std::fs::read(path) {
+            Ok(bytes) => match text_file::decode(&bytes, fallback) {
+                Ok((text, format)) => (text, format, None),
+                Err(why) => (String::new(), Format::default(), Some(why.to_string())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), Format::default(), None),
+            Err(e) => (String::new(), Format::default(), Some(format!("This file cannot be read: {e}."))),
         };
-        Self { path: path.to_path_buf(), buffer: Buffer::new(&text), unreadable }
+        Self { path: path.to_path_buf(), buffer: Buffer::new(&text), format, unreadable }
     }
 
     /// A buffer for a file an agent just wrote, holding what it was before,
     /// so the write becomes a reviewable change.
     pub fn before_agent_write(path: &Path, before: Option<&str>) -> Self {
-        Self { path: path.to_path_buf(), buffer: Buffer::new(before.unwrap_or("")), unreadable: None }
+        Self { path: path.to_path_buf(), buffer: Buffer::new(before.unwrap_or("")), format: Format::default(), unreadable: None }
     }
 
     /// Records an agent's write (already on disk) as its change.
@@ -52,24 +92,34 @@ impl FileBuffer {
         if let Some(why) = &self.unreadable {
             return Err(std::io::Error::other(why.clone()));
         }
-        std::fs::write(&self.path, self.buffer.text())?;
+        let bytes = text_file::encode(&self.buffer.text(), self.format).map_err(|c| {
+            std::io::Error::other(format!("{} has no byte for {c:?}; save it in another encoding", self.format.label()))
+        })?;
+        std::fs::write(&self.path, bytes)?;
         self.buffer.mark_saved();
         Ok(())
     }
 }
 
 #[test]
-fn a_file_that_is_not_utf8_is_never_saved_over() {
+fn files_save_back_in_their_encoding_and_binary_is_never_saved_over() {
     let dir = std::env::temp_dir().join(format!("yaat-buffers-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let latin1 = dir.join("latin1.txt");
-    std::fs::write(&latin1, b"caf\xe9\n").unwrap();
-    let mut f = FileBuffer::load(&latin1);
+    std::fs::write(&latin1, b"caf\xe9\r\n").unwrap();
+    let mut f = FileBuffer::load(&latin1, encoding_rs::WINDOWS_1252);
+    assert_eq!(f.buffer.text(), "caf\u{e9}\r\n");
+    f.save().unwrap();
+    assert_eq!(std::fs::read(&latin1).unwrap(), b"caf\xe9\r\n");
+
+    let binary = dir.join("a.bin");
+    std::fs::write(&binary, b"\x7fELF\0\0").unwrap();
+    let mut f = FileBuffer::load(&binary, encoding_rs::WINDOWS_1252);
     assert!(f.unreadable.is_some());
     assert!(f.save().is_err());
-    assert_eq!(std::fs::read(&latin1).unwrap(), b"caf\xe9\n");
+    assert_eq!(std::fs::read(&binary).unwrap(), b"\x7fELF\0\0");
 
-    let missing = FileBuffer::load(&dir.join("new.txt"));
+    let missing = FileBuffer::load(&dir.join("new.txt"), encoding_rs::WINDOWS_1252);
     assert!(missing.unreadable.is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }

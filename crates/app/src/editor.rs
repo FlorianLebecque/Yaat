@@ -181,6 +181,7 @@ pub struct EditorModule;
 impl Module for EditorModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<EditorSettings>();
+        r.settings::<crate::buffers::FilesSettings>();
         // Editing commands act on the focused text field; their keys are
         // bound in its `TextEdit` key context only.
         let motions: [(&str, &str, &str, Motion); 12] = [

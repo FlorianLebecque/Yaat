@@ -1640,7 +1640,8 @@ impl Workspace {
     /// its tabs: the user's change reached the disk.
     /// The open buffer of a file, loaded on first use and shared by its tabs.
     fn buffer_for(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Entity<FileBuffer> {
-        let buffer = self.buffers.entry(path.clone()).or_insert_with(|| cx.new(|_| FileBuffer::load(&path))).clone();
+        let fallback = registry::settings::<crate::buffers::FilesSettings>(cx, None).fallback();
+        let buffer = self.buffers.entry(path.clone()).or_insert_with(|| cx.new(|_| FileBuffer::load(&path, fallback))).clone();
         sync_lsp(&path, &buffer, false, cx);
         self.watch_unsaved(path, &buffer, cx);
         buffer

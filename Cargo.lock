@@ -6473,6 +6473,7 @@ name = "yaat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "encoding_rs",
  "gpui",
  "gpui_platform",
  "serde",
