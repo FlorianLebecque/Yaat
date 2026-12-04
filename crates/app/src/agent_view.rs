@@ -262,6 +262,8 @@ const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24
 const CHOICE_LINE: f32 = 20.;
 /// A choice's radio mark or checkbox.
 const CHOICE_MARK: f32 = 14.;
+/// The tick inside a picked checkbox.
+const CHOICE_CHECK: f32 = 10.;
 /// Sends a question card's answers, from anywhere in it (an Other field too).
 const SUBMIT_KEY: &str = "ctrl-enter";
 
@@ -290,7 +292,7 @@ fn choice_row(t: &Theme, id: String, choice: Choice, label: SharedString, descri
         .border_color(if picked { t.accent } else { t.text_faint });
     let mark = if multi {
         mark.rounded(px(metrics::SMALL_RADIUS - 1.))
-            .when(picked, |d| d.bg(t.accent_fill_strong).child(gpui::svg().data(CHECK).size(px(10.)).text_color(t.accent)))
+            .when(picked, |d| d.bg(t.accent_fill_strong).child(gpui::svg().data(CHECK).size(px(CHOICE_CHECK)).text_color(t.accent)))
     } else {
         mark.rounded_full().when(picked, |d| d.child(div().size(px(metrics::DOT)).rounded_full().bg(t.accent)))
     };
