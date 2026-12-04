@@ -43,7 +43,7 @@ use yaat_ui::{
 
 use serde::{Deserialize, Serialize};
 
-use yaat_lsp::{Encoding, Position, Severity};
+use yaat_lsp::{Encoding, FileEdits, Position, Renamable, Severity};
 
 use crate::{
     buffers::FileBuffer,
@@ -60,6 +60,8 @@ const HOVER_W: f32 = 520.;
 /// Go to line's field, over the file's top right.
 const GO_TO_W: f32 = 280.;
 const HOVER_GAP: f32 = 14.;
+/// The rename box's width.
+const RENAME_W: f32 = 280.;
 /// A problem's underline: its thickness, and how far above the row's bottom.
 const UNDERLINE_H: f32 = 1.5;
 const UNDERLINE_INSET: f32 = 2.;
@@ -81,6 +83,19 @@ struct HoverCard {
     at: gpui::Point<Pixels>,
     problems: Vec<(Severity, String)>,
     doc: Option<(String, yaat_core::markdown::Doc)>,
+}
+
+/// The rename box: a field under the symbol, filled with its name.
+struct RenameBox {
+    field: Entity<Editor>,
+    /// The symbol, as the server counts, and its name when the box opened.
+    at: Position,
+    name: String,
+    /// Its top left corner in the window.
+    anchor: gpui::Point<Pixels>,
+    /// The server would not rename: why.
+    error: Option<SharedString>,
+    _subscriptions: [Subscription; 2],
 }
 
 /// Per line: its worst problem, and each problem's byte range in it.
@@ -311,6 +326,10 @@ impl Module for EditorModule {
             let at = e.edit.primary().head;
             e.definition_at(at, cx)
         });
+        edit_command(r, "edit.rename", "Rename Symbol", "f2", |e, window, cx| {
+            let at = e.edit.primary().head;
+            e.rename_at(at, window, cx)
+        });
         edit_command(r, "edit.find_references", "Find References", "shift-f12", |e, _, cx| {
             let at = e.edit.primary().head;
             e.references_at(at, cx)
@@ -374,6 +393,8 @@ pub enum EditorEvent {
     Folds(Vec<usize>),
     /// Find references found more than one place: list them.
     References { symbol: String, found: Vec<yaat_lsp::Location>, encoding: Encoding },
+    /// A language server's edits (a rename), for the workspace to apply.
+    ApplyEdits { files: Vec<FileEdits>, encoding: Encoding },
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -626,6 +647,7 @@ pub struct Editor {
     /// The hover card shown, and which pointer rest it answers.
     hover: Option<HoverCard>,
     hover_gen: u64,
+    rename: Option<RenameBox>,
     _observe: Subscription,
 }
 
@@ -759,6 +781,7 @@ impl Editor {
             theme,
             hover: None,
             hover_gen: 0,
+            rename: None,
             _observe: observe,
         };
         // New diagnostics redraw the file.
@@ -1855,6 +1878,142 @@ impl Editor {
         .detach();
     }
 
+    /// Asks the language server whether the symbol at `at` can be renamed,
+    /// then opens the rename box under it.
+    fn rename_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.buffer.read(cx).path.clone();
+        let Some(client) = Lsp::global(cx).and_then(|lsp| lsp.read(cx).client(&path)) else { return };
+        let encoding = client.encoding();
+        let position = yaat_lsp::to_position(&self.buffer.read(cx).buffer.text(), at, encoding);
+        let word = self.word_at(at, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(renamable) = client.prepare_rename(&path, position).await else { return };
+            this.update_in(cx, |e, window, cx| {
+                let text = e.buffer.read(cx).buffer.text();
+                let (start, name) = match renamable {
+                    Renamable::No => return,
+                    Renamable::Word => (word.start, text.get(word).unwrap_or_default().to_string()),
+                    Renamable::Range { range, placeholder } => {
+                        let r = yaat_lsp::to_offset(&text, range.start, encoding)
+                            ..yaat_lsp::to_offset(&text, range.end, encoding);
+                        (r.start, placeholder.unwrap_or_else(|| text[r].to_string()))
+                    }
+                };
+                if !name.is_empty() {
+                    e.open_rename(start, position, name, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_rename(&mut self, start: usize, at: Position, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bounds) = self.offset_bounds(start, window, cx) else { return };
+        self.hide_hover(cx);
+        let theme = self.theme;
+        let field = cx.new(|cx| Editor::new_field(theme, cx));
+        field.update(cx, |f, cx| {
+            f.insert(&name, cx);
+            f.select_all(cx);
+        });
+        let focus = field.read(cx).focus_handle();
+        let subscriptions = [
+            cx.subscribe_in(&field, window, |e, _, event, window, cx| match event {
+                EditorEvent::Submit => e.commit_rename(window, cx),
+                EditorEvent::Cancel => e.close_rename(window, cx),
+                _ => {}
+            }),
+            // A click elsewhere closes it, leaving focus where it went.
+            cx.on_blur(&focus, window, |e, _, cx| {
+                if e.rename.take().is_some() {
+                    cx.notify();
+                }
+            }),
+        ];
+        let anchor = bounds.bottom_left() + point(-px(space::S6), px(space::S4));
+        self.rename = Some(RenameBox { field, at, name, anchor, error: None, _subscriptions: subscriptions });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Enter in the rename box: asks the server for the edits, which the
+    /// workspace applies; a refusal stays in the box.
+    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self.rename.as_ref() else { return };
+        let name = r.field.read(cx).text(cx).trim().to_string();
+        if name.is_empty() || name == r.name {
+            return self.close_rename(window, cx);
+        }
+        let path = self.buffer.read(cx).path.clone();
+        let Some(client) = Lsp::global(cx).and_then(|lsp| lsp.read(cx).client(&path)) else { return };
+        let (at, encoding) = (r.at, client.encoding());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = client.rename(&path, at, &name).await;
+            this.update_in(cx, |e, window, cx| match result {
+                Ok(files) if !files.is_empty() => {
+                    e.close_rename(window, cx);
+                    cx.emit(EditorEvent::ApplyEdits { files, encoding });
+                }
+                Ok(_) => e.rename_error("Nothing to rename here".into(), cx),
+                Err(err) => e.rename_error(err.to_string().into(), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn rename_error(&mut self, error: SharedString, cx: &mut Context<Self>) {
+        if let Some(r) = self.rename.as_mut() {
+            r.error = Some(error);
+            cx.notify();
+        }
+    }
+
+    /// Closes the rename box, giving focus back to the text.
+    fn close_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The rename box, drawn over everything and kept inside the window.
+    fn render_rename(&self) -> Option<impl IntoElement> {
+        let r = self.rename.as_ref()?;
+        let t = self.theme;
+        let card = div()
+            .w(px(RENAME_W))
+            // Clicks in it stay out of the text beneath.
+            .occlude()
+            .p(px(space::S6))
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .raised(&t)
+            .font_family(t.style.font_ui)
+            .text_size(px(fonts::CAPTION))
+            .child(r.field.clone())
+            .when_some(r.error.clone(), |d, error| d.child(div().text_color(t.ansi[1]).child(error)))
+            .fade_in("rename-box");
+        Some(gpui::deferred(gpui::anchored().position(r.anchor).snap_to_window().child(card)).with_priority(2))
+    }
+
+    /// A caret's bounds at byte `at`, in the window.
+    fn offset_bounds(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let b = &self.buffer.read(cx).buffer;
+        let line = b.line_of(at);
+        let column = at - b.line_start(line);
+        self.lines.get(line)?;
+        let (row, x) = self.place(line, column, window);
+        let area = self.area.get();
+        let y = self.pad() + row as f32 * self.line_h - self.scroll.offset();
+        Some(Bounds::new(
+            area.origin + point(px(self.gutter_w() + x - self.x_offset()), px(y)),
+            size(px(CARET_W), px(self.line_h)),
+        ))
+    }
+
     /// Puts the caret at a language server's `at` and brings it into view.
     pub fn go_to_position(&mut self, at: Position, encoding: Encoding, cx: &mut Context<Self>) {
         let b = &self.buffer.read(cx).buffer;
@@ -2534,6 +2693,7 @@ impl Render for Editor {
                             .child(div().flex_1().min_w_0().child(g.field.clone()))
                             .child(div().flex_none().text_color(t.text_faint).child("line:col"))
                     }))
+                    .children(self.render_rename())
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                     // Records where the lines area is, for hit tests.
@@ -3089,17 +3249,8 @@ impl EntityInputHandler for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let b = &self.buffer.read(cx).buffer;
-        let at = from_utf16(&b.text(), range.start);
-        let line = b.line_of(at);
-        self.lines.get(line)?;
-        let (row, x) = self.place(line, at - b.line_start(line), window);
-        let area = self.area.get();
-        let y = self.pad() + row as f32 * self.line_h - self.scroll.offset();
-        Some(Bounds::new(
-            area.origin + point(px(self.gutter_w() + x - self.x_offset()), px(y)),
-            size(px(CARET_W), px(self.line_h)),
-        ))
+        let at = from_utf16(&self.buffer.read(cx).buffer.text(), range.start);
+        self.offset_bounds(at, window, cx)
     }
 
     fn character_index_for_point(

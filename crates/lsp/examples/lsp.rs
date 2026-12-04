@@ -1,8 +1,8 @@
 //! Drives a language server from the terminal:
 //! `cargo run -p yaat-lsp --example lsp -- <language> <root> <file> <line> <column>`
 //! (1-based line and column, in characters). Prints the file's diagnostics,
-//! then the hover, the definition and the references at that place, then the
-//! file formatted.
+//! then the hover, the definition, the references and what renaming it
+//! would change at that place (nothing is written), then the file formatted.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -67,6 +67,10 @@ fn main() -> anyhow::Result<()> {
     }
     for loc in pollster::block_on(client.references(&file, at))? {
         println!("· reference {}:{}:{}", loc.path.display(), loc.range.start.line + 1, loc.range.start.character + 1);
+    }
+    println!("· rename: {:?}", pollster::block_on(client.prepare_rename(&file, at))?);
+    for file in pollster::block_on(client.rename(&file, at, "renamed")).unwrap_or_default() {
+        println!("· rename edits {} in {}", file.edits.len(), file.path.display());
     }
     let edits = pollster::block_on(client.formatting(&file, 4, true))?;
     println!("· formatted ({} edits)\n{}", edits.len(), yaat_lsp::apply_edits(&text, &edits, client.encoding()));

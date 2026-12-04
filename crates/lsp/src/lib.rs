@@ -88,6 +88,16 @@ pub struct FileEdits {
     pub edits: Vec<TextEdit>,
 }
 
+/// What can be renamed at a place: the range of the name, and the text to
+/// offer (None: the text in the range).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Renamable {
+    Range { range: Range, placeholder: Option<String> },
+    /// The server leaves it to the editor: the word there.
+    Word,
+    No,
+}
+
 type Pending = Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>>;
 
 /// One running language server.
@@ -166,6 +176,7 @@ impl Client {
                             "definition": { "linkSupport": true },
                             "formatting": {},
                             "references": {},
+                            "rename": { "prepareSupport": true },
                         },
                     },
                 }),
@@ -258,6 +269,25 @@ impl Client {
         params["context"] = json!({ "includeDeclaration": true });
         let result = self.request("textDocument/references", params).recv().await?.map_err(|e| anyhow!(e))?;
         Ok(locations(&result))
+    }
+
+    /// Whether the symbol at `at` can be renamed, and which text is its
+    /// name. A server without `prepareRename` says Word.
+    pub async fn prepare_rename(&self, path: &Path, at: Position) -> anyhow::Result<Renamable> {
+        let result = self.request("textDocument/prepareRename", position_params(path, at)).recv().await?;
+        Ok(match result {
+            // No such method (an old server): try, and let rename answer.
+            Err(_) => Renamable::Word,
+            Ok(v) => renamable(&v),
+        })
+    }
+
+    /// The edits that rename the symbol at `at` to `name`, in every file.
+    pub async fn rename(&self, path: &Path, at: Position, name: &str) -> anyhow::Result<Vec<FileEdits>> {
+        let mut params = position_params(path, at);
+        params["newName"] = json!(name);
+        let result = self.request("textDocument/rename", params).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(workspace_edit(&result))
     }
 
     fn send(&self, message: &Value) {
@@ -380,6 +410,20 @@ fn locations(v: &Value) -> Vec<Location> {
         Value::Array(all) => all.iter().filter_map(one).collect(),
         Value::Object(_) => one(v).into_iter().collect(),
         _ => Vec::new(),
+    }
+}
+
+fn renamable(v: &Value) -> Renamable {
+    if v.is_null() {
+        return Renamable::No;
+    }
+    if v["defaultBehavior"].as_bool() == Some(true) {
+        return Renamable::Word;
+    }
+    match (range(v), range(&v["range"])) {
+        (Some(range), _) => Renamable::Range { range, placeholder: None },
+        (None, Some(range)) => Renamable::Range { range, placeholder: v["placeholder"].as_str().map(str::to_string) },
+        _ => Renamable::Word,
     }
 }
 
@@ -606,6 +650,10 @@ mod tests {
         ] });
         let files = workspace_edit(&docs);
         assert_eq!((files.len(), files[0].edits.len()), (1, 2));
+        assert_eq!(renamable(&Value::Null), Renamable::No);
+        assert_eq!(renamable(&json!({ "defaultBehavior": true })), Renamable::Word);
+        assert_eq!(renamable(&json!({ "range": at, "placeholder": "p" })), Renamable::Range { range: range(&at).unwrap(), placeholder: Some("p".into()) });
+        assert!(matches!(renamable(&at), Renamable::Range { placeholder: None, .. }));
         let d = diagnostic(&json!({ "range": at, "message": "bad", "severity": 2 })).unwrap();
         assert_eq!((d.severity, d.message.as_str()), (Severity::Warning, "bad"));
     }

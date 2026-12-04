@@ -860,6 +860,7 @@ impl Workspace {
                     EditorEvent::References { symbol, found, encoding } => {
                         this.show_references(symbol, found, *encoding, cx)
                     }
+                    EditorEvent::ApplyEdits { files, encoding } => this.apply_server_edits(files, *encoding, cx),
                     _ => {}
                 });
                 self.subscriptions.insert(tab, sub);
