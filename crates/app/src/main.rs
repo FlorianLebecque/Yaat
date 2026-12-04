@@ -19,6 +19,8 @@ mod mermaid;
 mod viewers;
 mod workspace;
 
+use std::borrow::Cow;
+
 use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
 use agent_view::AgentModule;
@@ -31,12 +33,35 @@ use registry::Registry;
 use terminal_view::TerminalModule;
 use workspace::{Workspace, WorkspaceModule};
 
+/// The typefaces Scroll bundles for its themes (`assets/fonts/`, SIL OFL,
+/// static weights: GPUI picks a face by weight and applies no variation axes).
+/// Inter and JetBrains Mono come from the system.
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/ChakraPetch-Regular.ttf"),
+    include_bytes!("../assets/fonts/ChakraPetch-Medium.ttf"),
+    include_bytes!("../assets/fonts/ChakraPetch-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/ChakraPetch-Bold.ttf"),
+    include_bytes!("../assets/fonts/NunitoSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/NunitoSans-Medium.ttf"),
+    include_bytes!("../assets/fonts/NunitoSans-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/NunitoSans-Bold.ttf"),
+    include_bytes!("../assets/fonts/Righteous-Regular.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-Regular.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-Medium.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-Bold.ttf"),
+];
+
 /// Initial window size.
 const WINDOW_W: f32 = 1280.;
 const WINDOW_H: f32 = 800.;
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        // Before any window, so the first frame finds the themes' fonts.
+        if let Err(e) = cx.text_system().add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect()) {
+            eprintln!("scroll: cannot load the bundled fonts: {e:#}");
+        }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
             &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule, &settings_view::SettingsModule],

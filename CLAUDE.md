@@ -18,6 +18,8 @@ Keys: `ctrl-b` left dock (file tree), `ctrl-j` right dock (agent), `ctrl-shift-j
 
 Settings: `~/.config/scroll/settings.json` (user) and `<project>/.scroll/settings.json`, JSON with comments, `"[rust]"`-style language sections; edits apply live. Opening one creates it with every setting listed. The settings tab edits them with controls generated from each module's `Settings::FIELDS`; File › Settings › Edit … JSON opens the text. `appearance.theme` picks `solid` (default), `glass`, a shipped theme file (`crates/app/themes/<name>.json`, embedded: Nord, Dracula, …) or a user one `~/.config/scroll/themes/<name>.json`, which overrides a shipped one of the same name (View › New Theme… writes one); `appearance.mode` is `system`, `light` or `dark`.
 
+Fonts: the themes' typefaces (Space Grotesk, Chakra Petch, Righteous, Nunito Sans; static TTFs, OFL) are bundled in `crates/app/assets/fonts/` and registered in `main.rs`; Inter and JetBrains Mono come from the system.
+
 The layout (tabs, splits, dock sizes, expanded folders) is saved per project in `~/.local/state/scroll/layouts/`.
 
 ## Layout
