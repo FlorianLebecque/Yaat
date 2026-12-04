@@ -8,8 +8,8 @@
 //! {
 //!   "extends": "solid",                 // the theme under it: "solid", "glass" or a shipped one ("nord")
 //!   "modes": ["dark"],                  // the variants it has; leave out for both (or inherit the base's)
-//!   "style": { "panel_radius": 6, "depth": false, "font_ui": "IBM Plex Sans" },
-//!   "dark":  { "accent": "#7aa2f7", "syntax": { "keyword": "#bb9af7" }, "ansi": ["#15161e"] },
+//!   "style": { "panel_radius": 6, "raised_shadow": { "x": 4, "y": 4 }, "font_display": "Space Grotesk" },
+//!   "dark":  { "accent": "#7aa2f7", "syntax": { "keyword": "oklch(0.72 0.14 300)" }, "ansi": ["#15161e"] },
 //!   "light": { "accent": "#2e7de9" },
 //! }
 //! ```
@@ -19,7 +19,12 @@
 //! `modes` is `["dark"]` or `["light"]` for a theme with one variant: in the
 //! mode it lacks, it shows the variant it has (Nord stays dark in light
 //! mode). Without `modes` a file has the variants of its base. `style` is
-//! shared by both variants; colours are `#rgb`, `#rrggbb` or `#rrggbbaa`;
+//! shared by both variants: sizes are numbers, `panel_shadow` and
+//! `raised_shadow` are `"none"`, `"soft"` or a hard offset `{ "x": 4, "y": 4 }`,
+//! fonts are family names (Scroll bundles Space Grotesk, Chakra Petch,
+//! Righteous and Nunito Sans). The old `"depth": true` / `false` still reads,
+//! as both shadows soft / none, and is reported as deprecated. Colours are
+//! `#rgb`, `#rrggbb`, `#rrggbbaa` or `oklch(L C H)` / `oklch(L C H / A)`;
 //! `ansi` overrides the first colours of the 16. A bad file falls back to the
 //! base (a bad value to the base's value) and says why, it never stops the app.
 
@@ -27,7 +32,10 @@ use std::{collections::BTreeSet, io, path::PathBuf, sync::Mutex};
 
 use gpui::{Hsla, Rgba};
 use scroll_core::settings::strip_jsonc;
-use scroll_ui::{Theme, theme::Style};
+use scroll_ui::{
+    Theme,
+    theme::{Shadow, Style},
+};
 use serde_json::{Map, Value};
 
 use crate::settings;
@@ -53,21 +61,46 @@ macro_rules! embedded {
 
 /// The shipped theme files, alphabetical by label (the order they are offered).
 pub const EMBEDDED: &[Embedded] = embedded! {
+    "amber" => "Amber",
+    "brutalist" => "Brutalist",
     "catppuccin" => "Catppuccin",
+    "clay" => "Clay",
     "dracula" => "Dracula",
     "github" => "GitHub",
     "gruvbox" => "Gruvbox",
     "nord" => "Nord",
+    "nortern" => "Nortern",
     "one" => "One",
+    "punk-runner" => "Punk Runner",
+    "retro-arcade" => "Retro Arcade",
     "rose-pine" => "Rosé Pine",
     "solarized" => "Solarized",
+    "tactical" => "Tactical",
     "tokyo-night" => "Tokyo Night",
 };
 
 /// Every theme Scroll ships, in order: `BUILT_IN`, then `EMBEDDED` (a test
 /// keeps the two lists in step). The settings' choice before the files are listed.
-pub const SHIPPED: [&str; 11] =
-    ["solid", "glass", "catppuccin", "dracula", "github", "gruvbox", "nord", "one", "rose-pine", "solarized", "tokyo-night"];
+pub const SHIPPED: [&str; 18] = [
+    "solid",
+    "glass",
+    "amber",
+    "brutalist",
+    "catppuccin",
+    "clay",
+    "dracula",
+    "github",
+    "gruvbox",
+    "nord",
+    "nortern",
+    "one",
+    "punk-runner",
+    "retro-arcade",
+    "rose-pine",
+    "solarized",
+    "tactical",
+    "tokyo-night",
+];
 
 /// `~/.config/scroll/themes`, beside the user settings file.
 pub fn dir() -> Option<PathBuf> {
@@ -382,9 +415,20 @@ const NUMBERS: &[(&str, Slot<Style, f32>)] = &[
     ("row_radius", |s| &mut s.row_radius),
     ("small_radius", |s| &mut s.small_radius),
     ("row_h", |s| &mut s.row_h),
+    ("panel_border", |s| &mut s.panel_border),
+    ("border_width", |s| &mut s.border_width),
 ];
-const SWITCHES: &[(&str, Slot<Style, bool>)] = &[("translucent", |s| &mut s.translucent), ("depth", |s| &mut s.depth)];
-const FONTS: &[(&str, Slot<Style, &'static str>)] = &[("font_ui", |s| &mut s.font_ui), ("font_code", |s| &mut s.font_code)];
+const SWITCHES: &[(&str, Slot<Style, bool>)] = &[("translucent", |s| &mut s.translucent), ("label_caps", |s| &mut s.label_caps)];
+const SHADOWS: &[(&str, Slot<Style, Shadow>)] =
+    &[("panel_shadow", |s| &mut s.panel_shadow), ("raised_shadow", |s| &mut s.raised_shadow)];
+const FONTS: &[(&str, Slot<Style, &'static str>)] = &[
+    ("font_ui", |s| &mut s.font_ui),
+    ("font_code", |s| &mut s.font_code),
+    ("font_display", |s| &mut s.font_display),
+    ("font_label", |s| &mut s.font_label),
+];
+/// The style key `panel_shadow` and `raised_shadow` replaced: still read.
+const DEPRECATED_DEPTH: &str = "depth";
 
 const COLORS: &[(&str, Slot<Theme, Hsla>)] = &[
     ("backdrop", |t| &mut t.backdrop),
@@ -437,9 +481,27 @@ fn object<'v>(v: &'v Value, at: &str, out: &mut Problems) -> Option<&'v Map<Stri
 
 fn apply_style(style: &mut Style, v: &Value, out: &mut Problems) {
     let Some(map) = object(v, "style", out) else { return };
-    for (key, v) in map {
+    // First, so the shadow keys it stood for win when a file has both.
+    if let Some(v) = map.get(DEPRECATED_DEPTH) {
+        let at = format!("style.{DEPRECATED_DEPTH}");
+        match v.as_bool() {
+            Some(depth) => {
+                let shadow = if depth { Shadow::Soft } else { Shadow::None };
+                (style.panel_shadow, style.raised_shadow) = (shadow, shadow);
+                let was = if depth { "\"soft\"" } else { "\"none\"" };
+                out.push(&at, &format!("deprecated: write \"panel_shadow\": {was}, \"raised_shadow\": {was}"));
+            }
+            None => out.push(&at, &format!("{v} is not true or false (ignored; deprecated, use panel_shadow and raised_shadow)")),
+        }
+    }
+    for (key, v) in map.iter().filter(|(k, _)| *k != DEPRECATED_DEPTH) {
         let at = format!("style.{key}");
-        if let Some(slot) = find(NUMBERS, key) {
+        if let Some(slot) = find(SHADOWS, key) {
+            match shadow_of(v) {
+                Some(shadow) => *slot(style) = shadow,
+                None => out.push(&at, &format!("{v} is not \"none\", \"soft\" or {{ \"x\": n, \"y\": n }} (ignored)")),
+            }
+        } else if let Some(slot) = find(NUMBERS, key) {
             match v.as_f64() {
                 Some(n) if n.is_finite() && n >= 0. => *slot(style) = n as f32,
                 _ => out.push(&at, &format!("{v} is not a number ≥ 0 (ignored)")),
@@ -457,6 +519,34 @@ fn apply_style(style: &mut Style, v: &Value, out: &mut Problems) {
         } else {
             out.push(&at, "unknown key (ignored)");
         }
+    }
+}
+
+/// `"none"`, `"soft"` or `{ "x": n, "y": n }` (a hard offset, either sign).
+fn shadow_of(v: &Value) -> Option<Shadow> {
+    match v {
+        Value::String(s) => match s.as_str() {
+            "none" => Some(Shadow::None),
+            "soft" => Some(Shadow::Soft),
+            _ => None,
+        },
+        Value::Object(map) => {
+            if map.keys().any(|k| k != "x" && k != "y") {
+                return None;
+            }
+            let n = |k: &str| map.get(k).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n as f32);
+            Some(Shadow::Hard { x: n("x")?, y: n("y")? })
+        }
+        _ => None,
+    }
+}
+
+/// A shadow as a theme file writes it.
+fn shadow_value(shadow: Shadow) -> Value {
+    match shadow {
+        Shadow::None => Value::from("none"),
+        Shadow::Soft => Value::from("soft"),
+        Shadow::Hard { x, y } => serde_json::json!({ "x": x as f64, "y": y as f64 }),
     }
 }
 
@@ -507,10 +597,14 @@ fn color_of(v: &Value) -> Result<Hsla, String> {
     }
 }
 
-/// `#rgb`, `#rrggbb` or `#rrggbbaa`.
+/// `#rgb`, `#rrggbb`, `#rrggbbaa`, `oklch(L C H)` or `oklch(L C H / A)`.
 pub fn parse_color(s: &str) -> Result<Hsla, String> {
-    let bad = || format!("\"{s}\" is not a colour (#rgb, #rrggbb or #rrggbbaa)");
-    let hex = s.trim().strip_prefix('#').ok_or_else(bad)?;
+    let bad = || format!("\"{s}\" is not a colour (#rgb, #rrggbb, #rrggbbaa or oklch(L C H / A))");
+    let trimmed = s.trim();
+    if trimmed.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("oklch(")) {
+        return parse_oklch(&trimmed[6..]).ok_or_else(bad);
+    }
+    let hex = trimmed.strip_prefix('#').ok_or_else(bad)?;
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
     }
@@ -523,6 +617,66 @@ pub fn parse_color(s: &str) -> Result<Hsla, String> {
     let n = u32::from_str_radix(&full, 16).map_err(|_| bad())?;
     let channel = |shift: u32| ((n >> shift) & 0xff) as f32 / 255.;
     Ok(Hsla::from(Rgba { r: channel(24), g: channel(16), b: channel(8), a: channel(0) }))
+}
+
+/// What follows `oklch(`: `L C H)` or `L C H / A)`, as CSS Color 4 writes
+/// it. L is 0–1 or a percentage, C a number (or a percentage of 0.4), H in
+/// degrees (`deg` allowed), A 0–1 or a percentage.
+fn parse_oklch(rest: &str) -> Option<Hsla> {
+    let inner = rest.strip_suffix(')')?;
+    let (lch, alpha) = match inner.split_once('/') {
+        Some((lch, a)) => (lch, Some(a.trim())),
+        None => (inner, None),
+    };
+    let number = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite());
+    // A plain number, or a percentage of `full`.
+    let amount = |s: &str, full: f64| match s.strip_suffix('%') {
+        Some(p) => number(p).map(|p| p / 100. * full),
+        None => number(s),
+    };
+    let parts: Vec<&str> = lch.split_whitespace().collect();
+    let [l, c, h] = parts[..] else { return None };
+    let l = amount(l, 1.)?.clamp(0., 1.);
+    let c = amount(c, 0.4)?.max(0.);
+    let h = number(h.strip_suffix("deg").unwrap_or(h))?;
+    let a = match alpha {
+        Some(a) => amount(a, 1.)?.clamp(0., 1.),
+        None => 1.,
+    };
+    let [r, g, b] = oklch_to_srgb(l, c, h);
+    Some(Hsla::from(Rgba { r: r as f32, g: g as f32, b: b as f32, a: a as f32 }))
+}
+
+/// OKLCh to gamma-encoded sRGB, 0–1 (Björn Ottosson's OKLab matrices). A
+/// colour outside sRGB keeps its lightness and hue and loses chroma until
+/// it fits (CSS Color 4's gamut mapping, by bisection), then rounding is clipped.
+fn oklch_to_srgb(l: f64, c: f64, h: f64) -> [f64; 3] {
+    let linear = |c: f64| {
+        let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
+        let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+        let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+        let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
+        [
+            4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
+            -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
+            -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701_0 * s_,
+        ]
+    };
+    // A hair outside counts as inside: the clip below absorbs it.
+    let fits = |rgb: [f64; 3]| rgb.iter().all(|x| (-1e-3..=1. + 1e-3).contains(x));
+    let mut rgb = linear(c);
+    if !fits(rgb) {
+        let (mut lo, mut hi) = (0., c);
+        for _ in 0..24 {
+            let mid = (lo + hi) / 2.;
+            if fits(linear(mid)) { lo = mid } else { hi = mid }
+        }
+        rgb = linear(lo);
+    }
+    rgb.map(|x| {
+        let x = x.clamp(0., 1.);
+        if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * x.powf(1. / 2.4) - 0.055 }
+    })
 }
 
 /// `#rrggbb`, or `#rrggbbaa` when not opaque.
@@ -545,7 +699,10 @@ pub fn template(name: &str, base: &str) -> String {
         "// A Scroll theme. Select it with \"appearance\": {{ \"theme\": \"{name}\" }} in your settings,\n\
          // or View › Next Theme. Below is every value of \"{base}\", commented out:\n\
          // uncomment what you change. Saved changes apply at once.\n\
-         // Colours: #rgb, #rrggbb or #rrggbbaa. \"style\" applies to dark and light.\n\
+         // Colours: #rgb, #rrggbb, #rrggbbaa or oklch(L C H) / oklch(L C H / A), L and A\n\
+         // 0-1 or a percentage, H in degrees. \"style\" applies to dark and light: shadows\n\
+         // are \"none\", \"soft\" or a hard offset {{ \"x\": 4, \"y\": 4 }}; fonts are family names\n\
+         // (bundled: Space Grotesk, Chakra Petch, Righteous, Nunito Sans).\n\
          // \"modes\": the variants the theme has, [\"dark\"] or [\"light\"] for one; in the mode\n\
          // it lacks it shows the one it has. Left out, the theme has its base's.\n\
          {{\n  \"extends\": \"{base}\",\n  // \"modes\": [{}],\n  \"style\": {{\n",
@@ -558,6 +715,9 @@ pub fn template(name: &str, base: &str) -> String {
     }
     for (key, slot) in NUMBERS {
         text += &line(key, Value::from(*slot(&mut style) as f64).to_string());
+    }
+    for (key, slot) in SHADOWS {
+        text += &line(key, shadow_value(*slot(&mut style)).to_string());
     }
     for (key, slot) in FONTS {
         text += &line(key, Value::from(*slot(&mut style)).to_string());
@@ -608,12 +768,73 @@ mod tests {
         assert_eq!(format_color(parse_color("#7aa2f780").unwrap()), "#7aa2f780");
     }
 
+    fn hex(c: Hsla) -> String {
+        format_color(c)
+    }
+
+    #[test]
+    fn oklch_colours_convert_to_srgb() {
+        // CSS's red, white and black, and their OKLCh.
+        assert_eq!(hex(parse_color("oklch(0.628 0.2577 29.23)").unwrap()), "#ff0000");
+        assert_eq!(hex(parse_color("oklch(1 0 0)").unwrap()), "#ffffff");
+        assert_eq!(hex(parse_color("oklch(0 0 0)").unwrap()), "#000000");
+        assert_eq!(hex(parse_color("oklch(62.8% 0.2577 29.23deg)").unwrap()), "#ff0000");
+        assert_eq!(hex(parse_color("OKLCH(0.8664 0.2948 142.5)").unwrap()), "#00ff00");
+        assert_eq!(hex(parse_color("oklch(0.452 0.3132 264.05)").unwrap()), "#0000ff");
+        // Mid grey: #808080 is OKLab L 0.5999.
+        assert_eq!(hex(parse_color("  oklch(0.5999 0 0)  ").unwrap()), "#808080");
+        // Alpha, as a number or a percentage.
+        assert_eq!(hex(parse_color("oklch(1 0 0 / 0.5)").unwrap()), "#ffffff80");
+        assert_eq!(hex(parse_color("oklch(1 0 0 / 50%)").unwrap()), "#ffffff80");
+        assert_eq!(hex(parse_color("oklch(0 0 0/0)").unwrap()), "#00000000");
+        // Out of gamut: chroma shrinks, lightness and hue stay; every channel in range.
+        let vivid = parse_color("oklch(0.7 0.5 150)").unwrap().to_rgb();
+        assert!(vivid.g > vivid.r && vivid.g > vivid.b && [vivid.r, vivid.g, vivid.b].iter().all(|x| (0. ..=1.).contains(x)));
+        assert_eq!(hex(parse_color("oklch(1.4 0 0)").unwrap()), "#ffffff", "L clamps");
+        for bad in ["oklch(", "oklch()", "oklch(1 0)", "oklch(1 0 0", "oklch(1 0 0 0)", "oklch(a b c)", "oklch(1 0 0 / )", "oklch(1 0 0 / x)", "okl(1 0 0)", "oklch(1 0 NaN)"] {
+            assert!(parse_color(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn shadows_and_new_style_keys_parse() {
+        let text = r#"{ "style": {
+            "panel_shadow": "soft", "raised_shadow": { "x": 4, "y": -2 }, "panel_border": 2, "border_width": 3,
+            "font_display": "Space Grotesk", "font_label": "Chakra Petch", "label_caps": true
+        } }"#;
+        let (theme, problems) = from_text("bold", text, true);
+        assert!(problems.is_empty(), "{problems:?}");
+        let s = theme.style;
+        assert_eq!((s.panel_shadow, s.raised_shadow), (Shadow::Soft, Shadow::Hard { x: 4., y: -2. }));
+        assert_eq!((s.panel_border, s.border_width), (2., 3.));
+        assert_eq!((s.font_display, s.font_label, s.label_caps), ("Space Grotesk", "Chakra Petch", true));
+        for bad in [r#""hard""#, "true", r#"{ "x": 1 }"#, r#"{ "x": 1, "y": 2, "blur": 3 }"#, r#"{ "x": "1", "y": 2 }"#] {
+            let (theme, problems) = from_text("bad", &format!(r#"{{ "style": {{ "panel_shadow": {bad} }} }}"#), true);
+            assert!(problems.len() == 1 && problems[0].contains("style.panel_shadow"), "{bad}: {problems:?}");
+            assert_eq!(theme.style.panel_shadow, Style::solid().panel_shadow);
+        }
+    }
+
+    #[test]
+    fn depth_still_reads_as_both_shadows_and_is_deprecated() {
+        for (depth, shadow) in [(true, Shadow::Soft), (false, Shadow::None)] {
+            let (theme, problems) = from_text("old", &format!(r#"{{ "extends": "glass", "style": {{ "depth": {depth} }} }}"#), true);
+            assert_eq!((theme.style.panel_shadow, theme.style.raised_shadow), (shadow, shadow));
+            assert!(problems.len() == 1 && problems[0].contains("style.depth: deprecated"), "{problems:?}");
+        }
+        // The keys it stood for win, whatever the order.
+        let (theme, _) = from_text("old", r#"{ "style": { "raised_shadow": { "x": 2, "y": 2 }, "depth": true } }"#, true);
+        assert_eq!((theme.style.panel_shadow, theme.style.raised_shadow), (Shadow::Soft, Shadow::Hard { x: 2., y: 2. }));
+        let (_, problems) = from_text("old", r#"{ "style": { "depth": 1 } }"#, true);
+        assert!(problems.len() == 1 && problems[0].contains("style.depth"), "{problems:?}");
+    }
+
     #[test]
     fn a_file_overrides_only_what_it_names() {
         let text = r##"{
             // A comment, and a trailing comma.
             "extends": "glass",
-            "style": { "panel_radius": 6, "depth": false, "font_ui": "IBM Plex Sans", },
+            "style": { "panel_radius": 6, "panel_shadow": "none", "font_ui": "IBM Plex Sans", },
             "dark": { "accent": "#7aa2f7", "syntax": { "keyword": "#bb9af7" }, "ansi": ["#15161e"] },
             "light": { "accent": "#2e7de9" },
         }"##;
@@ -621,7 +842,8 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let glass = Theme::glass(true);
         assert_eq!(dark.style.panel_radius, 6.);
-        assert!(!dark.style.depth && dark.style.translucent, "unnamed style keys stay glass's");
+        assert_eq!(dark.style.panel_shadow, Shadow::None);
+        assert!(dark.style.raised_shadow == Shadow::Soft && dark.style.translucent, "unnamed style keys stay glass's");
         assert_eq!(dark.style.font_ui, "IBM Plex Sans");
         assert_eq!(dark.style.font_code, glass.style.font_code);
         assert!(close(dark.accent, parse_color("#7aa2f7").unwrap()));
