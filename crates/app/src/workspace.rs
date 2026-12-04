@@ -1277,7 +1277,7 @@ impl Workspace {
             Some(menus::MenuTarget::Tab(tab) | menus::MenuTarget::Editor(tab) | menus::MenuTarget::Text(tab)) => Some(*tab),
             Some(menus::MenuTarget::Strip(pane)) => self.layout.panes.get(pane)?.active_tab(),
             Some(menus::MenuTarget::Entry { .. }) => None,
-            None => self.layout.panes[&self.layout.active_center].active_tab(),
+            Some(menus::MenuTarget::Status(_)) | None => self.layout.panes[&self.layout.active_center].active_tab(),
         }
     }
 

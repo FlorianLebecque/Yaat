@@ -7,7 +7,7 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, ElementId, IntoElement, Pixels, Point,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, ElementId, IntoElement, Pixels, Point,
     SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
@@ -57,10 +57,20 @@ pub struct Menu {
     pub panel_bounds: PanelBounds,
 }
 
+/// Where a menu opens, in window coordinates.
+#[derive(Clone, Copy, Debug)]
+pub enum At {
+    /// Its top-left corner here: a click, a menu bar title.
+    Point(Point<Pixels>),
+    /// Beside this row of the menu before it, its first row level with it:
+    /// on the right, or on the left when the right has no room.
+    Beside(Bounds<Pixels>),
+}
+
 impl Menu {
-    /// The panel, drawn above everything at `anchor` (window coordinates),
-    /// flipped or shifted to stay on screen. `closing` plays it out.
-    pub fn render(self, theme: &Theme, anchor: Point<Pixels>, closing: bool) -> AnyElement {
+    /// The panel, drawn above everything at `at`, shifted to stay on
+    /// screen. `closing` plays it out.
+    pub fn render(self, theme: &Theme, at: At, closing: bool) -> AnyElement {
         let t = *theme;
         let inset = t.style.row_inset;
         let mut ix = 0;
@@ -101,7 +111,12 @@ impl Menu {
                     d.opacity(shown).mt(px(-4. * (1. - shown)))
                 },
             );
-        deferred(anchored().position(anchor).snap_to_window_with_margin(px(MARGIN)).child(panel))
+        let placed = match at {
+            At::Point(p) => anchored().position(p),
+            // Lifted by the menu's inset and border: its first row lines up with the parent's.
+            At::Beside(row) => anchored().attach(row, Anchor::TopRight).offset(point(px(space::S6), -px(space::S4 + 1.))),
+        };
+        deferred(placed.snap_to_window_with_margin(px(MARGIN)).child(panel))
             .with_priority(2)
             .into_any_element()
     }

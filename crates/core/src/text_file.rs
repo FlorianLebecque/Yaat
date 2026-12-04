@@ -4,6 +4,8 @@
 
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 
+use crate::buffer::Change;
+
 /// How a file's text is stored on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
@@ -73,6 +75,15 @@ pub fn decode(bytes: &[u8], fallback: &'static Encoding) -> Result<(String, Form
     }
 }
 
+/// The text of `bytes` read as `encoding` (Reopen with Encoding): a BOM of
+/// that encoding is skipped and kept.
+pub fn decode_with(bytes: &[u8], encoding: &'static Encoding) -> Result<(String, Format), NotText> {
+    match Encoding::for_bom(bytes) {
+        Some((e, bom_len)) if e == encoding => decode_as(&bytes[bom_len..], Format { encoding, bom: true }),
+        _ => decode_as(bytes, Format { encoding, bom: false }),
+    }
+}
+
 /// The text of `bytes` (without their BOM) in `format`'s encoding.
 pub fn decode_as(bytes: &[u8], format: Format) -> Result<(String, Format), NotText> {
     let (text, had_errors) = format.encoding.decode_without_bom_handling(bytes);
@@ -120,13 +131,19 @@ pub fn line_ending(text: &str) -> LineEnding {
     if crlf * 2 > lines { LineEnding::Crlf } else { LineEnding::Lf }
 }
 
-/// `text` with every line break made `ending`.
-pub fn with_line_ending(text: &str, ending: LineEnding) -> String {
-    let lf = text.replace("\r\n", "\n");
-    match ending {
-        LineEnding::Lf => lf,
-        LineEnding::Crlf => lf.replace('\n', "\r\n"),
-    }
+/// The changes that make every line break of `text` `ending`: a `\r` added
+/// or removed before each `\n`, so carets and the rest of the text stay put.
+pub fn line_ending_changes(text: &str, ending: LineEnding) -> Vec<Change> {
+    text.match_indices('\n')
+        .filter_map(|(at, _)| {
+            let crlf = text[..at].ends_with('\r');
+            match ending {
+                LineEnding::Lf if crlf => Some(Change::delete(at - 1..at)),
+                LineEnding::Crlf if !crlf => Some(Change::insert(at, "\r")),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// The encoding a label names (`utf-8`, `latin1`, `windows-1252`, `shift_jis`).
@@ -155,6 +172,8 @@ mod tests {
         assert_eq!(format.encoding, WINDOWS_1252);
         assert_eq!(encode(&text, format).unwrap(), bytes);
         assert_eq!(decode(bytes, UTF_8), Err(NotText::Invalid(UTF_8)));
+        assert_eq!(decode_with("café".as_bytes(), WINDOWS_1252).unwrap().0, "caf\u{c3}\u{a9}", "reopened as another");
+        assert_eq!(decode_with(b"\xEF\xBB\xBFhi", UTF_8).unwrap(), ("hi".into(), Format { encoding: UTF_8, bom: true }));
     }
 
     #[test]
@@ -177,7 +196,8 @@ mod tests {
         assert_eq!(line_ending("a\r\nb\r\nc\n"), LineEnding::Crlf);
         assert_eq!(line_ending("a\nb\r\nc\n"), LineEnding::Lf);
         assert_eq!(line_ending("a"), LineEnding::Lf);
-        assert_eq!(with_line_ending("a\r\nb\nc", LineEnding::Crlf), "a\r\nb\r\nc");
-        assert_eq!(with_line_ending("a\r\nb\n", LineEnding::Lf), "a\nb\n");
+        let ranges = |text: &str, e| line_ending_changes(text, e).into_iter().map(|c| (c.range, c.text)).collect::<Vec<_>>();
+        assert_eq!(ranges("a\r\nb\nc", LineEnding::Crlf), vec![(4..4, "\r".to_string())]);
+        assert_eq!(ranges("a\r\nb\n", LineEnding::Lf), vec![(1..2, String::new())]);
     }
 }

@@ -6,6 +6,7 @@ mod appearance;
 mod buffers;
 mod c4_view;
 mod editor;
+mod encoding;
 mod file_tree;
 mod git_status;
 mod graph_paint;
@@ -72,7 +73,7 @@ fn main() {
         }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git_status::GitModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git_status::GitModule, &encoding::EncodingModule],
             settings::user_path().as_deref(),
             cx,
         );

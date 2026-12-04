@@ -23,8 +23,8 @@ use crate::registry::{self, MenuEntry, Registry, ShownItem, Unavailable};
 /// One open menu: the root, or a submenu of the level before it.
 pub struct Level {
     menu: SharedString,
-    /// Top-left corner, in window coordinates.
-    anchor: Point<Pixels>,
+    /// Where it opens.
+    at: menu::At,
     highlighted: Option<usize>,
     rows: RowBounds,
     /// Where the panel was drawn: the target of menu aim.
@@ -53,6 +53,8 @@ pub enum MenuTarget {
     Entry { path: PathBuf, is_dir: bool },
     /// Selectable text (an agent transcript, a Markdown preview), in the tab shown.
     Text(TabId),
+    /// A status bar item, by the menu it opens; it acts on the file shown.
+    Status(&'static str),
 }
 
 impl MenuTarget {
@@ -64,6 +66,7 @@ impl MenuTarget {
             MenuTarget::Editor(_) => "editor",
             MenuTarget::Entry { .. } => "file_tree.entry",
             MenuTarget::Text(_) => "text",
+            MenuTarget::Status(menu) => menu,
         }
     }
 }
@@ -108,10 +111,10 @@ impl MenuState {
         self.generation
     }
 
-    fn level(&mut self, menu: SharedString, anchor: Point<Pixels>, unavailable: Unavailable) -> Level {
+    fn level(&mut self, menu: SharedString, at: menu::At, unavailable: Unavailable) -> Level {
         let rows = Rc::new(RefCell::new(HashMap::new()));
         let panel = Default::default();
-        Level { menu, anchor, highlighted: None, rows, panel, unavailable, generation: self.next() }
+        Level { menu, at, highlighted: None, rows, panel, unavailable, generation: self.next() }
     }
 }
 
@@ -152,7 +155,7 @@ impl Workspace {
         if self.menus.open.is_some() {
             self.close_menus(None, cx);
         }
-        let level = self.menus.level(entry.menu.clone(), anchor, Unavailable::Disable);
+        let level = self.menus.level(entry.menu.clone(), menu::At::Point(anchor), Unavailable::Disable);
         self.menus.open = Some(OpenMenus { source: MenuSource::Bar(index), levels: vec![level], chosen: None });
         cx.notify();
     }
@@ -170,9 +173,14 @@ impl Workspace {
             self.menus.target = None;
             return;
         }
-        let level = self.menus.level(menu, position, Unavailable::Hide);
+        let level = self.menus.level(menu, menu::At::Point(position), Unavailable::Hide);
         self.menus.open = Some(OpenMenus { source: MenuSource::Context, levels: vec![level], chosen: None });
         cx.notify();
+    }
+
+    /// Opens a status item's menu where the pointer is (the bar's click).
+    pub(crate) fn open_status_menu(&mut self, menu: &'static str, window: &Window, cx: &mut Context<Self>) {
+        self.open_context_menu(MenuTarget::Status(menu), window.mouse_position(), cx);
     }
 
     /// Closes every open menu, playing them out; `chosen` stays lit.
@@ -255,10 +263,8 @@ impl Workspace {
         }
         open.levels.truncate(level + 1);
         if let (Some(menu), Some(b)) = (submenu, bounds) {
-            // Lifted by the menu's inset and border: its first row lines up with this one.
-            let anchor = point(b.right() + px(space::S6), b.top() - px(space::S4 + 1.));
             let unavailable = open.levels[level].unavailable;
-            let next = self.menus.level(menu, anchor, unavailable);
+            let next = self.menus.level(menu, menu::At::Beside(b), unavailable);
             self.menus.open.as_mut().unwrap().levels.push(next);
         }
         cx.notify();
@@ -495,6 +501,6 @@ impl Workspace {
             row_bounds: level.rows.clone(),
             panel_bounds: level.panel.clone(),
         }
-        .render(&self.theme, level.anchor, closing)
+        .render(&self.theme, level.at, closing)
     }
 }

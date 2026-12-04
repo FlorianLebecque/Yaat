@@ -538,6 +538,10 @@ impl Editor {
         self
     }
 
+    pub fn buffer(&self) -> &Entity<FileBuffer> {
+        &self.buffer
+    }
+
     pub fn text(&self, cx: &App) -> String {
         self.buffer.read(cx).buffer.text()
     }
