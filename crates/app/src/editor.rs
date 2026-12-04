@@ -128,7 +128,13 @@ impl Module for EditorModule {
         edit_command(r, "edit.newline", "New Line", "enter", |e, _, cx| e.enter(cx));
         edit_command(r, "edit.newline_always", "New Line", "shift-enter", |e, _, cx| e.newline(cx));
         edit_command(r, "edit.cancel", "Cancel", "escape", |e, _, cx| e.escape(cx));
-        edit_command(r, "edit.tab", "Indent", "tab", |e, _, cx| e.tab(cx));
+        edit_command(r, "edit.tab", "Indent", "tab", |e, window, cx| e.tab(window, cx));
+        // Shift Tab: back to the previous field (files and prompts take no outdent yet).
+        edit_command(r, "edit.tab_back", "Previous Field", "shift-tab", |e, window, cx| {
+            if e.mode == Mode::Field {
+                window.focus_prev(cx);
+            }
+        });
         edit_command(r, "edit.copy", "Copy", "ctrl-c", |e, _, cx| e.copy(false, cx));
         edit_command(r, "edit.cut", "Cut", "ctrl-x", |e, _, cx| e.copy(true, cx));
         edit_command(r, "edit.paste", "Paste", "ctrl-v", |e, _, cx| e.paste(cx));
@@ -177,11 +183,23 @@ pub enum Mode {
     /// The agent prompt: no gutter, UI font, grows up to `PROMPT_MAX_ROWS`,
     /// Enter sends (Shift Enter is a new line).
     Prompt,
+    /// A one-line field (a setting): no gutter, UI font, one row that scrolls
+    /// sideways; pasted line breaks become spaces, Enter commits, Escape
+    /// puts the value back, Tab moves to the next field.
+    Field,
 }
 
 const PROMPT_MAX_ROWS: usize = 8;
 /// Room kept right of a prompt's wrapped text for the caret.
 const CARET_ROOM: f32 = 4.;
+/// Room kept beside a caret scrolled into view sideways, in font sizes
+/// (about three characters).
+const SIDE_MARGIN: f32 = 2.;
+/// The sideways scrollbar: its height (what the pointer can grab), the
+/// thumb's inset in it, and the thumb's shortest length.
+const SCROLLBAR_H: f32 = 10.;
+const SCROLLBAR_INSET: f32 = 2.;
+const THUMB_MIN: f32 = 24.;
 /// Width of the beam caret, shared with the terminal so both draw the same.
 pub(crate) const CARET_W: f32 = 1.5;
 /// Height of a hunk bar's Keep/Revert buttons, sized to sit inside a text line.
@@ -189,9 +207,9 @@ const HUNK_BUTTON_H: f32 = 18.;
 
 /// What a prompt asks of whoever holds it.
 pub enum EditorEvent {
-    /// Enter: send the text.
+    /// Enter: send the text (a field: commit it).
     Submit,
-    /// Escape.
+    /// Escape (a field: put the value back).
     Cancel,
     /// A prompt was pasted an image, for its owner to attach.
     PasteImage(gpui::Image),
@@ -252,6 +270,20 @@ fn file_uri_path(uri: &str) -> Option<std::path::PathBuf> {
 fn file_uris_decode() {
     assert_eq!(file_uri_path("file:///tmp/a%20b.png"), Some("/tmp/a b.png".into()));
     assert_eq!(file_uri_path("/tmp/x"), None);
+}
+
+/// Text for a one-line field: each line break becomes a space.
+fn one_line(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['\n', '\r']) {
+        return text.into();
+    }
+    text.replace("\r\n", " ").replace(['\n', '\r'], " ").into()
+}
+
+#[test]
+fn line_breaks_become_spaces_in_a_field() {
+    assert_eq!(one_line("a\nb\r\nc\rd"), "a b c d");
+    assert!(matches!(one_line("plain"), std::borrow::Cow::Borrowed("plain")));
 }
 
 fn to_utf16(text: &str, byte: usize) -> usize {
@@ -317,6 +349,16 @@ pub struct Editor {
     /// The buffer version the spans were parsed from.
     parsed_version: Option<u64>,
     scroll: SmoothScroll,
+    /// Sideways, across lines longer than the view; never in a wrapped prompt.
+    hscroll: SmoothScroll,
+    /// The widest line drawn since the text last changed; bounds `hscroll`.
+    widest: f32,
+    /// The text changed: `widest` is taken from the next frame alone.
+    remeasure: bool,
+    /// A buffer offset to scroll into view sideways at the next render.
+    reveal_x: Option<usize>,
+    /// The scrollbar's thumb is being dragged, held this far from its left end.
+    thumb_grab: Option<f32>,
     /// Row height, from settings.
     line_h: f32,
     /// The file's language id, for per-language settings.
@@ -338,6 +380,14 @@ impl Editor {
         editor
     }
 
+    /// An empty one-line field on a scratch buffer, a stop for Tab.
+    pub fn new_field(theme: Theme, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self::new_prompt(theme, cx);
+        editor.mode = Mode::Field;
+        editor.focus = cx.focus_handle().tab_stop(true);
+        editor
+    }
+
     pub fn text(&self, cx: &App) -> String {
         self.buffer.read(cx).buffer.text()
     }
@@ -348,17 +398,20 @@ impl Editor {
         self.delete(Delete::Back, cx);
     }
 
-    /// Enter: a prompt sends, a file gets a new line.
+    /// Enter: a prompt sends, a field commits, a file gets a new line.
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         match self.mode {
-            Mode::Prompt => cx.emit(EditorEvent::Submit),
+            Mode::Prompt | Mode::Field => cx.emit(EditorEvent::Submit),
             Mode::File => self.newline(cx),
         }
     }
 
-    /// Escape: collapses a selection, else tells a prompt's owner.
+    /// Escape: collapses a selection, else tells a prompt's owner. A field's
+    /// owner is told at once, to put its value back.
     pub fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.edit.selections().len() > 1 || !self.edit.primary().is_empty() {
+        if self.mode == Mode::Field {
+            cx.emit(EditorEvent::Cancel);
+        } else if self.edit.selections().len() > 1 || !self.edit.primary().is_empty() {
             let head = self.edit.primary().head;
             self.edit.set_selections(&self.buffer.read(cx).buffer, vec![Selection::caret(head)]);
             cx.notify();
@@ -394,6 +447,11 @@ impl Editor {
             spans: Vec::new(),
             parsed_version: None,
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
+            hscroll: SmoothScroll::free(defaults.font_size),
+            widest: 0.,
+            remeasure: false,
+            reveal_x: None,
+            thumb_grab: None,
             line_h: EditorSettings::default().line_height,
             language: None,
             theme,
@@ -423,6 +481,8 @@ impl Editor {
     }
 
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = if self.mode == Mode::Field { one_line(text) } else { text.into() };
+        let text = text.as_ref();
         let buffer = self.buffer.clone();
         buffer.update(cx, |f, cx| {
             if let Err(e) = self.edit.insert(&mut f.buffer, Author::User, text) {
@@ -550,6 +610,9 @@ impl Editor {
 
     /// Enter: a new line indented like the current one.
     pub fn newline(&mut self, cx: &mut Context<Self>) {
+        if self.mode == Mode::Field {
+            return;
+        }
         let b = &self.buffer.read(cx).buffer;
         let start = b.line_start(b.line_of(self.edit.primary().head));
         let indent: String = b
@@ -560,8 +623,12 @@ impl Editor {
         self.insert(&format!("\n{indent}"), cx);
     }
 
-    /// Tab: indents with what the line already uses (a tab, else four spaces).
-    pub fn tab(&mut self, cx: &mut Context<Self>) {
+    /// Tab: indents with what the line already uses (a tab, else four
+    /// spaces). In a field it moves to the next field.
+    pub fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Field {
+            return window.focus_next(cx);
+        }
         let b = &self.buffer.read(cx).buffer;
         let start = b.line_start(b.line_of(self.edit.primary().head));
         let unit = if b.char_at(start) == Some('\t') { "\t" } else { "    " };
@@ -600,6 +667,8 @@ impl Editor {
         }
         rows.extend((next_line..lines.len()).map(|ix| line(ix, false)));
         self.hunks = hunks;
+        // Measured again from what the next frame draws.
+        self.remeasure = true;
         self.language = Language::for_path(&file.path).map(Language::id);
         self.set_rows(rows, cx);
 
@@ -710,6 +779,7 @@ impl Editor {
         let hidden = match self.mode {
             Mode::File => self.rows.len().saturating_sub(1),
             Mode::Prompt => self.rows.len().saturating_sub(PROMPT_MAX_ROWS),
+            Mode::Field => 0,
         };
         self.scroll.set_max(hidden as f32 * self.line_h);
     }
@@ -749,10 +819,25 @@ impl Editor {
         (row, x)
     }
 
+    /// Long lines run past the edge and scroll sideways; a prompt wraps them.
+    fn scrolls_x(&self) -> bool {
+        self.mode != Mode::Prompt
+    }
+
+    /// How far the text is scrolled sideways.
+    fn x_offset(&self) -> f32 {
+        if self.scrolls_x() { self.hscroll.offset() } else { 0. }
+    }
+
+    /// How wide the text shows, right of the gutter.
+    fn text_w(&self) -> f32 {
+        self.area.get().size.width.as_f32() - self.gutter_w()
+    }
+
     fn gutter_w(&self) -> f32 {
         match self.mode {
             Mode::File => 9. * (self.lines.len().max(1).ilog10() as f32 + 1.) + 28.,
-            Mode::Prompt => 0.,
+            Mode::Prompt | Mode::Field => 0.,
         }
     }
 
@@ -761,6 +846,8 @@ impl Editor {
         match self.mode {
             Mode::File => metrics::GAP,
             Mode::Prompt => 8.,
+            // Its owner pads the box.
+            Mode::Field => 0.,
         }
     }
 
@@ -794,7 +881,7 @@ impl Editor {
         let b = &self.buffer.read(cx).buffer;
         let Some(text) = self.lines.get(line) else { return 0 };
         let piece = SharedString::from(text[start..end.min(text.len())].to_string());
-        let x = (position.x - area.origin.x).as_f32() - self.gutter_w();
+        let x = (position.x - area.origin.x).as_f32() - self.gutter_w() + self.x_offset();
         let column = if piece.is_empty() { 0 } else { self.shape(&piece, window).closest_index_for_x(px(x.max(0.))) };
         // A click past a wrapped row's end lands before the wrap, not on the next row.
         let wrapped = end < text.len();
@@ -827,7 +914,44 @@ impl Editor {
         cx.notify();
     }
 
+    /// The scrollbar's thumb length and how far it travels, while lines run
+    /// past the edge of a file.
+    fn thumb(&self) -> Option<(f32, f32)> {
+        let (text_w, max) = (self.text_w(), self.hscroll.max());
+        if self.mode != Mode::File || max <= 0. || text_w <= 0. {
+            return None;
+        }
+        let w = (text_w * text_w / (text_w + max)).max(THUMB_MIN).min(text_w);
+        Some((w, text_w - w))
+    }
+
+    /// Moves the dragged thumb's grab point to the pointer's `x` (window).
+    fn drag_thumb(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let (Some(grab), Some((_, travel))) = (self.thumb_grab, self.thumb()) else { return };
+        let left = (x - self.area.get().origin.x).as_f32() - self.gutter_w() - grab;
+        self.hscroll.jump_to(left / travel.max(1.) * self.hscroll.max());
+        cx.notify();
+    }
+
+    fn on_thumb_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((w, travel)) = self.thumb() else { return };
+        let x = (e.position.x - self.area.get().origin.x).as_f32() - self.gutter_w();
+        let left = self.hscroll.offset() / self.hscroll.max() * travel;
+        // On the thumb it drags from there; on the track it jumps under the pointer first.
+        self.thumb_grab = Some(if (left..left + w).contains(&x) { x - left } else { w / 2. });
+        self.drag_thumb(e.position.x, cx);
+        cx.stop_propagation();
+    }
+
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thumb_grab.is_some() {
+            if e.pressed_button == Some(MouseButton::Left) {
+                self.drag_thumb(e.position.x, cx);
+            } else {
+                self.thumb_grab = None;
+            }
+            return;
+        }
         if !self.dragging || e.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
             return;
@@ -850,6 +974,9 @@ impl Editor {
         if line >= self.line_rows.len() {
             return;
         }
+        if self.scrolls_x() {
+            self.reveal_x = Some(at);
+        }
         let (row, _) = self.row_of(line, at - b.line_start(line));
         let height = self.area.get().size.height.as_f32() - 2. * self.pad();
         if height > 0. {
@@ -858,12 +985,19 @@ impl Editor {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let dy = -event.delta.pixel_delta(px(self.line_h)).y.as_f32();
+        let delta = event.delta.pixel_delta(px(self.line_h));
+        let (dx, dy) = (-delta.x.as_f32(), -delta.y.as_f32());
         if dy != 0. {
             self.scroll.scroll_by(dy, event.delta.precise(), Instant::now());
         }
+        // Sideways: a touchpad's horizontal swipe, or Shift with a wheel
+        // (the platform turns it into horizontal deltas).
+        if dx != 0. && self.scrolls_x() {
+            self.hscroll.scroll_by(dx, event.delta.precise(), Instant::now());
+        }
         if event.touch_phase == TouchPhase::Ended {
             self.scroll.settle();
+            self.hscroll.settle();
         }
         cx.notify();
     }
@@ -942,6 +1076,30 @@ impl Render for Editor {
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
         let scale = window.scale_factor();
         let offset = (self.scroll.offset() * scale).round() / scale;
+        // A caret asked to be shown sideways: its x needs the window, so here.
+        let mut revealed_x = 0f32;
+        if let Some(at) = self.reveal_x.filter(|_| self.text_w() > 0.) {
+            self.reveal_x = None;
+            let b = &self.buffer.read(cx).buffer;
+            let at = at.min(b.len());
+            let line = b.line_of(at).min(self.lines.len().saturating_sub(1));
+            let (_, x) = self.place(line, at - b.line_start(line), window);
+            let text_w = self.text_w();
+            // Its line may not have been drawn yet (a jump to a far line).
+            revealed_x = x;
+            self.widest = self.widest.max(x);
+            self.hscroll.set_max((self.widest + CARET_ROOM - text_w).max(0.));
+            let margin = (self.font_size * SIDE_MARGIN).min(text_w / 4.);
+            self.hscroll.reveal_range(x - margin, x + CARET_W + margin, text_w, now);
+        }
+        if self.hscroll.tick(now) {
+            if cx.reduce_motion() {
+                self.hscroll.finish();
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        let offset_x = if self.scrolls_x() { (self.hscroll.offset() * scale).round() / scale } else { 0. };
         let pad = self.pad();
         let changed_bg = Hsla { a: 0.10, ..t.origin.agent };
         let focused = self.focus.is_focused(window);
@@ -1024,6 +1182,10 @@ impl Render for Editor {
             })
             .collect();
 
+        // Text right of the gutter, clipped to it and moved by the sideways
+        // scroll; the gutter stays put.
+        let scrolled = |text: gpui::Div| div().flex_1().min_w_0().h_full().overflow_hidden().child(text.left(px(-offset_x)));
+        let mut widest = 0f32;
         let rows: Vec<gpui::Div> = (first..last)
             .map(|r| {
                 let dy = fx.row_offset(r);
@@ -1086,6 +1248,7 @@ impl Render for Editor {
                             .filter_map(|(r, shown)| Some((clip(r)?, shown)))
                             .collect();
                         let (shaped, colors) = self.shape_styled(&text, &highlights, window);
+                        widest = widest.max(shaped.width.as_f32());
                         let line_ix = *ix;
                         let shift = |i: usize| if whole { fx.shift_x(line_ix, i) } else { 0. };
                         let x = |i: usize| shaped.x_for_index(i).as_f32() + shift(i);
@@ -1094,7 +1257,7 @@ impl Render for Editor {
                         let past_w = self.font_size * 0.3;
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
                             .child(gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }))
-                            .child(
+                            .child(scrolled(
                                 div()
                                     .relative()
                                     .h_full()
@@ -1113,18 +1276,34 @@ impl Render for Editor {
                                         div().absolute().top(px(0.)).bottom(px(0.)).left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
                                     .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
-                            )
+                            ))
                     }
                     Row::Removed(text) => row
                         .border_l_2()
                         .border_color(t.hairline)
                         .child(gutter(String::new()))
-                        .child(div().text_color(t.text_faint).line_through().whitespace_nowrap().child(text.clone())),
+                        .child(scrolled(
+                            div().relative().h_full().flex().items_center().text_color(t.text_faint).line_through().whitespace_nowrap().child(text.clone()),
+                        )),
                     Row::Bar(hi) => row.child(div().w(gutter_w).flex_none()).child(self.render_bar(*hi, cx)),
                 }
             })
             .collect();
+        // Sideways, as far as the widest line drawn lets the caret past its end.
+        if std::mem::take(&mut self.remeasure) {
+            self.widest = widest.max(revealed_x);
+        } else if widest > self.widest {
+            self.widest = widest;
+        }
+        let max_x = if self.scrolls_x() { (self.widest + CARET_ROOM - self.text_w()).max(0.) } else { 0. };
+        self.hscroll.set_max(max_x);
+        if self.hscroll.offset() != offset_x && offset_x > max_x {
+            // The text got narrower under the view: draw it again, in bounds.
+            window.request_animation_frame();
+        }
 
+        let thumb = self.thumb().map(|(w, travel)| (w, self.hscroll.offset() / self.hscroll.max() * travel));
+        let dragging_thumb = self.thumb_grab.is_some();
         let in_review = !self.hunks.is_empty();
         let area = self.area.clone();
         let focus = self.focus.clone();
@@ -1140,6 +1319,7 @@ impl Render for Editor {
                     let rows = self.rows.len().clamp(1, PROMPT_MAX_ROWS) as f32;
                     d.w_full().h(px(rows * line_h + 2. * pad))
                 }
+                Mode::Field => d.w_full().h(px(line_h + 2. * pad)),
             })
             .flex()
             .flex_col()
@@ -1156,8 +1336,8 @@ impl Render for Editor {
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
                     // Records where the lines area is, for hit tests.
                     .child(
                         canvas(
@@ -1190,7 +1370,7 @@ impl Render for Editor {
                                     .overflow_hidden()
                                     .children(g.lines.iter().map(|(l, fades)| {
                                         let colors = vec![(l.len(), t.text_muted)];
-                                        div().h(px(line_h)).flex().items_center().child(motion_line(
+                                        div().h(px(line_h)).relative().left(px(-offset_x)).flex().items_center().child(motion_line(
                                             l.clone(),
                                             colors,
                                             fades.clone(),
@@ -1221,18 +1401,43 @@ impl Render for Editor {
                                 ),
                         )
                     })
-                    // Carets, over the text. Static between moves: the design has no looping motion.
-                    .children(self.carets.iter().map(|g| {
-                        let row = (g[1].target / line_h) as usize;
-                        let border = if matches!(self.rows.get(row), Some(Row::Line { changed: true, .. })) { 2. } else { 0. };
+                    // Carets, over the text, clipped beside the gutter. Static
+                    // between moves: the design has no looping motion.
+                    .child(div().absolute().top(px(0.)).bottom(px(0.)).left(gutter_w).right(px(0.)).overflow_hidden().children(
+                        self.carets.iter().map(|g| {
+                            let row = (g[1].target / line_h) as usize;
+                            let border = if matches!(self.rows.get(row), Some(Row::Line { changed: true, .. })) { 2. } else { 0. };
+                            div()
+                                .absolute()
+                                .top(px(pad + g[1].value - offset + line_h * 0.15))
+                                .h(px(line_h * 0.7))
+                                // Never past the clipped left edge: a caret at column 0 of a prompt stays whole.
+                                .left(px((border + g[0].value - 0.75).max(0.) - offset_x))
+                                .w(px(CARET_W))
+                                .bg(t.accent)
+                        }),
+                    ))
+                    // The sideways scrollbar, over the bottom of the text.
+                    .children(thumb.map(|(w, left)| {
                         div()
+                            .id("editor-hbar")
                             .absolute()
-                            .top(px(pad + g[1].value - offset + line_h * 0.15))
-                            .h(px(line_h * 0.7))
-                            // Never past the clipped left edge: a caret at column 0 of a prompt stays whole.
-                            .left(gutter_w + px((border + g[0].value - 0.75).max(0.)))
-                            .w(px(CARET_W))
-                            .bg(t.accent)
+                            .left(gutter_w)
+                            .right(px(0.))
+                            .bottom(px(0.))
+                            .h(px(SCROLLBAR_H))
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_thumb_down))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(SCROLLBAR_INSET))
+                                    .bottom(px(SCROLLBAR_INSET))
+                                    .left(px(left))
+                                    .w(px(w))
+                                    .rounded_full()
+                                    .bg(if dragging_thumb { t.text_muted.opacity(0.6) } else { t.text_faint.opacity(0.5) })
+                                    .hover(|d| d.bg(t.text_muted.opacity(0.6))),
+                            )
                     })),
             )
             .when(in_review, |d| {
@@ -1697,7 +1902,7 @@ impl EntityInputHandler for Editor {
         let area = self.area.get();
         let y = self.pad() + row as f32 * self.line_h - self.scroll.offset();
         Some(Bounds::new(
-            area.origin + point(px(self.gutter_w() + x), px(y)),
+            area.origin + point(px(self.gutter_w() + x - self.x_offset()), px(y)),
             size(px(CARET_W), px(self.line_h)),
         ))
     }

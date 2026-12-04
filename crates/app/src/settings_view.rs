@@ -58,11 +58,12 @@ const NUMBER_W: f32 = 52.;
 /// A changed row's flash, in the user's tint.
 const FLASH: std::time::Duration = std::time::Duration::from_millis(700);
 
-/// A text or list field's input, and the value it was last filled from.
+/// A text, list or number field's input, and the value it was last filled from.
 struct Input {
     editor: Entity<Editor>,
     shown: Value,
     _sub: Subscription,
+    _blur: Subscription,
 }
 
 pub struct SettingsView {
@@ -143,53 +144,69 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// A text field's text after Enter, as the value to save.
+    /// A field's text as the value to save, on Enter or when it loses focus.
+    /// Unchanged text saves nothing; a number that does not read puts the
+    /// shown value back.
     fn commit(&mut self, ns: &'static str, key: &'static str, cx: &mut Context<Self>) {
         let Some(input) = self.inputs.get(&(ns, key)) else { return };
         let text = input.editor.read(cx).text(cx);
-        let list = matches!(field(cx, ns, key).map(|f| &f.kind), Some(Kind::List));
-        let value = if list {
-            Some(Value::Array(
+        let shown = input.shown.clone();
+        let value = match field(cx, ns, key).map(|f| &f.kind) {
+            Some(Kind::List) => Some(Value::Array(
                 text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| Value::String(s.into())).collect(),
-            ))
-        } else {
-            Some(text.trim()).filter(|s| !s.is_empty()).map(|s| Value::String(s.into()))
+            )),
+            Some(Kind::Number { min, max, .. }) if !text.trim().is_empty() => {
+                match text.trim().parse::<f64>().ok().filter(|n| n.is_finite()) {
+                    Some(n) => serde_json::Number::from_f64(n.clamp(*min, *max)).map(Value::Number),
+                    None => return self.show(ns, key, shown, cx),
+                }
+            }
+            _ => Some(text.trim()).filter(|s| !s.is_empty()).map(|s| Value::String(s.into())),
         };
+        let new = value.clone().unwrap_or(Value::Null);
+        if same(&new, &shown) {
+            return;
+        }
+        // Shows what is saved (a number clamped to its range).
+        self.show(ns, key, new, cx);
         self.write(ns, key, value, cx);
     }
 
-    /// The input for a text or list field, kept showing the file's value
-    /// unless it has focus.
-    fn input(&mut self, ns: &'static str, key: &'static str, value: &Value, window: &Window, cx: &mut Context<Self>) -> Entity<Editor> {
+    /// Fills a field with `value`, as the value it shows.
+    fn show(&mut self, ns: &'static str, key: &'static str, value: Value, cx: &mut Context<Self>) {
+        let Some(input) = self.inputs.get_mut(&(ns, key)) else { return };
+        let text = text_of(&value);
+        input.shown = value;
+        if input.editor.read(cx).text(cx) != text {
+            input.editor.update(cx, |e, cx| {
+                e.clear(cx);
+                e.insert(&text, cx);
+            });
+        }
+    }
+
+    /// The field for a text, list or number setting, kept showing the
+    /// file's value unless it has focus.
+    fn input(&mut self, ns: &'static str, key: &'static str, value: &Value, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
         let theme = self.theme;
-        let input = self.inputs.entry((ns, key)).or_insert_with(|| {
-            let editor = cx.new(|cx| Editor::new_prompt(theme, cx));
+        if !self.inputs.contains_key(&(ns, key)) {
+            let editor = cx.new(|cx| Editor::new_field(theme, cx));
             let sub = cx.subscribe(&editor, move |this, _, event, cx| match event {
                 EditorEvent::Submit => this.commit(ns, key, cx),
                 // Escape: back to the saved value.
                 EditorEvent::Cancel => {
                     let saved = cx.global::<Registry>().settings.layer_value(this.source, ns, key).cloned();
-                    if let Some(input) = this.inputs.get_mut(&(ns, key)) {
-                        input.shown = saved.clone().unwrap_or(Value::Null);
-                        let text = text_of(&input.shown);
-                        input.editor.update(cx, |e, cx| {
-                            e.clear(cx);
-                            e.insert(&text, cx);
-                        });
-                    }
+                    this.show(ns, key, saved.unwrap_or(Value::Null), cx);
                 }
                 _ => {}
             });
-            Input { editor, shown: Value::Bool(false), _sub: sub }
-        });
-        let editor = input.editor.clone();
-        if input.shown != *value && !editor.read(cx).focus_handle().is_focused(window) {
-            input.shown = value.clone();
-            let text = text_of(value);
-            editor.update(cx, |e, cx| {
-                e.clear(cx);
-                e.insert(&text, cx);
-            });
+            // Leaving the field (a click elsewhere, Tab) saves it too.
+            let blur = cx.on_blur(&editor.read(cx).focus_handle(), window, move |this, _, cx| this.commit(ns, key, cx));
+            self.inputs.insert((ns, key), Input { editor, shown: Value::Bool(false), _sub: sub, _blur: blur });
+        }
+        let editor = self.inputs[&(ns, key)].editor.clone();
+        if !same(&self.inputs[&(ns, key)].shown, value) && !editor.read(cx).focus_handle().is_focused(window) {
+            self.show(ns, key, value.clone(), cx);
         }
         editor
     }
@@ -256,7 +273,7 @@ impl SettingsView {
             }))
     }
 
-    fn render_row(&mut self, ns: &'static str, f: &'static Field, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&mut self, ns: &'static str, f: &'static Field, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let store = &cx.global::<Registry>().settings;
         let set = store.layer_value(self.source, ns, f.key).cloned();
@@ -266,7 +283,12 @@ impl SettingsView {
         let write = move |v: Option<Value>| {
             let me = me.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                me.update(cx, |this, cx| this.write(ns, f.key, v.clone(), cx)).ok();
+                me.update(cx, |this, cx| {
+                    // A field being typed in shows the value too, so leaving it saves nothing over it.
+                    this.show(ns, f.key, v.clone().unwrap_or(Value::Null), cx);
+                    this.write(ns, f.key, v.clone(), cx);
+                })
+                .ok();
             }
         };
         let id = |part: &str| ElementId::Name(format!("{ns}.{}-{part}", f.key).into());
@@ -357,10 +379,11 @@ impl SettingsView {
                         })
                         .child(glyph)
                 };
-                let shown = match n {
-                    Some(n) => format!("{}", (n * 1000.).round() / 1000.),
-                    None => "Auto".into(),
-                };
+                // Typed in its field; empty, it shows what the layers under say.
+                let placeholder = under.as_f64().map_or("Auto".into(), number);
+                let editor = self.input(ns, f.key, &set.clone().unwrap_or(Value::Null), window, cx);
+                let focused = editor.read(cx).focus_handle().is_focused(window);
+                let empty = editor.read(cx).text(cx).is_empty();
                 div()
                     .flex()
                     .items_center()
@@ -370,17 +393,15 @@ impl SettingsView {
                     .child(button("less", "−", less, n.is_none() || less < at))
                     .child(
                         div()
-                            .min_w(px(NUMBER_W))
-                            .flex()
-                            .justify_center()
-                            .text_color(tone)
-                            .child(shown.clone())
-                            // The new number fades up into place.
-                            .with_animation(
-                                id(&format!("n-{shown}")),
-                                Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                                |d, p| d.opacity(0.3 + 0.7 * p).mt(px(space::S4 * (1. - p))),
-                            ),
+                            .w(px(NUMBER_W))
+                            .relative()
+                            .px(px(space::S6))
+                            .py(px(space::S2))
+                            .rounded(px(metrics::ROW_RADIUS - 4.))
+                            .border_1()
+                            .border_color(if focused { t.accent_fill_strong } else { gpui::transparent_black() })
+                            .child(editor)
+                            .when(empty, |d| d.child(placeholder_text(placeholder, space::S6, space::S2, t.text_faint))),
                     )
                     .child(button("more", "+", more, n.is_none() || more > at))
                     .into_any_element()
@@ -406,17 +427,7 @@ impl SettingsView {
                     .border_1()
                     .border_color(if focused { t.accent_fill_strong } else { t.hairline })
                     .child(editor)
-                    .when(empty, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(space::S10))
-                                .top(px(space::S4))
-                                .text_color(t.text_faint)
-                                .truncate()
-                                .child(placeholder),
-                        )
-                    })
+                    .when(empty, |d| d.child(placeholder_text(placeholder, space::S10, space::S4, t.text_faint)))
                     .into_any_element()
             }
         };
@@ -473,18 +484,54 @@ impl SettingsView {
     }
 }
 
+/// What an empty field shows, over it, inset as its text is (`x`, `y`).
+fn placeholder_text(text: String, x: f32, y: f32, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(x))
+        .right(px(x))
+        .top(px(y))
+        .bottom(px(y))
+        .flex()
+        .items_center()
+        .text_color(color)
+        .child(div().truncate().child(text))
+}
+
 /// The field `ns.key` as registered.
 fn field(cx: &App, ns: &str, key: &str) -> Option<&'static Field> {
     cx.global::<Registry>().settings.fields().find(|(n, _)| *n == ns)?.1.iter().find(|f| f.key == key)
 }
 
-/// A text or list value as its field shows it.
+/// A text, list or number value as its field shows it.
 fn text_of(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Array(items) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+        Value::Number(n) => n.as_f64().map(number).unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// A number as shown, without float dust: 1.4, not 1.4000000000000001.
+fn number(n: f64) -> String {
+    format!("{}", (n * 1000.).round() / 1000.)
+}
+
+/// The same value; numbers by what they are (`22` is `22.0`).
+fn same(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+#[test]
+fn numbers_show_and_compare_by_value() {
+    assert_eq!(text_of(&serde_json::json!(1.4000000000000001)), "1.4");
+    assert_eq!(text_of(&serde_json::json!(22)), "22");
+    assert!(same(&serde_json::json!(22), &serde_json::json!(22.0)));
+    assert!(!same(&serde_json::json!("22"), &serde_json::json!(22)));
 }
 
 /// `right_dock` → `Right dock`, `file_tree` → `File tree`.

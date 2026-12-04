@@ -3,7 +3,8 @@
 //! The view glides toward a target instead of jumping. Fast movement is free:
 //! the target follows the input pixel for pixel. Slow movement snaps: the
 //! target is the nearest whole line, so the view steps line by line, each step
-//! eased. When the input stops, the view always settles on a whole line.
+//! eased. When the input stops, the view always settles on a whole line. A
+//! `free` scroller (sideways, across a line) glides the same but never snaps.
 //!
 //! Plain numbers and `Instant`s, no GPUI, so it is tested without a window.
 
@@ -33,6 +34,8 @@ pub struct SmoothScroll {
     raw: f32,
     /// Where `pos` is heading: `raw`, or `raw` snapped to a line.
     target: f32,
+    /// Lands on whole lines; false for a `free` scroller.
+    lines: bool,
     snapping: bool,
     tau: f32,
     /// Smoothed input speed, lines per second.
@@ -49,12 +52,19 @@ impl SmoothScroll {
             pos: 0.,
             raw: 0.,
             target: 0.,
+            lines: true,
             snapping: true,
             tau: WHEEL_TAU,
             speed: 0.,
             last_input: None,
             last_frame: None,
         }
+    }
+
+    /// A scroller that glides but never snaps, e.g. sideways across long
+    /// lines. `step` stands in for the line height when reading input speed.
+    pub fn free(step: f32) -> Self {
+        Self { lines: false, ..Self::new(step) }
     }
 
     /// The offset to draw, in pixels from the top.
@@ -76,17 +86,22 @@ impl SmoothScroll {
 
     /// Jump to the top without animating, e.g. when another file opens.
     pub fn reset(&mut self) {
-        *self = Self { max: self.max, ..Self::new(self.line_h) };
+        *self = Self { max: self.max, lines: self.lines, ..Self::new(self.line_h) };
     }
 
     /// Glides so that `y` (pixels from the top) shows, with `context`
     /// pixels around it, in a view `height` tall. Lands on a whole line.
     pub fn reveal(&mut self, y: f32, height: f32, context: f32, now: Instant) {
-        let (top, bottom) = (self.target, self.target + height);
-        let goal = if y - context < top {
-            y - context
-        } else if y + self.line_h + context > bottom {
-            y + self.line_h + context - height
+        self.reveal_range(y - context, y + self.line_h + context, height, now);
+    }
+
+    /// Glides the least that shows `start..end` in a view `size` long (its
+    /// start, if it does not fit).
+    pub fn reveal_range(&mut self, start: f32, end: f32, size: f32, now: Instant) {
+        let goal = if start < self.target {
+            start
+        } else if end > self.target + size {
+            end - size
         } else {
             return;
         };
@@ -117,6 +132,11 @@ impl SmoothScroll {
     }
 
     /// The furthest the view may scroll, in pixels.
+    pub fn max(&self) -> f32 {
+        self.max
+    }
+
+    /// Sets how far the view may scroll, in pixels.
     pub fn set_max(&mut self, max: f32) {
         self.max = max.max(0.);
         self.raw = self.raw.min(self.max);
@@ -194,6 +214,9 @@ impl SmoothScroll {
     }
 
     fn snap(&self, y: f32) -> f32 {
+        if !self.lines {
+            return y.clamp(0., self.max);
+        }
         ((y / self.line_h).round() * self.line_h).clamp(0., self.max)
     }
 }
@@ -287,6 +310,44 @@ mod tests {
         s.scroll_by(1e9, false, now);
         run(&mut s, &mut now);
         assert_eq!(s.offset(), 1000. * LINE);
+    }
+
+    #[test]
+    fn free_scroller_rests_where_input_left_it() {
+        let mut s = SmoothScroll::free(LINE);
+        s.set_max(1000.);
+        let mut now = Instant::now();
+        // Slow input: a line scroller would step by lines.
+        for _ in 0..10 {
+            now += Duration::from_micros(8333);
+            s.scroll_by(1.5, true, now);
+        }
+        s.settle();
+        run(&mut s, &mut now);
+        assert_eq!(s.offset(), 15.);
+    }
+
+    #[test]
+    fn reveal_range_moves_the_least() {
+        let mut s = SmoothScroll::free(LINE);
+        s.set_max(1000.);
+        let mut now = Instant::now();
+        // Already in view: stays.
+        s.reveal_range(10., 50., 200., now);
+        run(&mut s, &mut now);
+        assert_eq!(s.offset(), 0.);
+        // Past the end: its end lands on the view's end.
+        s.reveal_range(300., 340., 200., now);
+        run(&mut s, &mut now);
+        assert_eq!(s.offset(), 140.);
+        // Before the start: its start lands on the view's start.
+        s.reveal_range(100., 140., 200., now);
+        run(&mut s, &mut now);
+        assert_eq!(s.offset(), 100.);
+        // Clamped to what can scroll.
+        s.reveal_range(5000., 5040., 200., now);
+        run(&mut s, &mut now);
+        assert_eq!(s.offset(), 1000.);
     }
 
     #[test]
