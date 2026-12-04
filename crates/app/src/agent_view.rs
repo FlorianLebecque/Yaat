@@ -33,7 +33,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    agent_graph, ask,
+    agent_graph,
+    agent_tasks::{self, Task, TaskStatus},
+    ask,
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
     registry::{self, Module, Registry},
@@ -446,29 +448,6 @@ enum EntryKind {
     Notice(SharedString),
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum TaskStatus {
-    Running,
-    Completed,
-    Failed,
-    Stopped,
-}
-
-/// A subagent or background command, from its `task_*` events.
-struct Task {
-    info: TaskInfo,
-    /// The tool call that started it: for a subagent, the `parent` of its messages.
-    tool_use_id: Option<String>,
-    status: TaskStatus,
-    /// What it is doing now ("Running cargo test").
-    activity: Option<String>,
-    tool_uses: Option<u64>,
-    tokens: Option<u64>,
-    summary: Option<String>,
-    /// A background command's output (its last lines), read once when it ends.
-    output: Option<String>,
-}
-
 /// What a key does in a focused AskUserQuestion card.
 #[derive(Clone, Copy)]
 enum QuestionKey {
@@ -501,11 +480,6 @@ enum Modal {
 
 /// The agent graph's shape (each node's parent) and its layout, or why there is none.
 type GraphLayout = (Vec<Option<usize>>, Result<agent_graph::Layout, SharedString>);
-
-/// A background command, not a subagent.
-fn is_command(task: &Task) -> bool {
-    task.info.task_type != "local_agent"
-}
 
 struct Entry {
     id: u64,
@@ -1028,7 +1002,7 @@ impl AgentView {
     /// Each subagent's task index, in start order: graph node `n` is
     /// `agent_tasks()[n - 1]`; node 0 is the main agent.
     fn agent_tasks(&self) -> Vec<usize> {
-        (0..self.tasks.len()).filter(|&i| !is_command(&self.tasks[i])).collect()
+        (0..self.tasks.len()).filter(|&i| !self.tasks[i].is_command()).collect()
     }
 
     /// The graph node of subagent task `task`.
@@ -1039,7 +1013,7 @@ impl AgentView {
     /// The task a tool-call entry started, when it is a subagent.
     fn subagent_at(&self, ix: usize) -> Option<usize> {
         self.tasks.iter().position(|t| {
-            t.info.task_type == "local_agent" && t.tool_use_id.as_ref().and_then(|id| self.tools.get(id)) == Some(&ix)
+            t.info.task_type == "local_agent" && t.started_by().and_then(|id| self.tools.get(id)) == Some(&ix)
         })
     }
 
@@ -1093,8 +1067,14 @@ impl AgentView {
     /// subagent's transcript.
     fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
         let task = node.checked_sub(1).and_then(|n| self.agent_tasks().get(n).map(|&i| &self.tasks[i]));
-        let parent = task.and_then(|t| t.tool_use_id.clone());
-        let shown = (0..self.entries.len()).filter(|&ix| self.entries[ix].parent == parent).collect();
+        // A subagent's messages, before and after any resume; the main agent's.
+        let shown = (0..self.entries.len())
+            .filter(|&ix| match (task, &self.entries[ix].parent) {
+                (Some(t), Some(p)) => t.owns(p),
+                (None, p) => p.is_none(),
+                (Some(_), None) => false,
+            })
+            .collect();
         let body = self.render_transcript(shown, cx);
         self.page(ElementId::NamedInteger("graph-transcript".into(), node as u64), body)
     }
@@ -1131,11 +1111,10 @@ impl AgentView {
         for &ti in &agents {
             let task = &self.tasks[ti];
             let parent = task
-                .tool_use_id
-                .as_ref()
+                .started_by()
                 .and_then(|id| self.tools.get(id))
                 .and_then(|&ix| self.entries[ix].parent.as_ref())
-                .and_then(|p| agents.iter().position(|&a| self.tasks[a].tool_use_id.as_ref() == Some(p)))
+                .and_then(|p| agents.iter().position(|&a| self.tasks[a].owns(p)))
                 .map_or(0, |n| n + 1);
             nodes.push(Node { parent: Some(parent), ..self.task_node(task) });
         }
@@ -1202,7 +1181,7 @@ impl AgentView {
     /// click drills into its output.
     fn render_commands(&self, drill: &agent_graph::Drill, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let rows = (0..self.tasks.len()).filter(|&i| is_command(&self.tasks[i])).map(|ti| {
+        let rows = (0..self.tasks.len()).filter(|&i| self.tasks[i].is_command()).map(|ti| {
             let task = &self.tasks[ti];
             let running = task.status == TaskStatus::Running;
             let state = match task.status {
@@ -1486,27 +1465,13 @@ impl AgentView {
                     let _ = s.request_context_usage();
                 }
             }
+            // A finished subagent resumed (SendMessage) starts again under its task id.
             AgentEvent::TaskStarted(s) => {
-                let task = Task {
-                    tool_use_id: s.tool_use_id,
-                    status: TaskStatus::Running,
-                    activity: None,
-                    tool_uses: None,
-                    tokens: None,
-                    summary: None,
-                    output: None,
-                    info: s.task,
-                };
-                match self.tasks.iter_mut().find(|t| t.info.task_id == task.info.task_id) {
-                    Some(t) => *t = task,
-                    None => self.tasks.push(task),
-                }
+                agent_tasks::started(&mut self.tasks, s);
             }
             AgentEvent::TaskProgress(p) => {
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == p.task_id) {
-                    t.activity = Some(p.description);
-                    t.tool_uses = p.tool_uses.or(t.tool_uses);
-                    t.tokens = p.total_tokens.or(t.tokens);
+                    t.progress(p);
                 }
             }
             AgentEvent::TaskFinished(f) => {
@@ -1514,14 +1479,9 @@ impl AgentView {
                     self.push(None, EntryKind::Notice(format!("A background task {}", f.status).into()));
                 }
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == f.task_id) {
-                    t.status = match f.status.as_str() {
-                        "completed" => TaskStatus::Completed,
-                        "stopped" | "killed" => TaskStatus::Stopped,
-                        _ => TaskStatus::Failed,
-                    };
-                    t.summary = f.summary;
+                    t.finish(&f);
                     // A subagent's output file is its transcript, already shown from its messages.
-                    if t.info.task_type != "local_agent" {
+                    if t.is_command() {
                         t.output = f.output_file.map(|path| match std::fs::read_to_string(&path) {
                             // The last lines: a long build log stays cheap to draw.
                             Ok(s) => {
@@ -1638,7 +1598,7 @@ impl AgentView {
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
         // "Agents · 1/3 running": subagents and background commands, each opening its modal.
         let button = |id: &'static str, name: &str, commands: bool, modal: Modal| {
-            let tasks = self.tasks.iter().filter(|t| is_command(t) == commands);
+            let tasks = self.tasks.iter().filter(|t| t.is_command() == commands);
             let (n, running) = tasks.fold((0, 0), |(n, r), t| (n + 1, r + usize::from(t.status == TaskStatus::Running)));
             div()
                 .id(id)
@@ -1656,7 +1616,7 @@ impl AgentView {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_modal(modal, None, window, cx)))
         };
         let agents = button("open-agent-graph", "Agents", false, Modal::Graph);
-        let commands = self.tasks.iter().any(is_command).then(|| button("open-commands", "Commands", true, Modal::Commands));
+        let commands = self.tasks.iter().any(Task::is_command).then(|| button("open-commands", "Commands", true, Modal::Commands));
         // Warm: the next prompt reads the conversation from the cache; cold: it pays for all of it again.
         let cache = self.last_usage.map(|u| {
             let (text, color) = match self.cache_left() {
