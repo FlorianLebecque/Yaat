@@ -39,6 +39,7 @@ use crate::{
     lsp::Lsp,
     project_switcher::{self, ProjectsEvent, ProjectsView},
     terminal_view::{TerminalView, TerminalViewEvent},
+    references::{self, ReferencesEvent, ReferencesView},
     terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     registry::{self, Module, Registry, RunCommand, StatusCx, StatusItem, StatusSide},
@@ -308,6 +309,7 @@ enum Item {
     Terminal(Entity<TerminalView>),
     Terminals(Entity<TerminalsView>),
     Projects(Entity<ProjectsView>),
+    References(Entity<ReferencesView>),
     Viewer(AnyView),
 }
 
@@ -321,6 +323,7 @@ impl Item {
             Item::Terminal(e) => e.clone().into(),
             Item::Terminals(e) => e.clone().into(),
             Item::Projects(e) => e.clone().into(),
+            Item::References(e) => e.clone().into(),
             Item::Viewer(v) => v.clone(),
         }
     }
@@ -603,6 +606,7 @@ impl Workspace {
                 TabKind::Terminal => "terminal",
                 TabKind::Terminals => "terminals",
                 TabKind::Projects => "projects",
+                TabKind::References => "references",
                 TabKind::Viewer { .. } => "viewer",
                 TabKind::GitDiff { .. } => "git_diff",
                 TabKind::SourceControl => "source_control",
@@ -849,6 +853,9 @@ impl Workspace {
                         }
                         this.changed(cx);
                     }
+                    EditorEvent::References { symbol, found, encoding } => {
+                        this.show_references(symbol, found, *encoding, cx)
+                    }
                     _ => {}
                 });
                 self.subscriptions.insert(tab, sub);
@@ -994,6 +1001,14 @@ impl Workspace {
                 let path = self.root.join(path);
                 Item::Viewer(cx.new(|cx| crate::diff_view::DiffView::new(path, of.clone(), buffer, theme, cx)).into())
             }
+            TabKind::References => {
+                let view = cx.new(|_| ReferencesView::new(theme));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    ReferencesEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::References(view)
+            }
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
                 let (weak, full) = (workspace.clone(), self.root.join(path));
@@ -1095,6 +1110,31 @@ impl Workspace {
             editor.update(cx, |e, cx| e.go_to_position(at, encoding, cx));
         }
         self.focus_tab = Some(tab);
+        self.changed(cx);
+    }
+
+    /// Lists a symbol's references in the References tab, in the bottom dock
+    /// unless it was moved; open files give their unsaved text.
+    fn show_references(
+        &mut self,
+        symbol: &str,
+        found: &[yaat_lsp::Location],
+        encoding: yaat_lsp::Encoding,
+        cx: &mut Context<Self>,
+    ) {
+        let files = references::group(found, &self.root, encoding, |path| match self.buffers.get(path) {
+            Some(buffer) => Some(buffer.read(cx).buffer.text()),
+            None => std::fs::read_to_string(path).ok(),
+        });
+        let tab = match self.layout.find_tab(&TabKind::References) {
+            Some(tab) => tab,
+            None => self.layout.add_tab(TabKind::References, self.layout.dock_pane(DockSide::Bottom)),
+        };
+        self.layout.activate(tab);
+        self.ensure_item(tab, &TabKind::References, cx);
+        if let Some(Item::References(view)) = self.items.get(&tab) {
+            view.update(cx, |v, cx| v.set(symbol.to_string(), files, encoding, cx));
+        }
         self.changed(cx);
     }
 
@@ -1593,6 +1633,7 @@ impl Workspace {
                 }
                 .into()
             }
+            TabKind::References => "References".into(),
             // A viewer names its tab; until then, the file name.
             TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
                 path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()

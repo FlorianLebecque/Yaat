@@ -311,6 +311,10 @@ impl Module for EditorModule {
             let at = e.edit.primary().head;
             e.definition_at(at, cx)
         });
+        edit_command(r, "edit.find_references", "Find References", "shift-f12", |e, _, cx| {
+            let at = e.edit.primary().head;
+            e.references_at(at, cx)
+        });
     }
 }
 
@@ -368,6 +372,8 @@ pub enum EditorEvent {
     OpenAt { path: std::path::PathBuf, at: Position, encoding: Encoding },
     /// The folded blocks changed (their opening lines), for the layout.
     Folds(Vec<usize>),
+    /// Find references found more than one place: list them.
+    References { symbol: String, found: Vec<yaat_lsp::Location>, encoding: Encoding },
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -1822,6 +1828,27 @@ impl Editor {
                 } else {
                     cx.emit(EditorEvent::OpenAt { path: target.path, at: target.range.start, encoding });
                 }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks the language server where the symbol at `at` is used: one place,
+    /// it goes there; more (or none), they are listed in the References tab.
+    fn references_at(&mut self, at: usize, cx: &mut Context<Self>) {
+        let path = self.buffer.read(cx).path.clone();
+        let Some(client) = Lsp::global(cx).and_then(|lsp| lsp.read(cx).client(&path)) else { return };
+        let encoding = client.encoding();
+        let text = self.buffer.read(cx).buffer.text();
+        let position = yaat_lsp::to_position(&text, at, encoding);
+        let symbol = text[self.word_at(at, cx)].to_string();
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = client.references(&path, position).await else { return };
+            this.update(cx, |e, cx| match found.as_slice() {
+                [only] if only.path == path => e.go_to_position(only.range.start, encoding, cx),
+                [only] => cx.emit(EditorEvent::OpenAt { path: only.path.clone(), at: only.range.start, encoding }),
+                _ => cx.emit(EditorEvent::References { symbol, found, encoding }),
             })
             .ok();
         })

@@ -1,7 +1,8 @@
 //! Drives a language server from the terminal:
 //! `cargo run -p yaat-lsp --example lsp -- <language> <root> <file> <line> <column>`
 //! (1-based line and column, in characters). Prints the file's diagnostics,
-//! then the hover and the definition at that place, then the file formatted.
+//! then the hover, the definition and the references at that place, then the
+//! file formatted.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -63,6 +64,9 @@ fn main() -> anyhow::Result<()> {
         let target = std::fs::read_to_string(&loc.path).unwrap_or_default();
         let offset = to_offset(&target, loc.range.start, client.encoding());
         println!("· definition {}:{} (byte {offset})", loc.path.display(), loc.range.start.line + 1);
+    }
+    for loc in pollster::block_on(client.references(&file, at))? {
+        println!("· reference {}:{}:{}", loc.path.display(), loc.range.start.line + 1, loc.range.start.character + 1);
     }
     let edits = pollster::block_on(client.formatting(&file, 4, true))?;
     println!("· formatted ({} edits)\n{}", edits.len(), yaat_lsp::apply_edits(&text, &edits, client.encoding()));

@@ -154,6 +154,7 @@ impl Client {
                             "hover": { "contentFormat": ["markdown", "plaintext"] },
                             "definition": { "linkSupport": true },
                             "formatting": {},
+                            "references": {},
                         },
                     },
                 }),
@@ -231,6 +232,14 @@ impl Client {
         let result = self.request("textDocument/formatting", params).recv().await?.map_err(|e| anyhow!(e))?;
         let edit = |v: &Value| Some(TextEdit { range: range(&v["range"])?, new_text: v["newText"].as_str()?.to_string() });
         Ok(result.as_array().map(|all| all.iter().filter_map(edit).collect()).unwrap_or_default())
+    }
+
+    /// Every place the symbol at `at` is used, its declaration included.
+    pub async fn references(&self, path: &Path, at: Position) -> anyhow::Result<Vec<Location>> {
+        let mut params = position_params(path, at);
+        params["context"] = json!({ "includeDeclaration": true });
+        let result = self.request("textDocument/references", params).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(locations(&result))
     }
 
     fn send(&self, message: &Value) {
@@ -339,7 +348,8 @@ fn diagnostic(v: &Value) -> Option<Diagnostic> {
     })
 }
 
-/// A definition result: one `Location`, a list of them, or `LocationLink`s.
+/// A definition or references result: one `Location`, a list of them, or
+/// `LocationLink`s.
 fn locations(v: &Value) -> Vec<Location> {
     let one = |v: &Value| {
         let (uri, r) = match v.get("targetUri") {

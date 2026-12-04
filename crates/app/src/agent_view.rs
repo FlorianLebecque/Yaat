@@ -687,7 +687,7 @@ impl AgentView {
             EditorEvent::PasteImage(image) => this.attach_image(image, cx),
             EditorEvent::PasteFiles(paths) => this.attach_paths(paths, cx),
             // A prompt has no language server, nor blocks to fold.
-            EditorEvent::OpenAt { .. } | EditorEvent::Folds(_) => {}
+            EditorEvent::OpenAt { .. } | EditorEvent::Folds(_) | EditorEvent::References { .. } => {}
         });
         // Redraw only when the prompt empties or fills, not on every key.
         let prompt_watch = cx.observe(&prompt, |this, prompt, cx| {
