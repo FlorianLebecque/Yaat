@@ -125,6 +125,8 @@ pub struct Registry {
     cache: RefCell<HashMap<(TypeId, Option<String>), (u64, Rc<dyn Any>)>>,
     /// Problems found while registering (bad `when` conditions).
     problems: Vec<String>,
+    /// What is wrong with the theme file in use (`appearance::apply`).
+    pub theme_problems: Vec<String>,
 }
 
 impl Global for Registry {}
@@ -423,6 +425,7 @@ impl Registry {
     pub fn problems(&self) -> Vec<String> {
         let mut out = self.problems.clone();
         out.extend(self.settings.problems());
+        out.extend(self.theme_problems.iter().cloned());
         out
     }
 

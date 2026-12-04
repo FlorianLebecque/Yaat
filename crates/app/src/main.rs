@@ -14,14 +14,12 @@ mod settings_view;
 mod markdown;
 mod markdown_view;
 mod terminal_view;
+mod themes;
 mod mermaid;
 mod viewers;
 mod workspace;
 
-use gpui::{
-    App, Bounds, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, prelude::*, px, size,
-};
+use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
 use agent_view::AgentModule;
 use appearance::AppearanceModule;
@@ -56,10 +54,12 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // Transparent + compositor blur. On Hyprland, any transparent
-                // window is blurred per `decoration:blur`; KDE honours the
-                // blur protocol; GNOME shows plain transparency.
-                window_background: WindowBackgroundAppearance::Blurred,
+                // The theme's: transparent + compositor blur for translucent
+                // styles (Hyprland blurs any transparent window per
+                // `decoration:blur`; KDE honours the blur protocol; GNOME
+                // shows plain transparency), else opaque. A theme switch
+                // changes it (`appearance::step`).
+                window_background: appearance::startup_background(cx),
                 // We draw our own title bar.
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("scroll".into()),

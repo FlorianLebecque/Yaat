@@ -10,7 +10,7 @@ use std::{
 use gpui::{BorrowAppContext as _, Context};
 use scroll_core::settings::Source;
 
-use crate::{registry::Registry, workspace::Workspace};
+use crate::{appearance, registry::Registry, themes, workspace::Workspace};
 
 /// How often the files are checked for changes.
 const POLL: Duration = Duration::from_millis(500);
@@ -60,6 +60,8 @@ fn modified(path: &Path) -> Option<SystemTime> {
 
 /// Loads the project file now, then checks both files for changes every
 /// POLL and reloads what changed; every window redraws with the new values.
+/// The selected theme file and the themes folder are checked too: an edit
+/// to the theme crossfades to it, a theme file added shows in the settings.
 pub fn watch(root: &Path, cx: &mut Context<Workspace>) {
     let files: Vec<(Source, PathBuf)> = user_path()
         .map(|p| (Source::User, p))
@@ -72,9 +74,34 @@ pub fn watch(root: &Path, cx: &mut Context<Workspace>) {
     let text = std::fs::read_to_string(&project).ok();
     cx.update_global::<Registry, _>(|r, _| r.load_settings(Source::Project, text.as_deref()));
 
+    // The selected theme's file (if a user theme) and the themes folder,
+    // whose time changes when theme files come and go.
+    let mut theme_file: (Option<PathBuf>, Option<SystemTime>) = (None, None);
+    let mut themes_dir = themes::dir().as_deref().and_then(modified);
+
     cx.spawn(async move |this, cx| {
         loop {
             cx.background_executor().timer(POLL).await;
+            let Ok(file) = this.update(cx, |_, cx| appearance::theme_file(cx)) else { return };
+            let file_now = file.as_deref().and_then(modified);
+            let dir_now = themes::dir().as_deref().and_then(modified);
+            // A newly selected file was read when it was selected.
+            let edited = file == theme_file.0 && file_now != theme_file.1;
+            let listed = dir_now != themes_dir;
+            theme_file = (file, file_now);
+            themes_dir = dir_now;
+            if (edited || listed)
+                && this
+                    .update(cx, |this, cx| {
+                        if appearance::reapply(cx) {
+                            this.settings_changed(Source::User, cx);
+                        }
+                        cx.refresh_windows();
+                    })
+                    .is_err()
+            {
+                return;
+            }
             for (i, (source, path)) in files.iter().enumerate() {
                 let now = modified(path);
                 if now == seen[i] {
@@ -90,6 +117,9 @@ pub fn watch(root: &Path, cx: &mut Context<Workspace>) {
                 let alive = this
                     .update(cx, |this, cx| {
                         cx.update_global::<Registry, _>(|r, _| r.load_settings(*source, text.as_deref()));
+                        // First, so the theme file's problems are current when
+                        // the workspace lists them.
+                        appearance::reapply(cx);
                         this.settings_changed(*source, cx);
                         cx.refresh_windows();
                     })
