@@ -1,0 +1,113 @@
+// Brutalist: Neo-brutalism. Tiled panels in ink, hard shadows. Ported from ORMI apps/web/themes/brutalist.css.
+// A tiled sheet: no gutter, square panels ruled in ink (a 2px frame), raised
+// things cast a hard ink offset. Syntax is the De Stijl set: ink, ultramarine,
+// red and signal yellow, few hues in bold lightness steps.
+{
+  "extends": "solid",
+  "style": {
+    "panel_gap": 0,          // --frame-gutter: 0px, panels touch
+    "panel_radius": 0,       // --panel-radius: 0px
+    "raised_radius": 0,      // --radius: 0rem
+    "row_inset": 0,          // --tabstrip-inset: 0px, the active tab stands on the panel edge
+    "row_radius": 0,
+    "small_radius": 0,       // --radius-pill: 0px, square bars
+    "panel_border": 2,       // --panel-border-width: 2px
+    "border_width": 2,       // --border-width: 2px
+    "panel_shadow": "none",  // --panel-elevation: none, a tile has nowhere to cast
+    "raised_shadow": { "x": 6, "y": 6 }, // --elevation-overlay = --elevation-lg: 6px 6px 0 ink
+    "font_ui": "Space Grotesk",
+    "font_display": "Space Grotesk",
+    "font_label": "Space Grotesk",
+    "label_caps": true       // --label-transform: uppercase
+  },
+  "dark": {
+    "backdrop": "oklch(0.14 0.004 270)",        // --background
+    "editor": "oklch(0.185 0.004 270)",         // --card (= --panel-background)
+    "glass": "oklch(0.235 0.004 270)",          // --tabstrip-background = --muted
+    "glass_raised": "oklch(0.185 0.004 270)",   // --popover
+    "card": "oklch(0.27 0.004 270)",            // --secondary
+    "card_hover": "oklch(0.34 0.12 266)",       // --accent
+    "hairline": "oklch(0.6 0.008 95)",          // --brut-frame
+    "highlight": "#00000000",
+    "text": "oklch(0.95 0.012 95)",             // --foreground
+    "text_muted": "oklch(0.76 0.01 95)",        // --muted-foreground
+    "text_faint": "oklch(0.6 0.008 95)",
+    "accent": "oklch(0.62 0.2 266)",            // --ring: the primary a step lighter, to read as text
+    "accent_fill": "oklch(0.56 0.23 266 / 0.14)",
+    "accent_fill_strong": "oklch(0.56 0.23 266 / 0.24)",
+    "warning": "oklch(0.87 0.17 95)",           // --warning-text
+    "shadow": "oklch(0.82 0.01 95)",            // --brut-shadow
+    "origin": {
+      "user": "oklch(0.62 0.2 266)",
+      "agent": "oklch(0.66 0.2 27)",            // De Stijl red
+      "system": "oklch(0.95 0.012 95 / 0.7)"
+    },
+    "syntax": {
+      "keyword": "oklch(0.68 0.18 266)",
+      "function": "oklch(0.7 0.19 27)",
+      "type": "oklch(0.8 0.1 266)",
+      "string": "oklch(0.87 0.17 95)",
+      "constant": "oklch(0.75 0.15 40)",
+      "comment": "oklch(0.55 0.01 95)",
+      "macro": "oklch(0.7 0.19 27)",
+      "attribute": "oklch(0.82 0.14 90)",
+      "property": "oklch(0.86 0.03 266)",
+      "punctuation": "oklch(0.7 0.01 95)",
+      "escape": "oklch(0.7 0.19 27)",
+      "module": "oklch(0.8 0.1 266)",
+      "builtin_variable": "oklch(0.68 0.18 266)",
+      "parameter": "oklch(0.88 0.08 90)"
+    },
+    "ansi": [
+      "oklch(0.3 0.004 270)", "oklch(0.64 0.21 27)", "oklch(0.72 0.17 150)", "oklch(0.87 0.17 95)",
+      "oklch(0.64 0.19 266)", "oklch(0.68 0.2 330)", "oklch(0.74 0.12 222)", "oklch(0.82 0.01 95)",
+      "oklch(0.52 0.006 270)", "oklch(0.72 0.18 27)", "oklch(0.8 0.16 150)", "oklch(0.93 0.14 95)",
+      "oklch(0.74 0.15 266)", "oklch(0.76 0.16 330)", "oklch(0.82 0.1 222)", "oklch(0.95 0.012 95)"
+    ]
+  },
+  "light": {
+    "backdrop": "oklch(0.965 0.012 95)",
+    "editor": "oklch(0.995 0.004 95)",
+    "glass": "oklch(0.925 0.013 95)",
+    "glass_raised": "oklch(0.995 0.004 95)",
+    "card": "oklch(0.91 0.014 95)",
+    "card_hover": "oklch(0.87 0.09 266)",
+    "hairline": "oklch(0.34 0.006 270)",
+    "highlight": "#00000000",
+    "text": "oklch(0.16 0.005 270)",
+    "text_muted": "oklch(0.42 0.012 95)",
+    "text_faint": "oklch(0.56 0.012 95)",
+    "accent": "oklch(0.5 0.24 266)",             // --primary
+    "accent_fill": "oklch(0.5 0.24 266 / 0.14)",
+    "accent_fill_strong": "oklch(0.5 0.24 266 / 0.24)",
+    "warning": "oklch(0.5 0.11 80)",
+    "shadow": "oklch(0.16 0.005 270)",          // --brut-shadow
+    "origin": {
+      "user": "oklch(0.5 0.24 266)",
+      "agent": "oklch(0.55 0.22 27)",
+      "system": "oklch(0.16 0.005 270 / 0.7)"
+    },
+    "syntax": {
+      "keyword": "oklch(0.5 0.24 266)",
+      "function": "oklch(0.53 0.21 27)",
+      "type": "oklch(0.38 0.16 266)",
+      "string": "oklch(0.5 0.11 85)",
+      "constant": "oklch(0.47 0.18 35)",
+      "comment": "oklch(0.62 0.01 95)",
+      "macro": "oklch(0.53 0.21 27)",
+      "attribute": "oklch(0.48 0.1 80)",
+      "property": "oklch(0.32 0.06 266)",
+      "punctuation": "oklch(0.45 0.012 95)",
+      "escape": "oklch(0.53 0.21 27)",
+      "module": "oklch(0.38 0.16 266)",
+      "builtin_variable": "oklch(0.5 0.24 266)",
+      "parameter": "oklch(0.42 0.08 80)"
+    },
+    "ansi": [
+      "oklch(0.16 0.005 270)", "oklch(0.55 0.22 27)", "oklch(0.5 0.14 150)", "oklch(0.52 0.11 85)",
+      "oklch(0.5 0.24 266)", "oklch(0.5 0.2 330)", "oklch(0.5 0.11 222)", "oklch(0.5 0.012 95)",
+      "oklch(0.38 0.01 270)", "oklch(0.6 0.21 27)", "oklch(0.56 0.15 150)", "oklch(0.58 0.12 85)",
+      "oklch(0.56 0.22 266)", "oklch(0.56 0.2 330)", "oklch(0.56 0.11 222)", "oklch(0.6 0.01 95)"
+    ]
+  }
+}

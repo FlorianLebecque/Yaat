@@ -742,19 +742,39 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    /// Minimum contrasts: text on editor, muted on glass, faint on editor,
+    /// syntax on editor, comment on editor.
+    struct Targets {
+        text: f32,
+        muted: f32,
+        faint: f32,
+        syntax: f32,
+        comment: f32,
+    }
+
+    /// Scroll's own designs (Solid, Glass, the presets).
+    const STRICT: Targets = Targets { text: 7., muted: 4.5, faint: 3., syntax: 3., comment: 2. };
+
+    /// Ports of official themes keep their authors' colours, even under
+    /// Scroll's targets; this floor only catches a broken file.
+    const PORT_FLOOR: Targets = Targets { text: 4., muted: 2.5, faint: 1.8, syntax: 1.8, comment: 1.3 };
+
+    /// The embedded themes that are ports of official themes.
+    const PORTS: &[&str] = &["catppuccin", "dracula", "github", "gruvbox", "nord", "one", "rose-pine", "solarized", "tokyo-night"];
+
     /// The pairs of `theme` under their minimum contrast, as lines. Surfaces
     /// sit on the backdrop, the backdrop on black (dark) or white (light): the
     /// wallpaper a translucent theme shows is unknown, so it counts as plain.
-    fn contrast_failures(theme: &Theme) -> Vec<String> {
+    fn contrast_failures(theme: &Theme, t: &Targets) -> Vec<String> {
         let ground = over(theme.backdrop, if theme.is_dark { gpui::black() } else { gpui::white() });
         let editor = over(theme.editor, ground);
         let glass = over(theme.glass, ground);
         let s = &theme.syntax;
         let mut pairs = vec![
-            ("text", theme.text, "editor", editor, 7.),
-            ("text_muted", theme.text_muted, "glass", glass, 4.5),
-            ("text_faint", theme.text_faint, "editor", editor, 3.),
-            ("syntax.comment", s.comment, "editor", editor, 2.),
+            ("text", theme.text, "editor", editor, t.text),
+            ("text_muted", theme.text_muted, "glass", glass, t.muted),
+            ("text_faint", theme.text_faint, "editor", editor, t.faint),
+            ("syntax.comment", s.comment, "editor", editor, t.comment),
         ];
         let syntax = [
             ("keyword", s.keyword),
@@ -771,7 +791,7 @@ mod tests {
             ("builtin_variable", s.builtin_variable),
             ("parameter", s.parameter),
         ];
-        pairs.extend(syntax.map(|(k, c)| (k, c, "editor", editor, 3.)));
+        pairs.extend(syntax.map(|(k, c)| (k, c, "editor", editor, t.syntax)));
         pairs
             .into_iter()
             .filter_map(|(fg_name, fg, bg_name, bg, min)| {
@@ -793,10 +813,11 @@ mod tests {
         let mut failures = Vec::new();
         for e in EMBEDDED {
             let (_, modes) = shipped(e.name, true).unwrap();
+            let targets = if PORTS.contains(&e.name) { &PORT_FLOOR } else { &STRICT };
             for dark in [true, false].into_iter().filter(|d| modes.offers(*d)) {
                 let theme = shipped(e.name, dark).unwrap().0;
                 let variant = if dark { "dark" } else { "light" };
-                failures.extend(contrast_failures(&theme).into_iter().map(|f| format!("{}.{variant}: {f}", e.name)));
+                failures.extend(contrast_failures(&theme, targets).into_iter().map(|f| format!("{}.{variant}: {f}", e.name)));
             }
         }
         assert!(failures.is_empty(), "{} pairs below their contrast:\n{}", failures.len(), failures.join("\n"));
@@ -805,14 +826,14 @@ mod tests {
     #[test]
     fn the_contrast_check_catches_a_faint_pair() {
         let (theme, _) = from_text("dim", r##"{ "dark": { "text": "#202124", "syntax": { "comment": "#1a1b1e" } } }"##, true);
-        let failures = contrast_failures(&theme).join("\n");
+        let failures = contrast_failures(&theme, &PORT_FLOOR).join("\n");
         assert!(failures.contains("text #202124 on editor") && failures.contains("syntax.comment"), "{failures}");
-        assert!(contrast_failures(&Theme::solid(true)).is_empty() && contrast_failures(&Theme::solid(false)).is_empty());
+        assert!(contrast_failures(&Theme::solid(true), &STRICT).is_empty() && contrast_failures(&Theme::solid(false), &STRICT).is_empty());
     }
 
     #[test]
     fn a_user_file_overrides_a_shipped_theme() {
-        let user = r##"{ "extends": "nord", "dark": { "accent": "#123456" }, "light": { "accent": "#654321" } }"##;
+        let user = r##"{ "extends": "nord", "dark": { "accent": "#123456" } }"##;
         let read = |name: &str| (name == "nord").then(|| Ok(user.to_string()));
         let loaded = load_with("nord", true, read);
         assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);

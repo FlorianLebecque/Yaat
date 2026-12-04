@@ -1,1 +1,52 @@
-{ "extends": "solid" }
+// Nord for Scroll (dark only: Nord has no official light variant).
+// Credit: Arctic Ice Studio and Sven Greb, Nord. Licence: MIT.
+// Sources:
+//   https://www.nordtheme.com/docs/colors-and-palettes (nord0 to nord15)
+//   https://github.com/nordtheme/visual-studio-code/blob/develop/themes/nord-color-theme.json
+//     (UI surfaces, the brightened comment #616e88, token colours, ANSI)
+// Every surface is nord0 as in the VS Code port, nord1 for borders, hovers and raised surfaces.
+// Nord has no grey between nord4 and its comment tone that reaches 4.5:1, so muted and faint are
+// nord4 with alpha (as the port's descriptionForeground #d8dee9e6).
+{
+  "extends": "solid",
+  "modes": ["dark"],
+  "dark": {
+    "editor": "#2e3440",
+    "glass": "#2e3440",
+    "backdrop": "#2e3440",
+    "glass_raised": "#3b4252",
+    "card": "#3b425280",
+    "card_hover": "#3b4252",
+    "hairline": "#3b4252",
+    "highlight": "#00000000",
+    "text": "#d8dee9",
+    "text_muted": "#d8dee9b3",
+    "text_faint": "#d8dee980",
+    "accent": "#88c0d0",
+    "accent_fill": "#88c0d024",
+    "accent_fill_strong": "#88c0d038",
+    "warning": "#ebcb8b",
+    "shadow": "#00000060",
+    "syntax": {
+      "keyword": "#81a1c1",
+      "function": "#88c0d0",
+      "type": "#8fbcbb",
+      "string": "#a3be8c",
+      "constant": "#b48ead",
+      "comment": "#616e88",
+      "macro": "#88c0d0",
+      "attribute": "#5e81ac",
+      "property": "#d8dee9",
+      "punctuation": "#eceff4",
+      "escape": "#ebcb8b",
+      "module": "#8fbcbb",
+      "builtin_variable": "#81a1c1",
+      "parameter": "#d8dee9"
+    },
+    "ansi": [
+      "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+      "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#8fbcbb", "#eceff4"
+    ],
+    "origin": { "user": "#88c0d0", "agent": "#d08770", "system": "#d8dee9b3" }
+  }
+}

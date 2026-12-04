@@ -1,0 +1,150 @@
+// Amber: Phosphor terminal. Amber ink, square panels, no shadows. Ported from ORMI apps/web/themes/amber.css.
+{
+  "extends": "solid",
+  "style": {
+    "panel_gap": 4,  // --frame-gutter 4px: viewports in a thin bezel
+    "panel_radius": 0,
+    "raised_radius": 0,  // --radius 0: square
+    "row_radius": 0,
+    "small_radius": 0,  // --radius-pill 0: switches are square blocks
+    "panel_border": 1,  // --panel-border-width: one-pixel phosphor rules
+    "border_width": 1,
+    "panel_shadow": "none",  // no shadows: a phosphor screen has no light source
+    "raised_shadow": "none",
+    "font_ui": "Inter",
+    "font_display": "JetBrains Mono",  // --font-display: monospace headings
+    "font_label": "JetBrains Mono",  // --font-label: console labels
+    "label_caps": true,  // --label-transform: uppercase
+    "font_code": "JetBrains Mono"
+  },
+  "dark": {
+    // --background: warm near-black glass (ORMI scanlines it)
+    "backdrop": "oklch(0.165 0.012 70)",
+    // --card: panels a hair lighter than the page
+    "editor": "oklch(0.195 0.014 70)",
+    // --sidebar: between page and panel, so the chrome reads apart from the 4 px bezel
+    "glass": "oklch(0.18 0.013 70)",
+    "glass_raised": "oklch(0.215 0.016 70)",
+    // --muted
+    "card": "oklch(0.245 0.018 70)",
+    // --accent
+    "card_hover": "oklch(0.29 0.04 70)",
+    // --border: the phosphor rule
+    "hairline": "oklch(0.34 0.045 70)",
+    "highlight": "oklch(1 0 0 / 0)",
+    "text": "oklch(0.86 0.11 76)",
+    "text_muted": "oklch(0.69 0.075 72)",
+    // designed: dimmer phosphor, a step below --muted-foreground
+    "text_faint": "oklch(0.56 0.055 70)",
+    // --primary
+    "accent": "oklch(0.8 0.15 68)",
+    "accent_fill": "oklch(0.8 0.15 68 / 0.14)",
+    "accent_fill_strong": "oklch(0.8 0.15 68 / 0.24)",
+    // --warning-text: yellow, apart from the amber primary
+    "warning": "oklch(0.9 0.18 110)",
+    // no shadows in this preset
+    "shadow": "oklch(0 0 0 / 0.3)",
+    // agent: red-orange, the one warm hue apart from amber
+    "origin": { "user": "oklch(0.8 0.15 68)", "agent": "oklch(0.72 0.14 40)", "system": "oklch(0.86 0.11 76 / 0.7)" },
+    // designed: near-monochrome phosphor, varied by lightness and chroma (hue 45-95); comments dim amber
+    "syntax": {
+      "keyword": "oklch(0.82 0.16 66)",
+      "function": "oklch(0.92 0.1 82)",
+      "type": "oklch(0.8 0.12 58)",
+      "string": "oklch(0.78 0.09 92)",
+      "constant": "oklch(0.78 0.16 52)",
+      "comment": "oklch(0.52 0.06 70)",
+      "macro": "oklch(0.74 0.14 48)",
+      "attribute": "oklch(0.68 0.08 72)",
+      "property": "oklch(0.84 0.08 78)",
+      "punctuation": "oklch(0.64 0.07 72)",
+      "escape": "oklch(0.9 0.16 95)",
+      "module": "oklch(0.74 0.1 68)",
+      "builtin_variable": "oklch(0.76 0.13 45)",
+      "parameter": "oklch(0.88 0.05 80)"
+    },
+    // designed: the ANSI hues kept recognisable; white is the phosphor
+    "ansi": [
+      "oklch(0.27 0.02 70)", // black
+      "oklch(0.66 0.18 30)", // red
+      "oklch(0.74 0.16 140)", // green
+      "oklch(0.88 0.16 100)", // yellow
+      "oklch(0.68 0.12 250)", // blue
+      "oklch(0.68 0.14 330)", // magenta
+      "oklch(0.78 0.1 200)", // cyan
+      "oklch(0.86 0.11 76)", // white
+      "oklch(0.46 0.04 70)", // bright black
+      "oklch(0.72 0.18 30)", // bright red
+      "oklch(0.8 0.16 140)", // bright green
+      "oklch(0.93 0.16 100)", // bright yellow
+      "oklch(0.75 0.12 250)", // bright blue
+      "oklch(0.75 0.14 330)", // bright magenta
+      "oklch(0.84 0.1 200)", // bright cyan
+      "oklch(0.95 0.07 80)" // bright white
+    ]
+  },
+  "light": {
+    // --background: cream paper stock
+    "backdrop": "oklch(0.962 0.02 85)",
+    // --card
+    "editor": "oklch(0.982 0.012 85)",
+    // --sidebar
+    "glass": "oklch(0.95 0.022 84)",
+    "glass_raised": "oklch(0.982 0.012 85)",
+    // --muted
+    "card": "oklch(0.93 0.025 82)",
+    // --accent
+    "card_hover": "oklch(0.905 0.05 78)",
+    // --border
+    "hairline": "oklch(0.85 0.04 75)",
+    "highlight": "oklch(1 0 0 / 0)",
+    "text": "oklch(0.29 0.05 58)",
+    "text_muted": "oklch(0.47 0.06 60)",
+    "text_faint": "oklch(0.58 0.06 62)",
+    // --ring: --primary (L 0.76) is a highlighter fill, too light as text
+    "accent": "oklch(0.62 0.15 62)",
+    // --primary as the highlighter behind active items
+    "accent_fill": "oklch(0.76 0.155 68 / 0.14)",
+    "accent_fill_strong": "oklch(0.76 0.155 68 / 0.24)",
+    // --warning-text: yellow-olive
+    "warning": "oklch(0.5 0.11 110)",
+    "shadow": "oklch(0 0 0 / 0.3)",
+    // agent: red-orange ink
+    "origin": { "user": "oklch(0.62 0.15 62)", "agent": "oklch(0.55 0.15 38)", "system": "oklch(0.29 0.05 58 / 0.7)" },
+    // designed: brown-amber inks of one hue family, varied by lightness and chroma
+    "syntax": {
+      "keyword": "oklch(0.5 0.13 60)",
+      "function": "oklch(0.36 0.07 58)",
+      "type": "oklch(0.48 0.11 52)",
+      "string": "oklch(0.52 0.1 85)",
+      "constant": "oklch(0.54 0.15 50)",
+      "comment": "oklch(0.66 0.05 70)",
+      "macro": "oklch(0.5 0.14 45)",
+      "attribute": "oklch(0.55 0.07 70)",
+      "property": "oklch(0.42 0.07 65)",
+      "punctuation": "oklch(0.52 0.05 65)",
+      "escape": "oklch(0.54 0.12 95)",
+      "module": "oklch(0.44 0.09 62)",
+      "builtin_variable": "oklch(0.5 0.13 42)",
+      "parameter": "oklch(0.34 0.04 70)"
+    },
+    "ansi": [
+      "oklch(0.29 0.05 58)", // black
+      "oklch(0.52 0.18 30)", // red
+      "oklch(0.52 0.14 140)", // green
+      "oklch(0.6 0.12 95)", // yellow
+      "oklch(0.5 0.13 250)", // blue
+      "oklch(0.52 0.15 330)", // magenta
+      "oklch(0.54 0.09 200)", // cyan
+      "oklch(0.6 0.05 70)", // white
+      "oklch(0.44 0.05 58)", // bright black
+      "oklch(0.6 0.18 30)", // bright red
+      "oklch(0.6 0.14 140)", // bright green
+      "oklch(0.68 0.12 95)", // bright yellow
+      "oklch(0.58 0.13 250)", // bright blue
+      "oklch(0.6 0.15 330)", // bright magenta
+      "oklch(0.62 0.09 200)", // bright cyan
+      "oklch(0.68 0.04 70)" // bright white
+    ]
+  }
+}

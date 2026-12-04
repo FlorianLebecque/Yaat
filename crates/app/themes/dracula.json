@@ -1,1 +1,90 @@
-{ "extends": "solid" }
+// Dracula for Scroll. Dark = Dracula Classic, light = Alucard Classic (Dracula's official light variant).
+// Credit: Zeno Rocha (creator) and Lucas de Franca (maintainer), Dracula Theme. Licence: MIT.
+// Sources:
+//   https://draculatheme.com/spec (palettes, ANSI, UI backgrounds, token rules)
+//   https://github.com/dracula/cursor/blob/main/dev/src/classic.yml and alucard.yml (the spec's reference port)
+//   https://github.com/dracula/visual-studio-code/blob/main/src/dracula.yml
+// glass = Background Dark (sidebar), backdrop and hairline = Background Darker,
+// glass_raised = "floating interactive elements". Muted text is the foreground with alpha:
+// the Comment tone is under 4.5:1 on the sidebar.
+{
+  "extends": "solid",
+  "dark": {
+    "editor": "#282a36",
+    "glass": "#21222c",
+    "backdrop": "#191a21",
+    "glass_raised": "#343746",
+    "card": "#f8f8f20d",
+    "card_hover": "#f8f8f217",
+    "hairline": "#191a21",
+    "highlight": "#00000000",
+    "text": "#f8f8f2",
+    "text_muted": "#f8f8f299",
+    "text_faint": "#6272a4",
+    "accent": "#bd93f9",
+    "accent_fill": "#bd93f924",
+    "accent_fill_strong": "#bd93f938",
+    "warning": "#f1fa8c",
+    "shadow": "#00000060",
+    "syntax": {
+      "keyword": "#ff79c6",
+      "function": "#50fa7b",
+      "type": "#8be9fd",
+      "string": "#f1fa8c",
+      "constant": "#bd93f9",
+      "comment": "#6272a4",
+      "macro": "#50fa7b",
+      "attribute": "#50fa7b",
+      "property": "#f8f8f2",
+      "punctuation": "#f8f8f2",
+      "escape": "#ff79c6",
+      "module": "#f8f8f2",
+      "builtin_variable": "#bd93f9",
+      "parameter": "#ffb86c"
+    },
+    "ansi": [
+      "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+      "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff"
+    ],
+    "origin": { "user": "#bd93f9", "agent": "#ffb86c", "system": "#f8f8f2b3" }
+  },
+  "light": {
+    "editor": "#fffbeb",
+    "glass": "#ceccc0",
+    "backdrop": "#bcbab3",
+    "glass_raised": "#efeddc",
+    "card": "#1f1f1f0a",
+    "card_hover": "#1f1f1f12",
+    "hairline": "#bcbab3",
+    "highlight": "#00000000",
+    "text": "#1f1f1f",
+    "text_muted": "#1f1f1fb3",
+    "text_faint": "#6c664b",
+    "accent": "#644ac9",
+    "accent_fill": "#644ac924",
+    "accent_fill_strong": "#644ac938",
+    "warning": "#846e15",
+    "shadow": "#00000020",
+    "syntax": {
+      "keyword": "#a3144d",
+      "function": "#14710a",
+      "type": "#036a96",
+      "string": "#846e15",
+      "constant": "#644ac9",
+      "comment": "#6c664b",
+      "macro": "#14710a",
+      "attribute": "#14710a",
+      "property": "#1f1f1f",
+      "punctuation": "#1f1f1f",
+      "escape": "#a3144d",
+      "module": "#1f1f1f",
+      "builtin_variable": "#644ac9",
+      "parameter": "#a34d14"
+    },
+    "ansi": [
+      "#fffbeb", "#cb3a2a", "#14710a", "#846e15", "#644ac9", "#a3144d", "#036a96", "#1f1f1f",
+      "#6c664b", "#d74c3d", "#198d0c", "#9e841a", "#7862d0", "#bf185a", "#047fb4", "#2c2b31"
+    ],
+    "origin": { "user": "#644ac9", "agent": "#a34d14", "system": "#1f1f1f8c" }
+  }
+}

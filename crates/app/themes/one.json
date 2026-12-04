@@ -1,1 +1,99 @@
-{ "extends": "solid" }
+// One: Atom One Dark (dark) and Atom One Light (light), from the Atom editor's built-in packages.
+// MIT licence, Copyright (c) 2016 GitHub Inc.
+// Sources (colours are the packages' hsl() values, computed to hex with lessc):
+//   https://github.com/atom/atom/tree/master/packages/one-dark-syntax/styles  (colors.less, syntax-variables.less, syntax/base.less)
+//   https://github.com/atom/atom/tree/master/packages/one-light-syntax/styles
+//   https://github.com/atom/atom/tree/master/packages/one-dark-ui/styles      (ui-variables.less, ui-variables-custom.less)
+//   https://github.com/atom/atom/tree/master/packages/one-light-ui/styles
+// Syntax: keyword hue-3, function hue-2, class/type hue-6-2, string hue-4, constant and
+// attribute hue-6, this/self and properties hue-5, escapes hue-1, comments mono-3.
+// Chrome: tree view / tab bar (level-3), overlays, borders and UI text tiers from One UI.
+// Atom ships no terminal palette. Dark ANSI follows joshdick/onedark.vim's terminal mapping
+// (https://github.com/joshdick/onedark.vim, MIT), whose colours are One Dark's; light ANSI
+// applies the same mapping to One Light's colours.
+// Text is the code text (mono-1). Dark muted is One Dark UI's text-color, faint mono-2 (mono-3
+// is the comment colour, not UI text); light muted and faint are One Light UI's text-color and
+// text-color-subtle.
+{
+  "extends": "solid",
+  "dark": {
+    "backdrop": "#181a1f",
+    "glass": "#21252b",
+    "glass_raised": "#252830",
+    "editor": "#282c34",
+    "card": "#9da5b414",
+    "card_hover": "#9da5b424",
+    "hairline": "#181a1f",
+    "highlight": "#00000000",
+    "text": "#abb2bf",
+    "text_muted": "#9da5b4",
+    "text_faint": "#828997",
+    "accent": "#61afef",
+    "accent_fill": "#61afef24",
+    "accent_fill_strong": "#61afef38",
+    "warning": "#e5c07b",
+    "shadow": "#00000060",
+    "syntax": {
+      "keyword": "#c678dd",
+      "function": "#61afef",
+      "type": "#e5c07b",
+      "string": "#98c379",
+      "constant": "#d19a66",
+      "comment": "#5c6370",
+      "macro": "#56b6c2",
+      "attribute": "#d19a66",
+      "property": "#e06c75",
+      "punctuation": "#abb2bf",
+      "escape": "#56b6c2",
+      "module": "#e5c07b",
+      "builtin_variable": "#e06c75",
+      "parameter": "#abb2bf"
+    },
+    "ansi": ["#282c34", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf", "#3e4452", "#be5046", "#98c379", "#d19a66", "#61afef", "#c678dd", "#56b6c2", "#5c6370"],
+    "origin": {
+      "user": "#61afef",
+      "agent": "#d19a66",
+      "system": "#abb2bfb3"
+    }
+  },
+  "light": {
+    "backdrop": "#dbdbdc",
+    "glass": "#eaeaeb",
+    "glass_raised": "#ffffff",
+    "editor": "#fafafa",
+    "card": "#42424314",
+    "card_hover": "#42424324",
+    "hairline": "#dbdbdc",
+    "highlight": "#00000000",
+    "text": "#383a42",
+    "text_muted": "#424243",
+    "text_faint": "#8e8e90",
+    "accent": "#4078f2",
+    "accent_fill": "#4078f224",
+    "accent_fill_strong": "#4078f238",
+    "warning": "#cb7701",
+    "shadow": "#00000020",
+    "syntax": {
+      "keyword": "#a626a4",
+      "function": "#4078f2",
+      "type": "#cb7701",
+      "string": "#50a14f",
+      "constant": "#b76b01",
+      "comment": "#a0a1a7",
+      "macro": "#0184bc",
+      "attribute": "#b76b01",
+      "property": "#e45649",
+      "punctuation": "#383a42",
+      "escape": "#0184bc",
+      "module": "#cb7701",
+      "builtin_variable": "#e45649",
+      "parameter": "#383a42"
+    },
+    "ansi": ["#383a42", "#e45649", "#50a14f", "#cb7701", "#4078f2", "#a626a4", "#0184bc", "#a0a1a7", "#696c77", "#ca1243", "#50a14f", "#b76b01", "#4078f2", "#a626a4", "#0184bc", "#fafafa"],
+    "origin": {
+      "user": "#4078f2",
+      "agent": "#e45649",
+      "system": "#383a428c"
+    }
+  }
+}
