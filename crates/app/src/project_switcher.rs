@@ -1,40 +1,117 @@
-//! The Projects panel (Gitea #9): the projects opened lately, then the git
-//! repos under the `projects.roots` folders, filtered as the user types.
-//! Choosing one opens it in this window, in place of the current project
-//! (`yaat_core::projects` keeps the list).
+//! The Projects panel (Gitea #9), the Automatic Projects Bar VS Code
+//! extension made part of Yaat: the projects opened lately, then every
+//! project found under the `projects.roots` folders as a tree of the folders
+//! holding them, each with its type's icon, version and branch; typing
+//! filters them all. A project opens in this window, in place of the
+//! current one, or in a new window (another Yaat). `yaat_core::projects`
+//! finds them.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
-use std::time::Instant;
-
-use gpui::{Context, Entity, EventEmitter, KeyDownEvent, ScrollEvent, Subscription, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, Entity, EventEmitter, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    ScrollEvent, SharedString, Subscription, Window, div, hsla, prelude::*, px,
+};
 use serde::{Deserialize, Serialize};
-use yaat_core::projects::{self, Candidate};
+use yaat_core::projects::{
+    self, Candidate, Node, ScanOptions,
+    detect::{self, Exclude, Rule},
+};
 use yaat_ui::{
     Theme,
-    components::ScrollArea,
+    components::{ScrollArea, ShadowSize, icon_button, line, shadows},
     theme::{fonts, metrics, space},
 };
 
 use crate::{
     editor::{Editor, EditorEvent},
-    registry::{self, Module, Registry},
+    project_icons,
+    registry::{self, Module, Registry, RunCommand},
 };
 
 /// Rows Page Up and Page Down move by.
 const PAGE: isize = 10;
+/// Recent projects listed above the tree; the filter searches them all.
+const RECENT_SHOWN: usize = 5;
+/// Each level of the tree's indent, as the file tree's.
+const INDENT: f32 = 14.;
+/// A project type's icon.
+const TYPE_ICON: f32 = 14.;
+
+/// Lucide `refresh-cw` and `app-window` (ISC).
+const REFRESH_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>"#;
+const NEW_WINDOW_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/></svg>"#;
+
+/// What clicking a project does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickAction {
+    /// Opens it in this window, in place of the current project.
+    #[default]
+    CurrentWindow,
+    NewWindow,
+    /// Only selects it: Enter, its button and its menu open it.
+    None,
+}
 
 /// `"projects"` settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectsSettings {
-    /// Folders searched for git repos, `~` for the home folder.
+    /// Folders searched for projects, `~` for the home folder.
     pub roots: Vec<String>,
+    /// Folders never searched: a name, or a glob on the whole path.
+    pub exclude: Vec<String>,
+    /// How many folders down a base folder is searched, 1 to 10.
+    pub max_depth: f64,
+    pub show_hidden: bool,
+    /// Project types turned off: built-in ids, or `custom-<id>`.
+    pub disabled_detectors: Vec<String>,
+    /// Project types of your own (`detect::Rule`).
+    pub custom_detectors: Vec<Rule>,
+    pub click: ClickAction,
+    /// Tints the title bar with a colour from the project's name.
+    pub title_bar_tint: bool,
 }
 
 impl Default for ProjectsSettings {
     fn default() -> Self {
-        Self { roots: vec!["~/Repos".into()] }
+        Self {
+            roots: vec!["~/Repos".into()],
+            exclude: ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/build/**", "**/target/**", "**/.cache/**"]
+                .map(String::from)
+                .to_vec(),
+            max_depth: 5.,
+            show_hidden: false,
+            disabled_detectors: Vec::new(),
+            custom_detectors: Vec::new(),
+            click: ClickAction::CurrentWindow,
+            title_bar_tint: true,
+        }
+    }
+}
+
+impl ProjectsSettings {
+    fn scan_options(&self) -> ScanOptions {
+        let exclude: Vec<String> =
+            self.exclude.iter().map(|p| projects::expand_home(p).to_string_lossy().into_owned()).collect();
+        ScanOptions {
+            roots: self.roots.iter().map(|r| projects::expand_home(r)).collect(),
+            max_depth: self.max_depth.round().clamp(1., 10.) as usize,
+            exclude: Exclude::new(&exclude),
+            show_hidden: self.show_hidden,
+            detectors: detect::detectors(&self.custom_detectors, &self.disabled_detectors),
+        }
+    }
+
+    /// Whether going from `self` to `other` needs a new scan.
+    fn scans_differently(&self, other: &Self) -> bool {
+        let scan = |s: &Self| Self { click: ClickAction::default(), title_bar_tint: true, ..s.clone() };
+        scan(self) != scan(other)
     }
 }
 
@@ -42,12 +119,51 @@ impl yaat_core::settings::Settings for ProjectsSettings {
     const NAMESPACE: &'static str = "projects";
     const FIELDS: &'static [yaat_core::settings::Field] = {
         use yaat_core::settings::{Field, Kind};
-        &[Field {
-            key: "roots",
-            title: "Project folders",
-            help: "Folders searched for git repos to switch to, a few levels down.",
-            kind: Kind::List,
-        }]
+        &[
+            Field {
+                key: "roots",
+                title: "Project folders",
+                help: "Folders searched for projects, ~ for your home folder.",
+                kind: Kind::List,
+            },
+            Field {
+                key: "exclude",
+                title: "Skipped folders",
+                help: "A folder's name (archive), or a glob on its whole path (**/archive/**, ~/Repos/old/**).",
+                kind: Kind::List,
+            },
+            Field {
+                key: "max_depth",
+                title: "Search depth",
+                help: "How many folders down each project folder is searched.",
+                kind: Kind::Number { min: 1., max: 10., step: 1., from: 5. },
+            },
+            Field {
+                key: "show_hidden",
+                title: "Hidden folders",
+                help: "Search folders whose name starts with a dot.",
+                kind: Kind::Toggle,
+            },
+            Field {
+                key: "disabled_detectors",
+                title: "Project types turned off",
+                help: "git, npm, python, rust, go, docker, java, csharp, php, ruby, cpp, vscode; yours as custom-<id>. \
+                       Add your own types as custom_detectors in the JSON.",
+                kind: Kind::List,
+            },
+            Field {
+                key: "click",
+                title: "Clicking a project",
+                help: "Opens it here, in a new window, or only selects it.",
+                kind: Kind::Choice(&["current_window", "new_window", "none"]),
+            },
+            Field {
+                key: "title_bar_tint",
+                title: "Tint the title bar",
+                help: "A soft colour from the project's name, so each window looks different.",
+                kind: Kind::Toggle,
+            },
+        ]
     };
 }
 
@@ -59,15 +175,29 @@ impl Module for ProjectsModule {
         r.command("workspace.switch_project", "Switch Project…", |w, _, cx| w.show_projects(cx))
             .key("ctrl-alt-p");
         r.menu_command("app.file", "workspace.switch_project").group("0_project");
+        r.command("projects.refresh", "Refresh Projects", |w, _, cx| w.refresh_projects(cx));
+        r.command("projects.open", "Open", |w, _, cx| w.open_target_project(false, cx))
+            .when("project.path && project.is_project");
+        r.command("projects.open_new_window", "Open in New Window", |w, _, cx| w.open_target_project(true, cx))
+            .when("project.path");
+        r.menu_command("projects.entry", "projects.open").group("1_open").order(0);
+        r.menu_command("projects.entry", "projects.open_new_window").group("1_open").order(1);
+        r.menu_command("projects.entry", "file.reveal_in_file_manager").group("2_reveal");
+        r.menu_command("projects.entry", "file.copy_path").group("3_path");
     }
 }
 
-/// Where the recent projects are kept, next to the saved layouts.
-fn recent_path() -> Option<PathBuf> {
+/// Yaat's state folder, next to the saved layouts.
+fn state_file(name: &str) -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(state.join("yaat/recent-projects"))
+    Some(state.join("yaat").join(name))
+}
+
+/// Where the recent projects are kept.
+fn recent_path() -> Option<PathBuf> {
+    state_file("recent-projects")
 }
 
 /// Puts `root` first among the recent projects.
@@ -80,21 +210,92 @@ pub fn remember(root: &Path) {
     }
 }
 
+/// The folders folded in the tree, kept for every window and project.
+fn collapsed_path() -> Option<PathBuf> {
+    state_file("projects-collapsed")
+}
+
+/// Opens `path` in a new window: another Yaat, so each window keeps its own
+/// project-wide state (settings, language servers).
+pub fn open_in_new_window(path: &Path) {
+    let child = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(path).spawn());
+    match child {
+        // Reaped when it exits, so it leaves no zombie behind.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => eprintln!("yaat: cannot open {} in a new window: {e}", path.display()),
+    }
+}
+
+/// The title bar's colours for the project at `root` (background, text):
+/// a soft pastel on light themes, a muted chalkboard tint on dark ones,
+/// dimmer while the window is inactive. The hue is the VS Code extension's
+/// for the same folder name.
+pub fn title_tint(root: &Path, dark: bool, active: bool) -> (Hsla, Hsla) {
+    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let hash = name.encode_utf16().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+    let hue = (hash % 360) as f32 / 360.;
+    let c = |s: f32, l: f32| hsla(hue, s / 100., l / 100., 1.);
+    match (dark, active) {
+        (true, true) => (c(22., 25.), c(30., 90.)),
+        (true, false) => (c(12., 22.), c(10., 62.)),
+        (false, true) => (c(30., 74.), c(30., 16.)),
+        (false, false) => (c(18., 66.), c(15., 28.)),
+    }
+}
+
 pub enum ProjectsEvent {
-    Open(PathBuf),
+    Open { path: PathBuf, new_window: bool },
+    ContextMenu { path: PathBuf, is_project: bool, position: Point<Pixels> },
     /// Escape in an empty filter: focus goes back to the workspace.
     Dismiss,
 }
 
+#[derive(Clone)]
+enum Row {
+    Header(&'static str),
+    /// A line of text: scanning, nothing found.
+    Note(SharedString),
+    Folder { path: PathBuf, name: String, depth: usize, open: bool },
+    /// `node`: what the scan found there (without children); a plain node
+    /// for a recent project no rule matches.
+    Project { node: Node, depth: usize, detail: Option<String> },
+}
+
+impl Row {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Row::Folder { path, .. } => Some(path),
+            Row::Project { node, .. } => Some(&node.path),
+            _ => None,
+        }
+    }
+}
+
 pub struct ProjectsView {
+    /// The project this window shows.
+    current: PathBuf,
     field: Entity<Editor>,
     /// The filter last applied, so redraws of the field keep the cursor.
     query: String,
-    /// Every project listed, and the ones the filter keeps, best first.
+    /// The settings the tree was scanned with.
+    settings: ProjectsSettings,
+    tree: Vec<Node>,
+    /// Every project found, by path: the tree's and recent ones outside it.
+    found: HashMap<PathBuf, Node>,
+    scanning: bool,
+    /// Bumped per scan, so an older scan finishing late is dropped.
+    generation: u64,
+    /// Newest first, without the current project.
+    recent: Vec<PathBuf>,
+    collapsed: BTreeSet<PathBuf>,
+    /// What the filter searches, and the ones it keeps.
     candidates: Vec<Candidate>,
     shown: Vec<usize>,
-    /// The row Enter opens, within `shown`.
-    cursor: usize,
+    rows: Vec<Row>,
+    /// The row Enter acts on.
+    cursor: Option<usize>,
     scroll: ScrollArea,
     _subscriptions: Vec<Subscription>,
 }
@@ -102,89 +303,384 @@ pub struct ProjectsView {
 impl EventEmitter<ProjectsEvent> for ProjectsView {}
 
 impl ProjectsView {
-    /// Lists the recent projects at once, and the repos under the base
-    /// folders once found. `current` is left out.
     pub fn new(current: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Editor::new_field(theme, cx));
         let subscriptions = vec![
             cx.observe(&field, |this, _, cx| this.refilter(cx)),
             cx.subscribe(&field, |this, field, event, cx| match event {
-                EditorEvent::Submit => this.open(this.cursor, cx),
+                EditorEvent::Submit => this.activate(cx),
                 EditorEvent::Cancel if field.read(cx).text(cx).is_empty() => cx.emit(ProjectsEvent::Dismiss),
                 EditorEvent::Cancel => field.update(cx, |f, cx| f.clear(cx)),
                 _ => {}
             }),
+            // A settings change that finds projects differently scans again.
+            cx.observe_global::<Registry>(|this, cx| {
+                let settings = registry::settings::<ProjectsSettings>(cx, None);
+                if settings.scans_differently(&this.settings) {
+                    this.scan(cx);
+                } else {
+                    cx.notify();
+                }
+            }),
         ];
         let recent: Vec<PathBuf> =
             recent_path().map(|f| projects::load_recent(&f)).unwrap_or_default().into_iter().filter(|p| *p != current).collect();
-        let roots: Vec<PathBuf> =
-            registry::settings::<ProjectsSettings>(cx, None).roots.iter().map(|r| projects::expand_home(r)).collect();
-        // Scanning walks folders: off the UI thread.
-        let scan = cx.background_executor().spawn(async move {
-            roots.iter().flat_map(|r| projects::scan(r, projects::SCAN_DEPTH)).collect::<Vec<_>>()
+        let collapsed = collapsed_path().map(|f| projects::load_recent(&f).into_iter().collect()).unwrap_or_default();
+        let mut this = Self {
+            current,
+            field,
+            query: String::new(),
+            settings: ProjectsSettings::default(),
+            tree: Vec::new(),
+            found: HashMap::new(),
+            scanning: false,
+            generation: 0,
+            recent,
+            collapsed,
+            candidates: Vec::new(),
+            shown: Vec::new(),
+            rows: Vec::new(),
+            cursor: None,
+            scroll: ScrollArea::new(theme.style.row_h),
+            _subscriptions: subscriptions,
+        };
+        this.scan(cx);
+        this
+    }
+
+    /// The filter field, which the panel focuses when shown by its key.
+    pub fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        self.field.read(cx).focus_handle()
+    }
+
+    /// Searches the project folders again, off the UI thread.
+    pub fn scan(&mut self, cx: &mut Context<Self>) {
+        self.settings = registry::settings::<ProjectsSettings>(cx, None);
+        self.generation += 1;
+        self.scanning = true;
+        let (generation, settings, recent) = (self.generation, self.settings.clone(), self.recent.clone());
+        let task = cx.background_executor().spawn(async move {
+            let options = settings.scan_options();
+            let tree = projects::scan(&options);
+            let mut found: HashMap<PathBuf, Node> =
+                projects::flatten(&tree).into_iter().map(|n| (n.path.clone(), n.clone())).collect();
+            for path in recent {
+                if !found.contains_key(&path)
+                    && let Some(node) = projects::inspect(&path, &options.detectors)
+                {
+                    found.insert(path, node);
+                }
+            }
+            (tree, found)
         });
         cx.spawn(async move |this, cx| {
-            let scanned: Vec<PathBuf> = scan.await;
+            let (tree, found) = task.await;
             this.update(cx, |this, cx| {
-                let recent: Vec<PathBuf> = this.candidates.iter().filter(|c| c.recent).map(|c| c.path.clone()).collect();
-                let scanned: Vec<PathBuf> = scanned.into_iter().filter(|p| *p != current).collect();
-                this.candidates = projects::candidates(&recent, &scanned);
-                let query = this.field.read(cx).text(cx);
-                this.filter(query, cx);
+                if this.generation != generation {
+                    return;
+                }
+                this.scanning = false;
+                this.tree = tree;
+                this.found = found;
+                this.prune_collapsed();
+                this.rebuild(cx);
             })
             .ok();
         })
         .detach();
-        let candidates = projects::candidates(&recent, &[]);
-        Self {
-            field,
-            query: String::new(),
-            shown: (0..candidates.len()).collect(),
-            candidates,
-            cursor: 0,
-            scroll: ScrollArea::new(theme.style.row_h),
-            _subscriptions: subscriptions,
+        self.rebuild(cx);
+    }
+
+    /// Forgets folded folders the tree no longer has.
+    fn prune_collapsed(&mut self) {
+        fn folders(nodes: &[Node], out: &mut BTreeSet<PathBuf>) {
+            for n in nodes.iter().filter(|n| !n.is_project()) {
+                out.insert(n.path.clone());
+                folders(&n.children, out);
+            }
+        }
+        let mut all = BTreeSet::new();
+        folders(&self.tree, &mut all);
+        let before = self.collapsed.len();
+        self.collapsed.retain(|p| all.contains(p));
+        if self.collapsed.len() != before {
+            self.save_collapsed();
         }
     }
 
-    /// The filter field, which the panel focuses when shown by its key.
-    pub fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
-        self.field.read(cx).focus_handle()
+    fn save_collapsed(&self) {
+        let Some(file) = collapsed_path() else { return };
+        let list: Vec<PathBuf> = self.collapsed.iter().cloned().collect();
+        if let Err(e) = projects::save_recent(&file, &list) {
+            eprintln!("yaat: cannot save the folded project folders: {e}");
+        }
     }
 
     /// Filters again when the field's text changed.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.field.read(cx).text(cx);
         if query != self.query {
-            self.filter(query, cx);
+            self.query = query;
+            self.scroll.scroll.reset();
+            self.cursor = None;
+            self.rebuild(cx);
         }
     }
 
-    fn filter(&mut self, query: String, cx: &mut Context<Self>) {
-        self.shown = projects::filter(&self.candidates, &query);
-        self.query = query;
-        self.cursor = 0;
-        self.scroll.scroll.reset();
+    /// The node to show for a project at `path`.
+    fn node(&self, path: &Path) -> Node {
+        self.found.get(path).cloned().unwrap_or_else(|| Node {
+            name: path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()),
+            path: path.to_path_buf(),
+            kinds: Vec::new(),
+            metadata: Default::default(),
+            children: Vec::new(),
+        })
+    }
+
+    /// Lays out the rows again, keeping the cursor on its row.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let at = self.cursor.and_then(|i| self.rows.get(i)).and_then(Row::path).map(Path::to_path_buf);
+        let mut scanned: Vec<PathBuf> = projects::flatten(&self.tree).into_iter().map(|n| n.path.clone()).collect();
+        scanned.retain(|p| *p != self.current);
+        self.candidates = projects::candidates(&self.recent, &scanned);
+        let mut rows = Vec::new();
+        if !self.query.is_empty() {
+            self.shown = projects::filter(&self.candidates, &self.query);
+            let home = std::env::var("HOME").unwrap_or_default();
+            for &i in &self.shown {
+                let node = self.node(&self.candidates[i].path);
+                let parent = node.path.parent().map(|p| tilde(p, &home)).unwrap_or_default();
+                let detail = match node.metadata.describe() {
+                    Some(d) => format!("{d} · {parent}"),
+                    None => parent,
+                };
+                rows.push(Row::Project { node, depth: 0, detail: Some(detail) });
+            }
+            if rows.is_empty() {
+                rows.push(Row::Note("No project matches".into()));
+            }
+        } else {
+            let recent: Vec<&PathBuf> = self.recent.iter().filter(|p| p.is_dir()).take(RECENT_SHOWN).collect();
+            if !recent.is_empty() {
+                rows.push(Row::Header("Recent"));
+                for path in recent {
+                    let node = self.node(path);
+                    let detail = node.metadata.describe();
+                    rows.push(Row::Project { node, depth: 0, detail });
+                }
+                rows.push(Row::Header("All projects"));
+            }
+            if self.tree.is_empty() {
+                rows.push(Row::Note(if self.scanning {
+                    "Looking for projects…".into()
+                } else {
+                    format!("No projects in {}", self.settings.roots.join(", ")).into()
+                }));
+            }
+            self.tree_rows(&self.tree, 0, &mut rows);
+        }
+        self.rows = rows;
+        self.cursor = match at {
+            Some(at) => self.rows.iter().position(|r| r.path() == Some(&at)),
+            None => None,
+        }
+        // A filter puts the cursor on its best match, for Enter.
+        .or_else(|| (!self.query.is_empty()).then(|| self.selectable(0, 1)).flatten());
         cx.notify();
+    }
+
+    fn tree_rows(&self, nodes: &[Node], depth: usize, rows: &mut Vec<Row>) {
+        for node in nodes {
+            if node.is_project() {
+                let detail = node.metadata.describe();
+                rows.push(Row::Project { node: Node { children: Vec::new(), ..node.clone() }, depth, detail });
+            } else {
+                let open = !self.collapsed.contains(&node.path);
+                rows.push(Row::Folder { path: node.path.clone(), name: node.name.clone(), depth, open });
+                if open {
+                    self.tree_rows(&node.children, depth + 1, rows);
+                }
+            }
+        }
+    }
+
+    /// The first row from `from` on, going by `step`, that the cursor can be on.
+    fn selectable(&self, from: usize, step: isize) -> Option<usize> {
+        let mut i = from as isize;
+        while i >= 0 && (i as usize) < self.rows.len() {
+            if self.rows[i as usize].path().is_some() {
+                return Some(i as usize);
+            }
+            i += step;
+        }
+        None
     }
 
     fn move_cursor(&mut self, by: isize, cx: &mut Context<Self>) {
-        if self.shown.is_empty() {
-            return;
+        let step = by.signum();
+        let target = match self.cursor {
+            None if by > 0 => self.selectable(0, 1),
+            None => self.selectable(self.rows.len().saturating_sub(1), -1),
+            Some(at) => {
+                let goal = (at as isize + by).clamp(0, self.rows.len() as isize - 1) as usize;
+                self.selectable(goal, step).or_else(|| self.selectable(goal, -step))
+            }
+        };
+        if let Some(target) = target {
+            self.cursor = Some(target);
+            let row_h = cx.global::<Theme>().style.row_h;
+            let height = self.scroll.view_height();
+            self.scroll.scroll.reveal(target as f32 * row_h, height, row_h, Instant::now());
+            cx.notify();
         }
-        let last = self.shown.len() - 1;
-        self.cursor = self.cursor.saturating_add_signed(by).min(last);
-        // Keep the cursor's row in view.
-        let row_h = cx.global::<Theme>().style.row_h;
-        let height = self.scroll.view_height();
-        self.scroll.scroll.reveal(self.cursor as f32 * row_h, height, 0., Instant::now());
-        cx.notify();
     }
 
-    fn open(&mut self, row: usize, cx: &mut Context<Self>) {
-        if let Some(c) = self.shown.get(row).and_then(|&i| self.candidates.get(i)) {
-            cx.emit(ProjectsEvent::Open(c.path.clone()));
+    fn toggle(&mut self, path: &Path, open: bool, cx: &mut Context<Self>) {
+        let changed = if open { self.collapsed.remove(path) } else { self.collapsed.insert(path.to_path_buf()) };
+        if changed {
+            self.save_collapsed();
+            self.rebuild(cx);
         }
+    }
+
+    /// Enter: opens the project under the cursor here, or folds its folder.
+    fn activate(&mut self, cx: &mut Context<Self>) {
+        match self.cursor.and_then(|i| self.rows.get(i)).cloned() {
+            Some(Row::Project { node, .. }) => cx.emit(ProjectsEvent::Open { path: node.path, new_window: false }),
+            Some(Row::Folder { path, open, .. }) => self.toggle(&path, !open, cx),
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.cursor = Some(ix);
+        match self.rows.get(ix).cloned() {
+            Some(Row::Folder { path, open, .. }) => self.toggle(&path, !open, cx),
+            Some(Row::Project { node, .. }) => {
+                let action = registry::settings::<ProjectsSettings>(cx, None).click;
+                match action {
+                    ClickAction::CurrentWindow => cx.emit(ProjectsEvent::Open { path: node.path, new_window: false }),
+                    ClickAction::NewWindow => cx.emit(ProjectsEvent::Open { path: node.path, new_window: true }),
+                    ClickAction::None => cx.notify(),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render_row(&self, ix: usize, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let row = &self.rows[ix];
+        let base = |depth: usize| {
+            div()
+                .h(px(t.style.row_h))
+                .mx(px(t.style.row_inset))
+                .pl(px(metrics::GAP - t.style.row_inset + depth as f32 * INDENT))
+                .pr(px(t.style.row_inset))
+                .rounded(px(t.style.row_radius))
+                .flex()
+                .items_center()
+        };
+        let lit = self.cursor == Some(ix);
+        match row {
+            Row::Header(label) => base(0)
+                .font_family(t.style.font_label)
+                .text_size(px(fonts::BODY - 1.))
+                .text_color(t.text_faint)
+                .child(t.style.label(label).into_owned())
+                .into_any_element(),
+            Row::Note(text) => base(0).text_color(t.text_faint).child(line(text.clone())).into_any_element(),
+            Row::Folder { path, name, depth, open } => {
+                let (path, open) = (path.clone(), *open);
+                let tip = Tip { title: name.clone(), path: path.clone(), fields: Vec::new() };
+                base(*depth)
+                    .id(("projects-row", ix))
+                    .cursor_pointer()
+                    .text_color(t.text)
+                    .hover(|d| d.bg(t.card_hover))
+                    .when(lit, |d| d.bg(t.accent_fill))
+                    .child(
+                        div()
+                            .w(px(INDENT))
+                            .flex_none()
+                            .text_size(px(fonts::MICRO))
+                            .text_color(t.text_faint)
+                            .child(if open { "▾" } else { "▸" }),
+                    )
+                    .child(line(name.clone()))
+                    .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                            let path = path.clone();
+                            cx.emit(ProjectsEvent::ContextMenu { path, is_project: false, position: e.position })
+                        }),
+                    )
+                    .into_any_element()
+            }
+            Row::Project { node, depth, detail } => {
+                let current = node.path == self.current;
+                let icon = project_icons::icon(node.kinds.first().map_or("", |k| k.icon.as_str()));
+                let group: SharedString = format!("projects-row-{ix}").into();
+                let tip = Tip::of(node);
+                let path = node.path.clone();
+                let (menu_path, window_path) = (path.clone(), path.clone());
+                base(*depth)
+                    .id(("projects-row", ix))
+                    .group(group.clone())
+                    .gap(px(space::S6))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.card_hover))
+                    .when(lit, |d| d.bg(t.accent_fill))
+                    // Projects in the tree line up with their folders' names.
+                    .when(*depth > 0 || self.query.is_empty() && !self.tree.is_empty(), |d| {
+                        d.child(div().w(px(INDENT - space::S6)).flex_none())
+                    })
+                    .child(
+                        gpui::svg()
+                            .data(icon)
+                            .flex_none()
+                            .size(px(TYPE_ICON))
+                            .text_color(if current { t.accent } else { t.text_faint }),
+                    )
+                    .child(line(node.name.clone()).flex_none().max_w_full().text_color(t.text))
+                    .child(
+                        line(detail.clone().unwrap_or_default())
+                            .flex_1()
+                            .text_size(px(fonts::CAPTION))
+                            .text_color(t.text_faint),
+                    )
+                    .child(
+                        icon_button(t, ("projects-new-window", ix), NEW_WINDOW_ICON, t.style.icon_button_small(), false)
+                            .opacity(0.)
+                            .group_hover(group, |s| s.opacity(1.))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(ProjectsEvent::Open { path: window_path.clone(), new_window: true });
+                            })),
+                    )
+                    .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                            let path = menu_path.clone();
+                            cx.emit(ProjectsEvent::ContextMenu { path, is_project: true, position: e.position })
+                        }),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+/// `path` with the home folder as `~`.
+fn tilde(path: &Path, home: &str) -> String {
+    let path = path.display().to_string();
+    match path.strip_prefix(home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => path,
     }
 }
 
@@ -192,43 +688,11 @@ impl Render for ProjectsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<Theme>();
         self.scroll.tick(window, cx.reduce_motion());
-        let home = std::env::var("HOME").unwrap_or_default();
-        let rows: Vec<_> = self
-            .shown
-            .iter()
-            .enumerate()
-            .map(|(row, &i)| {
-                let c = &self.candidates[i];
-                let path = c.path.display().to_string();
-                let path = match path.strip_prefix(&home) {
-                    Some(rest) if !home.is_empty() => format!("~{rest}"),
-                    _ => path,
-                };
-                div()
-                    .id(("project", row))
-                    .h(px(t.style.row_h))
-                    .mx(px(t.style.row_inset))
-                    .px(px(metrics::GAP - t.style.row_inset))
-                    .rounded(px(t.style.row_radius))
-                    .flex()
-                    .items_baseline()
-                    .gap(px(space::S8))
-                    .cursor_pointer()
-                    .when(row == self.cursor, |d| d.bg(t.accent_fill))
-                    .hover(|d| d.bg(t.card_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open(row, cx)))
-                    .child(div().flex_none().text_color(t.text).child(c.name.clone()))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(fonts::CAPTION)).text_color(t.text_faint).child(path))
-                    .when(c.recent, |d| {
-                        d.child(div().flex_none().text_size(px(fonts::CAPTION)).text_color(t.text_muted).child("recent"))
-                    })
-            })
-            .collect();
+        let rows: Vec<_> = (0..self.rows.len()).map(|ix| self.render_row(ix, &t, cx)).collect();
         let field = div()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .relative()
-            .mx(px(t.style.row_inset))
-            .my(px(t.style.row_inset))
             .px(px(metrics::GAP - t.style.row_inset))
             .py(px(space::S6))
             .rounded(px(t.style.row_radius))
@@ -241,19 +705,24 @@ impl Render for ProjectsView {
                         .left(px(metrics::GAP - t.style.row_inset))
                         .top(px(space::S6))
                         .text_color(t.text_faint)
-                        .child("Switch to a project…"),
+                        .child("Search projects…"),
                 )
             });
+        let top = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(space::S4))
+            .mx(px(t.style.row_inset))
+            .my(px(t.style.row_inset))
+            .child(field)
+            .child(
+                icon_button(&t, "projects-refresh", REFRESH_ICON, t.style.icon_button_small(), self.scanning)
+                    .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
+            );
         let list = self
             .scroll
-            .render(
-                "projects",
-                window,
-                div().pb(px(t.style.row_inset)).flex().flex_col().when(rows.is_empty(), |d| {
-                    d.child(div().px(px(metrics::GAP)).text_color(t.text_faint).child("No project matches"))
-                })
-                .children(rows),
-            )
+            .render("projects", window, div().pb(px(t.style.row_inset)).flex().flex_col().children(rows))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 this.scroll.wheel(e);
                 cx.notify();
@@ -266,19 +735,111 @@ impl Render for ProjectsView {
             .flex_col()
             .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
-            // Before the field's own keys: up and down move through the list.
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                let by = match e.keystroke.key.as_str() {
-                    "up" => -1,
-                    "down" => 1,
-                    "pageup" => -PAGE,
-                    "pagedown" => PAGE,
-                    _ => return,
+            // The field's moves, before the editor runs them (keys arrive
+            // as commands): up and down go through the list; with no
+            // filter, left and right fold and unfold.
+            .capture_action(cx.listener(|this, action: &RunCommand, _, cx| {
+                let fold = |this: &mut Self, open: bool, cx: &mut Context<Self>| {
+                    if let Some(Row::Folder { path, .. }) = this.cursor.and_then(|i| this.rows.get(i)).cloned() {
+                        this.toggle(&path, open, cx);
+                    }
                 };
-                this.move_cursor(by, cx);
+                match action.id.as_ref() {
+                    "edit.move_up" => this.move_cursor(-1, cx),
+                    "edit.move_down" => this.move_cursor(1, cx),
+                    "edit.move_page_up" => this.move_cursor(-PAGE, cx),
+                    "edit.move_page_down" => this.move_cursor(PAGE, cx),
+                    "edit.move_left" if this.query.is_empty() => fold(this, false, cx),
+                    "edit.move_right" if this.query.is_empty() => fold(this, true, cx),
+                    _ => return,
+                }
                 cx.stop_propagation();
             }))
-            .child(field)
+            .child(top)
             .child(list)
+    }
+}
+
+/// A row's details on hover: name, path, then what is known of the project.
+#[derive(Clone)]
+struct Tip {
+    title: String,
+    path: PathBuf,
+    fields: Vec<(String, String)>,
+}
+
+impl Tip {
+    fn of(node: &Node) -> Self {
+        let m = &node.metadata;
+        let mut fields = Vec::new();
+        let mut add = |label: &str, value: Option<String>| {
+            if let Some(v) = value.filter(|v| !v.is_empty()) {
+                fields.push((label.to_string(), v));
+            }
+        };
+        add("Types", Some(node.kinds.iter().map(|k| k.name.as_str()).collect::<Vec<_>>().join(", ")));
+        add("Description", m.description.clone());
+        add("Version", m.version.clone());
+        add("Branch", m.branch.clone());
+        add("Dependencies", m.dependencies.filter(|n| *n > 0).map(|n| format!("{n} packages")));
+        add("Scripts", m.scripts.filter(|n| *n > 0).map(|n| format!("{n} available")));
+        for (label, value) in &m.extra {
+            add(label, Some(value.clone()));
+        }
+        Self { title: node.name.clone(), path: node.path.clone(), fields }
+    }
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.global::<Theme>();
+        let home = std::env::var("HOME").unwrap_or_default();
+        div()
+            .max_w(px(420.))
+            .p(px(space::S8))
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .rounded(px(t.style.row_radius))
+            .bg(t.glass_raised)
+            .border(px(t.style.border_width))
+            .border_color(t.hairline)
+            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+            .font_family(t.style.font_ui)
+            .text_size(px(fonts::SECONDARY))
+            .text_color(t.text)
+            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(self.title.clone()))
+            .child(div().text_color(t.text_faint).child(tilde(&self.path, &home)))
+            .children(self.fields.iter().map(|(label, value)| {
+                div()
+                    .flex()
+                    .gap(px(space::S6))
+                    .child(div().flex_none().text_color(t.text_muted).child(format!("{label}:")))
+                    .child(div().min_w_0().child(value.clone()))
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tint_is_stable_and_follows_the_theme() {
+        let (light, _) = title_tint(Path::new("/r/yaat"), false, true);
+        let (dark, _) = title_tint(Path::new("/x/yaat"), true, true);
+        // Same name, same hue, wherever it is.
+        assert_eq!(light.h, dark.h);
+        assert!(light.l > dark.l);
+        // "a" is 97: hue 97.
+        assert!((title_tint(Path::new("/a"), false, true).0.h - 97. / 360.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn click_and_tint_do_not_rescan() {
+        let base = ProjectsSettings::default();
+        let other = ProjectsSettings { click: ClickAction::NewWindow, title_bar_tint: false, ..base.clone() };
+        assert!(!base.scans_differently(&other));
+        assert!(base.scans_differently(&ProjectsSettings { show_hidden: true, ..base.clone() }));
     }
 }

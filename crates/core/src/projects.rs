@@ -1,17 +1,21 @@
 //! The projects to switch to (Gitea #9): the ones opened lately, then the
-//! git repos found under base folders, filtered as the user types.
+//! projects found under base folders (`detect` says what makes one, as a
+//! tree of the folders holding them), filtered as the user types.
+
+pub mod detect;
+pub mod metadata;
 
 use std::{
+    cmp::Ordering,
     io,
     path::{Path, PathBuf},
 };
 
+use detect::{Detector, Entry, EntryKind, Exclude};
+use metadata::Metadata;
+
 /// How many recent projects are kept.
 pub const RECENT_MAX: usize = 30;
-/// How deep a base folder is searched for repos.
-pub const SCAN_DEPTH: usize = 3;
-/// Folders never searched for repos.
-const SKIP: &[&str] = &["node_modules", "target", "build", "dist", "vendor", "__pycache__"];
 
 /// A project the switcher lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,33 +58,201 @@ pub fn save_recent(file: &Path, recent: &[PathBuf]) -> io::Result<()> {
     std::fs::write(file, text)
 }
 
-/// The git repos under `root`, at most `depth` folders down. A folder
-/// holding `.git` (a folder, or a file as in a worktree) is one; what is
-/// inside it is not searched. Hidden folders and build output are skipped.
-pub fn scan(root: &Path, depth: usize) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    scan_into(root, depth, &mut out);
-    out.sort();
+/// What to search for projects, from the `projects` settings.
+#[derive(Debug, Default)]
+pub struct ScanOptions {
+    /// Base folders, `~` expanded.
+    pub roots: Vec<PathBuf>,
+    /// How many folders down a base folder is searched.
+    pub max_depth: usize,
+    pub exclude: Exclude,
+    /// Search folders whose name starts with a dot.
+    pub show_hidden: bool,
+    /// Highest priority first.
+    pub detectors: Vec<Detector>,
+}
+
+/// A project type a folder matched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kind {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+}
+
+/// A base folder, a folder holding projects, or a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub name: String,
+    pub path: PathBuf,
+    /// A project's types, the one giving its icon first; empty for a folder.
+    pub kinds: Vec<Kind>,
+    pub metadata: Metadata,
+    /// A folder's folders and projects: folders first, then projects by
+    /// type, then by name.
+    pub children: Vec<Node>,
+}
+
+impl Node {
+    pub fn is_project(&self) -> bool {
+        !self.kinds.is_empty()
+    }
+}
+
+/// The projects under the base folders, as a tree mirroring the folders.
+/// A folder a rule matches is a project, not searched inside; another is
+/// kept when it holds a project. Each base folder is a top node; one
+/// reached twice (overlapping or linked) shows once. Links to folders are
+/// followed, unless they lead back up.
+pub fn scan(options: &ScanOptions) -> Vec<Node> {
+    let mut seen = Vec::new();
+    let mut out: Vec<Node> = Vec::new();
+    for root in &options.roots {
+        let Ok(real) = root.canonicalize() else { continue };
+        if seen.contains(&real) {
+            continue;
+        }
+        seen.push(real.clone());
+        if let Some(node) = scan_dir(root, &real, 0, options) {
+            out.push(node);
+        }
+    }
     out
 }
 
-fn scan_into(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if dir.join(".git").exists() {
-        out.push(dir.to_path_buf());
-        return;
+fn scan_dir(dir: &Path, real: &Path, depth: usize, options: &ScanOptions) -> Option<Node> {
+    let entries = list(dir)?;
+    if let Some(project) = detect(dir, &entries, &options.detectors) {
+        return Some(project);
     }
-    if depth == 0 {
-        return;
+    if depth >= options.max_depth {
+        return None;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        // Not following links: a link back up would loop.
-        if name.starts_with('.') || SKIP.contains(&name.as_ref()) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
+    let mut children: Vec<Node> = entries
+        .iter()
+        .filter(|e| e.kind != EntryKind::File && (options.show_hidden || !e.name.starts_with('.')))
+        .filter_map(|e| {
+            let path = dir.join(&e.name);
+            if options.exclude.matches(&path, &e.name) {
+                return None;
+            }
+            let child_real = match e.kind {
+                EntryKind::Dir => real.join(&e.name),
+                // A link: followed to a folder that is not this one or above it.
+                _ => {
+                    let target = path.canonicalize().ok().filter(|t| t.is_dir())?;
+                    if real.starts_with(&target) {
+                        return None;
+                    }
+                    target
+                }
+            };
+            scan_dir(&path, &child_real, depth + 1, options)
+        })
+        .collect();
+    if children.is_empty() {
+        return None;
+    }
+    children.sort_by(|a, b| rank(a, options).cmp(&rank(b, options)).then_with(|| natural(&a.name, &b.name)));
+    Some(Node { name: name_of(dir), path: dir.to_path_buf(), kinds: Vec::new(), metadata: Metadata::default(), children })
+}
+
+/// Folders first, then projects in the order of their main type's rule.
+fn rank(node: &Node, options: &ScanOptions) -> isize {
+    match node.kinds.first() {
+        Some(kind) => options.detectors.iter().position(|d| d.id == kind.id).map_or(isize::MAX, |i| i as isize),
+        None => -1,
+    }
+}
+
+/// `dir` as a project, when a rule (not only supplementary ones) matches
+/// it: its types and metadata.
+pub fn inspect(dir: &Path, detectors: &[Detector]) -> Option<Node> {
+    detect(dir, &list(dir)?, detectors)
+}
+
+fn detect(dir: &Path, entries: &[Entry], detectors: &[Detector]) -> Option<Node> {
+    let matched: Vec<&Detector> = detectors.iter().filter(|d| d.matches(entries)).collect();
+    let primary = *matched.iter().find(|d| !d.supplementary)?;
+    let ordered = std::iter::once(primary).chain(matched.iter().copied().filter(|d| !std::ptr::eq(*d, primary)));
+    let kinds: Vec<Kind> =
+        ordered.map(|d| Kind { id: d.id.clone(), name: d.name.clone(), icon: d.icon.clone() }).collect();
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let ids: Vec<&str> = kinds.iter().map(|k| k.id.as_str()).collect();
+    let metadata = metadata::extract(dir, &names, &ids);
+    Some(Node { name: name_of(dir), path: dir.to_path_buf(), kinds, metadata, children: Vec::new() })
+}
+
+fn list(dir: &Path) -> Option<Vec<Entry>> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    Some(
+        entries
+            .flatten()
+            .filter_map(|e| {
+                let t = e.file_type().ok()?;
+                let kind = if t.is_symlink() {
+                    EntryKind::Link
+                } else if t.is_dir() {
+                    EntryKind::Dir
+                } else {
+                    EntryKind::File
+                };
+                Some(Entry { name: e.file_name().to_string_lossy().into_owned(), kind })
+            })
+            .collect(),
+    )
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Every project of a tree, depth first.
+pub fn flatten(nodes: &[Node]) -> Vec<&Node> {
+    let mut out = Vec::new();
+    for node in nodes {
+        if node.is_project() {
+            out.push(node);
+        } else {
+            out.extend(flatten(&node.children));
         }
-        scan_into(&entry.path(), depth - 1, out);
+    }
+    out
+}
+
+/// Compares names as people sort them: ignoring case, numbers by value
+/// ("v2" before "v10").
+pub fn natural(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let number = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(c) = it.next_if(char::is_ascii_digit) {
+                        s.push(c);
+                    }
+                    s
+                };
+                let (x, y) = (number(&mut a), number(&mut b));
+                let (tx, ty) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+                let ord = tx.len().cmp(&ty.len()).then_with(|| tx.cmp(ty));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let ord = x.to_lowercase().cmp(y.to_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                a.next();
+                b.next();
+            }
+        }
     }
 }
 
@@ -161,19 +333,49 @@ mod tests {
         assert_eq!(recent[0], PathBuf::from("/p39"));
     }
 
+    fn options(root: &Path) -> ScanOptions {
+        ScanOptions {
+            roots: vec![root.to_path_buf(), root.to_path_buf()],
+            max_depth: 3,
+            exclude: Exclude::new(&["**/node_modules/**".into()]),
+            show_hidden: false,
+            detectors: detect::detectors(&[], &[]),
+        }
+    }
+
     #[test]
-    fn scan_finds_repos_but_not_inside_them() {
+    fn scan_builds_a_tree_of_projects() {
         let root = std::env::temp_dir().join(format!("yaat-projects-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for dir in ["a/.git", "a/sub/.git", "group/b/.git", "node_modules/c/.git", ".hidden/d/.git", "deep/1/2/3/e/.git"] {
+        for dir in ["a/.git", "a/sub/.git", "group/b/.git", "node_modules/c/.git", ".hidden/d/.git", "deep/1/2/3/e/.git", "empty/x"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        // A worktree's `.git` is a file.
-        std::fs::create_dir_all(root.join("wt")).unwrap();
-        std::fs::write(root.join("wt/.git"), "gitdir: elsewhere").unwrap();
-        let found = scan(&root, SCAN_DEPTH);
-        assert_eq!(found, [root.join("a"), root.join("group/b"), root.join("wt")]);
+        std::fs::write(root.join("group/z.txt"), "").unwrap();
+        // A worktree's `.git` is a file; a Rust crate sorts before plain repos.
+        for (file, text) in [("wt/.git", "gitdir: elsewhere"), ("group/r10/Cargo.toml", ""), ("group/r9/Cargo.toml", "")] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, root.join("group/loop")).unwrap();
+        let tree = scan(&options(&root));
+        // The base folder twice shows once.
+        assert_eq!(tree.len(), 1);
+        let names = |n: &Node| n.children.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&tree[0]), ["group", "a", "wt"]);
+        assert_eq!(names(&tree[0].children[0]), ["r9", "r10", "b"]);
+        assert_eq!(tree[0].children[0].children[0].kinds[0].id, "rust");
+        let found: Vec<PathBuf> = flatten(&tree).iter().map(|n| n.path.clone()).collect();
+        assert_eq!(found, [root.join("group/r9"), root.join("group/r10"), root.join("group/b"), root.join("a"), root.join("wt")]);
+        assert!(inspect(&root.join("empty"), &options(&root).detectors).is_none());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn natural_order() {
+        let mut v = ["v10", "V2", "b", "a1", "a01b"];
+        v.sort_by(|a, b| natural(a, b));
+        assert_eq!(v, ["a1", "a01b", "b", "V2", "v10"]);
     }
 
     #[test]

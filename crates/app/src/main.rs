@@ -17,6 +17,7 @@ mod settings;
 mod settings_view;
 mod markdown;
 mod markdown_view;
+mod project_icons;
 mod project_switcher;
 mod terminal_view;
 mod terminals_view;
