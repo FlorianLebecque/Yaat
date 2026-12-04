@@ -2495,6 +2495,7 @@ impl Render for AgentView {
                             .children(entries)
                             .children(self.render_activity()),
                     )
+                    .child(self.select.mouse_layer(cx.entity_id()))
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                         // Up leaves the end; reaching it again follows it.
                         if this.scroll.wheel(e) < 0. {

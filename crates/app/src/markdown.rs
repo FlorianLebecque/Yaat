@@ -218,8 +218,12 @@ impl Renderer<'_, '_> {
             return body.child(self.piece(shown, layout, brk, styled)).into_any_element();
         }
         let (ranges, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+        // A drag that ends on the link it started on selects; only a click opens it.
+        let select = self.md.select.map(|p| p.selectable().clone());
         let links = InteractiveText::new(gpui::ElementId::Name(self.id()), styled).on_click(ranges, move |ix, _, cx| {
-            cx.open_url(&urls[ix]);
+            if !select.as_ref().is_some_and(|s| s.has_selection()) {
+                cx.open_url(&urls[ix]);
+            }
         });
         body.child(self.piece(shown, layout, brk, links)).into_any_element()
     }

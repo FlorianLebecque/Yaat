@@ -13,10 +13,12 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, SharedString, TextLayout, Window, WrappedLineLayout, fill, point, px, size,
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, EntityId, FocusHandle, GlobalElementId,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, Styled, TextLayout, Window, WrappedLineLayout, canvas, fill, point,
+    px, size,
 };
-use scroll_core::text_select::{Break, Piece, PieceId, Row, Selection, row_spans};
+use scroll_core::text_select::{Break, Piece, PieceId, Pos, Row, Selection, Unit, extend, row_spans, unit_at};
 use scroll_ui::{
     Theme,
     motion::{self, Glide},
@@ -43,6 +45,8 @@ pub struct TextSelect {
     glide_frame: Option<Instant>,
     /// The scroll offset of the frame drawn last.
     offset: f32,
+    /// The button is held: the span the drag started from, and its unit.
+    drag: Option<((Pos, Pos), Unit)>,
 }
 
 /// A piece as drawn: its text, its layout, and its bounds once laid out.
@@ -61,7 +65,86 @@ impl Selectable {
             head: None,
             glide_frame: None,
             offset: 0.,
+            drag: None,
         })))
+    }
+
+    /// Something is selected (not just a caret).
+    pub fn has_selection(&self) -> bool {
+        self.0.borrow().selection.is_some_and(|s| !s.is_empty())
+    }
+
+    /// The button went down at `p` (window coordinates): a new selection
+    /// starts there.
+    fn press(&self, p: Point<Pixels>) {
+        let mut s = self.0.borrow_mut();
+        let Some(at) = s.position_at(p) else {
+            s.selection = None;
+            return;
+        };
+        let (from, unit) = ((at, at), Unit::Char);
+        s.selection = Some(Selection::caret(at));
+        s.head = None;
+        s.drag = Some((from, unit));
+    }
+
+    /// The pointer moved to `p` with the button held: the selection follows.
+    /// Returns whether it changed.
+    fn drag_to(&self, p: Point<Pixels>) -> bool {
+        let mut s = self.0.borrow_mut();
+        let Some((from, unit)) = s.drag else { return false };
+        let Some(at) = s.position_at(p) else { return false };
+        let to = match s.pieces.iter().find(|d| d.piece.id == at.piece) {
+            Some(d) => unit_at(&d.piece.text, at, unit),
+            None => (at, at),
+        };
+        let next = Some(extend(from, to));
+        let changed = s.selection != next;
+        s.selection = next;
+        changed
+    }
+
+    /// Mouse handling over the selectable area: an element filling it (put
+    /// it in the area, absolutely placed). Presses inside start selections;
+    /// drags go on anywhere in the window. `view` is notified as it changes.
+    pub fn mouse_layer(&self, view: EntityId) -> impl IntoElement {
+        let this = self.clone();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let (down, moved, up) = (this.clone(), this.clone(), this);
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hitbox.is_hovered(window) {
+                        down.press(e.position);
+                        cx.notify(view);
+                    }
+                });
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Bubble || moved.0.borrow().drag.is_none() {
+                        return;
+                    }
+                    // Released outside the window: the drag is over.
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        moved.0.borrow_mut().drag = None;
+                    } else if moved.drag_to(e.position) {
+                        cx.notify(view);
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || up.0.borrow_mut().drag.take().is_none() {
+                        return;
+                    }
+                    // Something selected takes the keys, for Copy.
+                    if up.has_selection() {
+                        let focus = up.0.borrow().focus.clone();
+                        window.focus(&focus, cx);
+                    }
+                    cx.notify(view);
+                });
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     /// Starts a frame scrolled to `offset` in a view `height` tall: glides
@@ -104,6 +187,33 @@ impl Selectable {
     }
 }
 
+impl TextSelect {
+    /// The position under `p` (window coordinates), as last drawn: in the
+    /// piece whose rows span its height (the nearest sideways); between
+    /// pieces, the start of the next one down; past them all, the end.
+    fn position_at(&self, p: Point<Pixels>) -> Option<Pos> {
+        let drawn: Vec<(&Drawn, Bounds<Pixels>)> = self.pieces.iter().filter_map(|d| Some((d, d.bounds.get()?))).collect();
+        let aside = |b: &Bounds<Pixels>| (b.left() - p.x).max(p.x - b.right()).max(px(0.)).as_f32();
+        let level = drawn
+            .iter()
+            .filter(|(_, b)| b.top() <= p.y && p.y < b.bottom())
+            .min_by(|a, b| aside(&a.1).total_cmp(&aside(&b.1)));
+        if let Some((d, b)) = level {
+            let at = point(p.x.clamp(b.left(), b.right()), p.y);
+            let (Ok(offset) | Err(offset)) = d.layout.index_for_position(at);
+            return Some(Pos { piece: d.piece.id, offset: offset.min(d.piece.text.len()) });
+        }
+        let below = drawn.iter().filter(|(_, b)| b.top() > p.y).min_by(|a, b| a.1.top().as_f32().total_cmp(&b.1.top().as_f32()));
+        match below {
+            Some((d, _)) => Some(Pos { piece: d.piece.id, offset: 0 }),
+            None => drawn
+                .iter()
+                .max_by(|a, b| a.1.bottom().as_f32().total_cmp(&b.1.bottom().as_f32()))
+                .map(|(d, _)| Pos { piece: d.piece.id, offset: d.piece.text.len() }),
+        }
+    }
+}
+
 /// Piece ids for one group, handed out in drawing (document) order.
 pub struct Pieces {
     select: Selectable,
@@ -112,6 +222,10 @@ pub struct Pieces {
 }
 
 impl Pieces {
+    pub fn selectable(&self) -> &Selectable {
+        &self.select
+    }
+
     /// `child`, the element that draws `text` with `layout` (a `StyledText`,
     /// or an `InteractiveText` around it), as a selectable piece. `brk`: how
     /// it joins the piece before it when copied; `lead`: what leads it then.
@@ -195,7 +309,7 @@ struct PieceElement {
 
 impl Element for PieceElement {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = gpui::Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -223,9 +337,12 @@ impl Element for PieceElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> gpui::Hitbox {
+        // Under the text's own hitbox: a link's pointing hand wins over the I-beam.
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.child.prepaint(window, cx);
         self.bounds.set(Some(bounds));
+        hitbox
     }
 
     fn paint(
@@ -234,10 +351,11 @@ impl Element for PieceElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        hitbox: &mut gpui::Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
+        window.set_cursor_style(CursorStyle::IBeam, hitbox);
         self.paint_selection(bounds, window, cx);
         self.child.paint(window, cx);
     }

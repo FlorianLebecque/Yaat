@@ -117,6 +117,7 @@ impl Render for MarkdownView {
                     .child(div().w_full().max_w(px(MAX_WIDTH)).child(body))
                     .when(self.attached && self.buffer.is_none(), |d| d.child("This file could not be opened.")),
             )
+            .child(self.select.mouse_layer(cx.entity_id()))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 this.scroll.wheel(e);
                 cx.notify();
