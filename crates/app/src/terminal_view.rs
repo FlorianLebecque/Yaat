@@ -361,7 +361,7 @@ impl Render for TerminalView {
         let t = self.theme;
         let settings: TerminalSettings = registry::settings(cx, None);
         let editor: EditorSettings = registry::settings(cx, None);
-        let family = settings.font_family.unwrap_or(editor.font_family);
+        let family = settings.font_family.filter(|f| !f.trim().is_empty()).unwrap_or_else(|| editor.font(&t));
         let font_size = px(settings.font_size.unwrap_or(editor.font_size).clamp(6., 72.));
         let line_height = settings.line_height.unwrap_or(1.3).clamp(1., 3.);
         let font = font(SharedString::from(family));

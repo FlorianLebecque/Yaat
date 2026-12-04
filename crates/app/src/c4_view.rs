@@ -616,12 +616,13 @@ impl C4View {
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let pill_radius = (t.style.row_radius - t.style.row_inset).max(t.style.small_radius);
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
                 .px(px(space::S8))
                 .py(px(space::S2))
-                .rounded(px(metrics::ROW_RADIUS - 4.))
+                .rounded(px(pill_radius))
                 .cursor_pointer()
                 .text_color(t.text_muted)
                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -642,7 +643,7 @@ impl C4View {
             .px(px(metrics::GAP))
             .border_b_1()
             .border_color(t.hairline)
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::SECONDARY))
             .when(!self.back.is_empty(), |d| {
                 d.child(button("c4-back", "‹ Back").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx))))
@@ -657,7 +658,7 @@ impl C4View {
                         .id("c4-problems")
                         .px(px(space::S8))
                         .py(px(space::S2))
-                        .rounded(px(metrics::ROW_RADIUS - 4.))
+                        .rounded(px(pill_radius))
                         .cursor_pointer()
                         .text_color(t.origin.agent)
                         .hover(|d| d.bg(t.card_hover))
@@ -690,13 +691,13 @@ impl C4View {
             .w(px(MENU_W))
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll()
-            .p(px(metrics::ROW_INSET))
-            .rounded(px(metrics::PANEL_RADIUS))
+            .p(px(t.style.row_inset))
+            .rounded(px(t.style.raised_radius))
             .bg(t.glass_raised)
             .border_1()
             .border_color(t.hairline)
-            .shadow_lg()
-            .font_family(fonts::UI)
+            .when(t.style.depth, |d| d.shadow_lg())
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(views.into_iter().enumerate().map(|(i, (id, title))| {
@@ -707,7 +708,8 @@ impl C4View {
                     .gap(px(space::S8))
                     .px(px(space::S8))
                     .py(px(space::S6))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    // Concentric with the popover.
+                    .rounded(px((t.style.raised_radius - t.style.row_inset).max(0.)))
                     .cursor_pointer()
                     .when(current, |d| d.bg(t.accent_fill))
                     .hover(|d| d.bg(t.card_hover))
@@ -744,7 +746,7 @@ impl C4View {
             .py(px(space::S6))
             .border_t_1()
             .border_color(t.hairline)
-            .font_family(fonts::CODE)
+            .font_family(t.style.font_code)
             .text_size(px(fonts::SECONDARY))
             .text_color(t.text_muted)
             .children(rows.into_iter().map(|r| div().child(r)))
@@ -1042,7 +1044,7 @@ impl Render for C4View {
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
-                    .font_family(fonts::UI)
+                    .font_family(t.style.font_ui)
                     .cursor_grab()
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.on_scroll(e, cx)))
                     .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.on_pinch(e, cx)))
