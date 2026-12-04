@@ -1,5 +1,5 @@
 //! Root view: title bar, three docks around a split editor area. Every tab
-//! lives in a pane and drags to any other (Stele: project/scroll/architecture/panel-system).
+//! lives in a pane and drags to any other (Stele: project/yaat/architecture/panel-system).
 //!
 //! Motion: while a tab is dragged, a ghost overlay glides to where it would
 //! land (half a pane for a split, the whole pane to join it, the dock's area
@@ -22,7 +22,7 @@ use gpui::{
     ScrollEvent, SharedString, Subscription, TextRun, Window, canvas, div, font, prelude::*,
     px, relative,
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     components::{ShadowSize, glass, icon_button, shadows},
     motion::{self, GLIDE_TAU, Glide},
@@ -43,7 +43,7 @@ use crate::{
     settings, settings_view, text_select,
     viewers::{self, ViewerHost},
 };
-use scroll_core::{settings::Source, when};
+use yaat_core::{settings::Source, when};
 
 mod menus;
 
@@ -84,7 +84,7 @@ impl Module for WorkspaceModule {
         r.command("settings.edit_project_json", "Edit Project Settings JSON", |w, _, cx| {
             w.open_settings(Source::Project, true, cx)
         });
-        r.command("app.quit", "Quit Scroll", |_, _, cx| cx.quit()).key("ctrl-q");
+        r.command("app.quit", "Quit Yaat", |_, _, cx| cx.quit()).key("ctrl-q");
         r.command("app.menu_bar", "Open the Menu Bar", |w, _, cx| w.open_menu_bar_from_keyboard(cx)).key("f10");
 
         // The application menu bar.
@@ -110,7 +110,7 @@ impl Module for WorkspaceModule {
             .when("pane.tab_count > 1");
         r.command("tab.close_all", "Close All Tabs", |w, _, cx| w.close_all_tabs(cx)).when("pane.tab_count > 0");
         // Splits follow a region's free space: side docks stack, the bottom
-        // dock goes side by side (Stele: project/scroll/architecture/panel-system).
+        // dock goes side by side (Stele: project/yaat/architecture/panel-system).
         r.command("tab.split_right", "Split Right", |w, _, cx| w.split_tab(Edge::Right, cx))
             .when("pane.tab_count > 1 && (pane.region == 'center' || pane.region == 'bottom')");
         r.command("tab.split_down", "Split Down", |w, _, cx| w.split_tab(Edge::Bottom, cx))
@@ -166,7 +166,7 @@ impl Module for WorkspaceModule {
         r.menu_command("file_tree.entry", "file.open").group("1_open").order(0).when("!resource.is_dir");
         r.menu_command("file_tree.entry", "file.open_to_side").group("1_open").order(1).when("!resource.is_dir");
 
-        // Open With (Stele: project/scroll/architecture/viewer-tabs): the text
+        // Open With (Stele: project/yaat/architecture/viewer-tabs): the text
         // editor, then each viewer registered for the file (`Registry::viewer`).
         r.command("file.open_in_editor", "Text Editor", |w, _, cx| w.open_target_with(Some(""), cx))
             .when("resource.path && !resource.is_dir");
@@ -621,7 +621,7 @@ impl Workspace {
         }
     }
 
-    /// A settings file changed on disk: its new values are live. Scroll did
+    /// A settings file changed on disk: its new values are live. Yaat did
     /// this, so the panes flash in the system tint.
     pub fn settings_changed(&mut self, _source: Source, cx: &mut Context<Self>) {
         self.settings_problems = cx.global::<Registry>().problems();
@@ -987,7 +987,7 @@ impl Workspace {
 
     /// An agent wrote a file (already on disk): it becomes that session's
     /// change in the file's buffer, shown for review in any open tab of it.
-    fn on_agent_edit(&mut self, session: &str, edit: &scroll_agent::FileEdit, cx: &mut Context<Self>) {
+    fn on_agent_edit(&mut self, session: &str, edit: &yaat_agent::FileEdit, cx: &mut Context<Self>) {
         let before = edit.before.as_deref();
         let buffer = self
             .buffers
@@ -1777,7 +1777,7 @@ impl Workspace {
         let t = self.theme;
         let title = match self.active_file() {
             Some(path) => path.strip_prefix(&self.root).unwrap_or(&path).display().to_string(),
-            None => "Scroll".to_string(),
+            None => "Yaat".to_string(),
         };
         div()
             .id("titlebar")
@@ -1804,7 +1804,7 @@ impl Workspace {
             )
             .child(div().flex_1())
             .children(cx.try_global::<AccountLimits>().map(|AccountLimits(l)| {
-                let percent = |w: &Option<scroll_agent::LimitWindow>| w.as_ref().map(|w| w.utilization * 100.);
+                let percent = |w: &Option<yaat_agent::LimitWindow>| w.as_ref().map(|w| w.utilization * 100.);
                 div()
                     .flex()
                     .gap(px(space::S12))
@@ -2095,7 +2095,7 @@ impl Workspace {
                         .text_size(px(fonts::HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_muted)
-                        .child("Scroll"),
+                        .child("Yaat"),
                 )
                 .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child("Open a file from the tree"))
                 .into_any_element(),
@@ -2603,14 +2603,14 @@ impl Render for Workspace {
     }
 }
 
-/// Layouts are saved per project under `$XDG_STATE_HOME/scroll/layouts`,
+/// Layouts are saved per project under `$XDG_STATE_HOME/yaat/layouts`,
 /// outside the project so they never show up in its git status.
 fn layout_path(root: &Path) -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
     let name = root.to_string_lossy().replace('/', "%");
-    Some(state.join("scroll/layouts").join(format!("{name}.json")))
+    Some(state.join("yaat/layouts").join(format!("{name}.json")))
 }
 
 fn load_layout(root: &Path) -> Layout {

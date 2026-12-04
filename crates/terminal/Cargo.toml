@@ -1,6 +1,6 @@
 [package]
-name = "scroll-terminal"
-description = "Scroll's terminal: a shell on a PTY, no GPUI"
+name = "yaat-terminal"
+description = "Yaat's terminal: a shell on a PTY, no GPUI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

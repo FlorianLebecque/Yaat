@@ -1,6 +1,6 @@
 [package]
-name = "scroll-agent"
-description = "Scroll's agent interface and backends (Claude Code over stream-json). No GPUI."
+name = "yaat-agent"
+description = "Yaat's agent interface and backends (Claude Code over stream-json). No GPUI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

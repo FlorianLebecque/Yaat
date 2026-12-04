@@ -2,7 +2,7 @@
 """A stand-in for `claude -p` speaking stream-json and the SDK control protocol.
 
 Script: handshake, one prompt, a permission mode switch; edits hello.txt
-through Scroll's MCP tool, asks permission for Bash with a suggested rule,
+through Yaat's MCP tool, asks permission for Bash with a suggested rule,
 echoes the decision and whether the rule came back to be saved, starts a background task, ends the
 turn; later finishes the task (a second turn), then exits on stdin EOF."""
 import json, sys, time
@@ -27,7 +27,7 @@ assert "--permission-prompt-tool" in args and args[args.index("--permission-prom
 assert "Edit,MultiEdit,Write,NotebookEdit" in args, args
 
 init = read()
-assert init["request"]["subtype"] == "initialize" and init["request"]["sdkMcpServers"] == ["scroll"], init
+assert init["request"]["subtype"] == "initialize" and init["request"]["sdkMcpServers"] == ["yaat"], init
 out({"type": "control_response", "response": {"subtype": "success", "request_id": init["request_id"], "response": {}}})
 
 user = read()
@@ -36,7 +36,7 @@ mode = read()
 assert mode["request"]["subtype"] == "set_permission_mode", mode
 out({"type": "control_response", "response": {"subtype": "success", "request_id": mode["request_id"], "response": {"mode": mode["request"]["mode"]}}})
 out({"type": "system", "subtype": "init", "session_id": "s1", "model": "fake", "permissionMode": "default", "tools": ["Bash"], "slash_commands": []})
-r = control("c1", {"subtype": "mcp_message", "server_name": "scroll", "message": {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+r = control("c1", {"subtype": "mcp_message", "server_name": "yaat", "message": {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
     "params": {"name": "edit_file", "arguments": {"file_path": "hello.txt", "old_string": "hello", "new_string": "bye"}, "_meta": {"claudecode/toolUseId": "toolu_1"}}}})
 edit_text = r["response"]["mcp_response"]["result"]["content"][0]["text"]
 out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": edit_text}]}})

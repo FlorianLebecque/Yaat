@@ -1,5 +1,5 @@
 //! Selecting rendered text (Markdown, agent transcripts): the GPUI side of
-//! `scroll_core::text_select`. Each piece of text is drawn through
+//! `yaat_core::text_select`. Each piece of text is drawn through
 //! `Pieces::piece`, which records its layout as it is laid out, so a point
 //! maps to a position, and paints the part of the selection that falls on
 //! it behind its glyphs, the way the editor paints its selections. The
@@ -18,10 +18,10 @@ use gpui::{
     MouseUpEvent, Pixels, Point, SharedString, Styled, StyledText, TextLayout, Window, WrappedLineLayout, canvas,
     fill, point, px, size,
 };
-use scroll_core::text_select::{
+use yaat_core::text_select::{
     Break, Piece, PieceId, Pos, Row, Selection, Unit, copy_text, extend, row_spans, select_all, unit_at,
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     components::ScrollArea,
     motion::{self, Glide},

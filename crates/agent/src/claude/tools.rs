@@ -1,6 +1,6 @@
-//! Scroll's in-process MCP server `scroll`, reached over `mcp_message`
+//! Yaat's in-process MCP server `scroll`, reached over `mcp_message`
 //! control requests. Its tools replace Claude's built-in Edit/Write so every
-//! agent write passes through Scroll: it lands on disk at once and Scroll
+//! agent write passes through Yaat: it lands on disk at once and Yaat
 //! learns the content before and after (the review baseline).
 
 use std::path::{Path, PathBuf};
@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use crate::FileEdit;
 
-pub(crate) const SERVER: &str = "scroll";
+pub(crate) const SERVER: &str = "yaat";
 /// Tool names as Claude sees them, pre-allowed so they never prompt.
-pub(crate) const ALLOWED: &str = "mcp__scroll__edit_file,mcp__scroll__write_file";
+pub(crate) const ALLOWED: &str = "mcp__yaat__edit_file,mcp__yaat__write_file";
 /// Built-ins replaced by the tools above.
 pub(crate) const DISALLOWED: &str = "Edit,MultiEdit,Write,NotebookEdit";
 
@@ -95,7 +95,7 @@ impl Tools {
         std::fs::write(&path, &after).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         let verb = if before.is_some() { "Updated" } else { "Created" };
         Ok((
-            format!("{verb} {}. The user reviews this change in Scroll and may revert it.", path.display()),
+            format!("{verb} {}. The user reviews this change in Yaat and may revert it.", path.display()),
             FileEdit { path, before, after, tool_use_id: None },
         ))
     }
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn edit_and_write_go_to_disk_with_before_and_after() {
-        let dir = std::env::temp_dir().join(format!("scroll-agent-tools-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yaat-agent-tools-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let tools = Tools { cwd: dir.clone() };

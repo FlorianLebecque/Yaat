@@ -2,7 +2,7 @@
 //! and focuses its terminal; the plus opens a new one.
 
 use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, div, prelude::*, px};
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     components::{PLUS_ICON, ScrollArea, icon_button},
     theme::{fonts, metrics, space},

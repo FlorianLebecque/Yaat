@@ -1,5 +1,5 @@
 //! Review of agent changes against a baseline (Stele:
-//! `project/scroll/architecture/agent-edits-are-reviewed-proposals`).
+//! `project/yaat/architecture/agent-edits-are-reviewed-proposals`).
 //!
 //! When an agent session first changes a buffer, the text just before is
 //! kept as that session's baseline. The diff between baseline and current

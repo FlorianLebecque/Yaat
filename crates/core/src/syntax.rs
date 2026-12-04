@@ -1,4 +1,4 @@
-//! Syntax colors from tree-sitter (Stele: project/scroll/architecture/v1-scope).
+//! Syntax colors from tree-sitter (Stele: project/yaat/architecture/v1-scope).
 //! A language server can later refine these with semantic tokens; tree-sitter
 //! stays the base because it is local, instant and works without a server.
 

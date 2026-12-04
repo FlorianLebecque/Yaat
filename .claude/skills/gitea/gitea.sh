@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scroll's plan lives in Gitea, its lasting knowledge in Stele.
+# Yaat's plan lives in Gitea, its lasting knowledge in Stele.
 #   milestone          = a phase (Daily driver, Extensibility, ...), its goal as description
 #   issue [feature]    = one feature; its checklist items are its commits
 #   issue [fork]       = an open question that blocks a feature

@@ -1,10 +1,10 @@
 //! One open file: its lines, syntax colors and smooth scroll
-//! (Stele: project/scroll/architecture/editor-scroll-glides-and-snaps-to-lines),
+//! (Stele: project/yaat/architecture/editor-scroll-glides-and-snaps-to-lines),
 //! and the agent changes waiting for review, inline: changed lines tinted,
 //! removed lines struck through, a bar with Keep / Revert above each hunk
-//! (Stele: project/scroll/architecture/agent-edits-are-reviewed-proposals).
+//! (Stele: project/yaat/architecture/agent-edits-are-reviewed-proposals).
 //!
-//! It is also the text-editing widget (Stele: project/scroll/architecture/
+//! It is also the text-editing widget (Stele: project/yaat/architecture/
 //! one-text-edit-widget): selections from `core::editing`, a caret, mouse
 //! selection.
 
@@ -21,14 +21,14 @@ use gpui::{
     ContentMask, ScrollEvent, ShapedGlyph, ShapedLine, SharedString, Subscription, TextRun, TouchPhase,
     UTF16Selection, WeakEntity, Window, canvas, div, font, point, prelude::*, px, size,
 };
-use scroll_core::{
+use yaat_core::{
     buffer::Author,
     editing::{Delete, EditState, Motion, Selection},
     fresh::Fresh,
     review::Hunk,
     syntax::{self, Kind, Language, LineSpans},
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     motion::{self, Glide},
     scroll::SmoothScroll,
@@ -74,10 +74,10 @@ impl EditorSettings {
     }
 }
 
-impl scroll_core::settings::Settings for EditorSettings {
+impl yaat_core::settings::Settings for EditorSettings {
     const NAMESPACE: &'static str = "editor";
-    const FIELDS: &'static [scroll_core::settings::Field] = {
-        use scroll_core::settings::{Field, Kind};
+    const FIELDS: &'static [yaat_core::settings::Field] = {
+        use yaat_core::settings::{Field, Kind};
         &[
             Field { key: "font_family", title: "Font", help: "", kind: Kind::Text { placeholder: "The theme's code font" } },
             Field {
@@ -188,7 +188,7 @@ fn edit_command(
     .key_context("TextEdit");
 }
 
-/// What a text field is for (Stele: project/scroll/architecture/one-text-edit-widget).
+/// What a text field is for (Stele: project/yaat/architecture/one-text-edit-widget).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// A file tab: gutter, code font, review hunks, Enter is a new line.
@@ -589,7 +589,7 @@ impl Editor {
 
     /// Runs a selection command that may add a caret, and brings what it
     /// returns into view.
-    fn add_carets(&mut self, add: impl FnOnce(&mut EditState, &scroll_core::buffer::Buffer) -> Option<usize>, cx: &mut Context<Self>) {
+    fn add_carets(&mut self, add: impl FnOnce(&mut EditState, &yaat_core::buffer::Buffer) -> Option<usize>, cx: &mut Context<Self>) {
         let at = add(&mut self.edit, &self.buffer.read(cx).buffer);
         self.marked = None;
         self.reveal_offset(at.unwrap_or(self.edit.primary().head), cx);
@@ -1565,7 +1565,7 @@ fn shift(items: &[Inline], col: usize, at_col: bool) -> f32 {
 }
 
 /// How text that changed a moment ago is drawn this frame (Stele:
-/// project/scroll/architecture/text-never-pops-in).
+/// project/yaat/architecture/text-never-pops-in).
 #[derive(Default)]
 struct TextMotion {
     slides: Vec<Slide>,
@@ -1592,7 +1592,7 @@ const MAX_SLIDE_LINES: usize = 40;
 
 impl Editor {
     /// Slides, fades and gaps for text inserted or deleted a moment ago.
-    fn text_motion(&self, b: &scroll_core::buffer::Buffer, now: Instant, text_in: Duration, text_out: Duration, window: &Window) -> TextMotion {
+    fn text_motion(&self, b: &yaat_core::buffer::Buffer, now: Instant, text_in: Duration, text_out: Duration, window: &Window) -> TextMotion {
         // Text moving aside is reflow: the `standard` curve, which keeps
         // easing to the end instead of jumping most of the way at once.
         let curve = motion::standard();

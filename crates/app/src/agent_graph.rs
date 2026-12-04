@@ -1,6 +1,6 @@
 //! The agent graph: an agent session and its subagents as a tree, drawn in a
-//! modal over the window (Stele: project/scroll/architecture/agent-task-graph).
-//! Laid out by Graphviz (`scroll-graph`), so nested subagents fit when Claude
+//! modal over the window (Stele: project/yaat/architecture/agent-task-graph).
+//! Laid out by Graphviz (`yaat-graph`), so nested subagents fit when Claude
 //! Code allows them. A click on a node drills into it: the camera zooms into
 //! its card while the node's transcript grows out of it to fill the modal,
 //! and Back zooms out again, as in the C4 tab (`crate::zoom`). The modal's
@@ -19,8 +19,8 @@ use gpui::{
     MouseButton, NavigationDirection, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window, anchored, canvas,
     deferred, div, point, prelude::*, px,
 };
-use scroll_graph::{EdgePath, Graph, LayoutError, Rect};
-use scroll_ui::{
+use yaat_graph::{EdgePath, Graph, LayoutError, Rect};
+use yaat_ui::{
     Theme,
     components::{ShadowSize, shadows},
     motion::{self, Glide},
@@ -160,7 +160,7 @@ pub fn read(parents: &[Option<usize>], g: &Graph) -> Layout {
 
 /// Lays the tree out by running `dot`: slow, call it off the main thread.
 pub fn layout(parents: &[Option<usize>]) -> Result<Layout, LayoutError> {
-    Ok(read(parents, &scroll_graph::dot(&to_dot(parents))?))
+    Ok(read(parents, &yaat_graph::dot(&to_dot(parents))?))
 }
 
 /// What a drill-down shows: its root (the graph, the list of commands), or

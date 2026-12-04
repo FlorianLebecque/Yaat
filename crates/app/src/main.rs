@@ -38,7 +38,7 @@ use registry::Registry;
 use terminal_view::TerminalModule;
 use workspace::{Workspace, WorkspaceModule};
 
-/// The typefaces Scroll bundles for its themes (`assets/fonts/`, SIL OFL,
+/// The typefaces Yaat bundles for its themes (`assets/fonts/`, SIL OFL,
 /// static weights: GPUI picks a face by weight and applies no variation axes).
 /// Inter and JetBrains Mono come from the system.
 const FONTS: &[&[u8]] = &[
@@ -92,7 +92,7 @@ fn main() {
                 window_background: appearance::startup_background(cx),
                 // We draw our own title bar.
                 window_decorations: Some(WindowDecorations::Client),
-                app_id: Some("scroll".into()),
+                app_id: Some("yaat".into()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Workspace::new(root, window, cx)),

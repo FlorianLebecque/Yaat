@@ -1,5 +1,5 @@
 //! One agent tab: a Claude Code session, its transcript, permission prompts,
-//! usage gauges and background tasks (Stele: project/scroll/architecture/
+//! usage gauges and background tasks (Stele: project/yaat/architecture/
 //! agent-sessions-are-tabs, agents-over-acp). The session starts with the
 //! first prompt and ends when the tab closes.
 
@@ -15,7 +15,7 @@ use gpui::{
     FocusHandle, FontWeight, Hsla, ScrollEvent, SharedString,
     Subscription, WeakEntity, Window, div, prelude::*, px,
 };
-use scroll_agent::{
+use yaat_agent::{
     AgentEvent, AgentSession, Attachment, AttachmentContent, FileEdit, PermissionDecision, RateLimits, TaskInfo,
     SlashCommand, TokenUsage,
     claude::{
@@ -23,7 +23,7 @@ use scroll_agent::{
         history::{self, Replay},
     },
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     components::{ScrollArea, ShadowSize, shadows},
     motion::{self, Reveal},
@@ -41,8 +41,8 @@ use crate::{
     registry::{self, Module, Registry},
     text_select::{Pieces, Selectable},
 };
-use scroll_core::text_select::Break;
-use scroll_core::markdown::{self as md, Doc};
+use yaat_core::text_select::Break;
+use yaat_core::markdown::{self as md, Doc};
 
 /// `"agent"` settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -64,10 +64,10 @@ pub enum OpenIn {
     Split,
 }
 
-impl scroll_core::settings::Settings for AgentSettings {
+impl yaat_core::settings::Settings for AgentSettings {
     const NAMESPACE: &'static str = "agent";
-    const FIELDS: &'static [scroll_core::settings::Field] = {
-        use scroll_core::settings::{Field, Kind};
+    const FIELDS: &'static [yaat_core::settings::Field] = {
+        use yaat_core::settings::{Field, Kind};
         &[
             Field {
                 key: "permission_mode",
@@ -383,7 +383,7 @@ fn live_views(cx: &mut App) -> Vec<Entity<AgentView>> {
 }
 
 /// The modes `shift-tab` cycles through, in order. Accept-edits is left out:
-/// Scroll's edit tools are always allowed, and reviewed afterwards.
+/// Yaat's edit tools are always allowed, and reviewed afterwards.
 const MODES: [&str; 3] = ["default", "auto", "plan"];
 
 fn mode_label(mode: &str) -> String {
@@ -637,7 +637,7 @@ impl AgentView {
             session_id: None,
             resume: None,
             model: None,
-            // Only the cycled modes: a project's .scroll/settings.json, which a cloned
+            // Only the cycled modes: a project's .yaat/settings.json, which a cloned
             // repo can ship, must not start an agent in bypassPermissions or dontAsk.
             mode: registry::settings::<AgentSettings>(cx, None).permission_mode.filter(|m| MODES.contains(&m.as_str())),
             entries: Vec::new(),
@@ -876,7 +876,7 @@ impl AgentView {
     fn answer(&mut self, request_id: String, answer: PermState, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let decision = match answer {
-            PermState::Denied => PermissionDecision::Deny { message: "The user declined this in Scroll.".into() },
+            PermState::Denied => PermissionDecision::Deny { message: "The user declined this in Yaat.".into() },
             a => PermissionDecision::Allow { updated_input: None, always: a == PermState::AlwaysAllowed },
         };
         if session.respond_permission(&request_id, decision).is_ok()
@@ -1473,7 +1473,7 @@ impl AgentView {
                 }
             },
             AgentEvent::Thinking { .. } => {}
-            // Claude loading Scroll's tools: plumbing, not work.
+            // Claude loading Yaat's tools: plumbing, not work.
             AgentEvent::ToolCall { name, .. } if name == "ToolSearch" => {}
             AgentEvent::ToolCall { id, name, input, parent } => {
                 let summary = tool_summary(&name, &input, &self.root);
@@ -1587,7 +1587,7 @@ impl AgentView {
                 // Fill the gauges before the first push arrives.
                 let mut limits = cx.try_global::<AccountLimits>().map(|l| l.0.clone()).unwrap_or_default();
                 for l in u.limits {
-                    let w = Some(scroll_agent::LimitWindow { utilization: l.percent / 100., resets_at: None, status: l.severity });
+                    let w = Some(yaat_agent::LimitWindow { utilization: l.percent / 100., resets_at: None, status: l.severity });
                     match l.kind.as_str() {
                         "session" if limits.five_hour.is_none() => limits.five_hour = w,
                         "weekly_all" if limits.seven_day.is_none() => limits.seven_day = w,
@@ -2613,8 +2613,8 @@ fn selectable_text(pieces: Option<&Pieces>, text: impl Into<SharedString>, brk: 
 
 fn tool_label(name: &str) -> String {
     match name {
-        "mcp__scroll__edit_file" => "Edit".into(),
-        "mcp__scroll__write_file" => "Write".into(),
+        "mcp__yaat__edit_file" => "Edit".into(),
+        "mcp__yaat__write_file" => "Write".into(),
         n => n.strip_prefix("mcp__").map(|r| r.replace("__", " ")).unwrap_or_else(|| n.to_string()),
     }
 }

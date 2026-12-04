@@ -1,6 +1,6 @@
 //! Settings files on disk: where they live, a template for new ones, and
 //! watching them so edits apply live
-//! (Stele: project/scroll/architecture/registries-commands-menus-settings).
+//! (Stele: project/yaat/architecture/registries-commands-menus-settings).
 
 use std::{
     path::{Path, PathBuf},
@@ -8,23 +8,23 @@ use std::{
 };
 
 use gpui::{BorrowAppContext as _, Context};
-use scroll_core::settings::Source;
+use yaat_core::settings::Source;
 
 use crate::{appearance, registry::Registry, themes, workspace::Workspace};
 
 /// How often the files are checked for changes.
 const POLL: Duration = Duration::from_millis(500);
 
-/// `$XDG_CONFIG_HOME/scroll/settings.json`, else `~/.config/scroll/settings.json`.
+/// `$XDG_CONFIG_HOME/yaat/settings.json`, else `~/.config/yaat/settings.json`.
 pub fn user_path() -> Option<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(config.join("scroll/settings.json"))
+    Some(config.join("yaat/settings.json"))
 }
 
 pub fn project_path(root: &Path) -> PathBuf {
-    root.join(".scroll/settings.json")
+    root.join(".yaat/settings.json")
 }
 
 /// Creates a settings file that lists every setting, commented out with its
@@ -37,11 +37,11 @@ pub fn ensure_file(path: &Path, source: Source, registry: &Registry) -> std::io:
         std::fs::create_dir_all(dir)?;
     }
     let scope = match source {
-        Source::User => "every project. A project's .scroll/settings.json wins over this file",
+        Source::User => "every project. A project's .yaat/settings.json wins over this file",
         Source::Project => "this project, over your user settings",
     };
     let mut text = format!(
-        "// Scroll settings for {scope}.\n\
+        "// Yaat settings for {scope}.\n\
          // \"[language]\" sections win over plain ones, e.g. \"[rust]\": {{ \"editor\": {{ \"font_size\": 13 }} }}.\n\
          // Uncomment what you change. Saved changes apply at once.\n{{\n"
     );
@@ -110,7 +110,7 @@ pub fn watch(root: &Path, cx: &mut Context<Workspace>) {
                 }
                 seen[i] = now;
                 let text = std::fs::read_to_string(path).ok();
-                // Scroll wrote it itself (the theme switch) and loaded it already.
+                // Yaat wrote it itself (the theme switch) and loaded it already.
                 let known = this.update(cx, |_, cx| cx.global::<Registry>().layer_text(*source) == text.as_deref());
                 if known.unwrap_or(false) {
                     continue;

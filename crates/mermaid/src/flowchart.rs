@@ -1,6 +1,6 @@
 //! Mermaid flowcharts (`graph` / `flowchart`): nodes with their shapes,
 //! links, subgraphs. Styling statements (`classDef`, `class`, `style`,
-//! `linkStyle`, `click`, `:::class`) are read past without error: Scroll
+//! `linkStyle`, `click`, `:::class`) are read past without error: Yaat
 //! draws with its theme. `direction` inside a subgraph is ignored, as `dot`
 //! lays the whole graph out one way.
 //!

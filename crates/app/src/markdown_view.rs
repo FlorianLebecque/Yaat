@@ -1,11 +1,11 @@
 //! The `.md` preview tab: the file's Markdown, rendered, following its open
-//! buffer so unsaved edits show as you type (Stele: project/scroll/
+//! buffer so unsaved edits show as you type (Stele: project/yaat/
 //! architecture/markdown-and-mermaid).
 
 use gpui::{App, Context, Entity, ScrollEvent, SharedString, Subscription, Window, div, prelude::*, px};
-use scroll_ui::components::ScrollArea;
-use scroll_core::markdown::{self, Doc};
-use scroll_ui::{
+use yaat_ui::components::ScrollArea;
+use yaat_core::markdown::{self, Doc};
+use yaat_ui::{
     Theme,
     theme::{fonts, metrics},
 };

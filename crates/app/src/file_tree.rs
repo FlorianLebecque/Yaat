@@ -9,7 +9,7 @@ use std::{
 use gpui::{
     Context, ElementId, EventEmitter, ScrollEvent, TouchPhase, Window, div, prelude::*, px,
 };
-use scroll_core::{project::ListOptions, tree::FileTree};
+use yaat_core::{project::ListOptions, tree::FileTree};
 use serde::{Deserialize, Serialize};
 
 use crate::registry::{self, Module, Registry};
@@ -31,10 +31,10 @@ impl Default for FileTreeSettings {
     }
 }
 
-impl scroll_core::settings::Settings for FileTreeSettings {
+impl yaat_core::settings::Settings for FileTreeSettings {
     const NAMESPACE: &'static str = "file_tree";
-    const FIELDS: &'static [scroll_core::settings::Field] = {
-        use scroll_core::settings::{Field, Kind};
+    const FIELDS: &'static [yaat_core::settings::Field] = {
+        use yaat_core::settings::{Field, Kind};
         &[
             Field { key: "show_hidden", title: "Show hidden files", help: "Names starting with a dot.", kind: Kind::Toggle },
             Field { key: "exclude", title: "Exclude", help: "Names never shown, at any depth.", kind: Kind::List },
@@ -49,7 +49,7 @@ impl Module for FileTreeModule {
         r.settings::<FileTreeSettings>();
     }
 }
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     scroll::SmoothScroll,
     theme::{fonts, metrics},

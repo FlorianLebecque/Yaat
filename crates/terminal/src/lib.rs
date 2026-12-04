@@ -1,4 +1,4 @@
-//! Scroll's terminal: a shell on a PTY, emulated by `alacritty_terminal`.
+//! Yaat's terminal: a shell on a PTY, emulated by `alacritty_terminal`.
 //! No GPUI: the app renders a [`Screen`] snapshot and sends bytes back
 //! (encoded by [`keys`]).
 
@@ -140,7 +140,7 @@ impl Terminal {
         let env = HashMap::from([
             ("TERM".to_string(), "xterm-256color".to_string()),
             ("COLORTERM".to_string(), "truecolor".to_string()),
-            ("TERM_PROGRAM".to_string(), "scroll".to_string()),
+            ("TERM_PROGRAM".to_string(), "yaat".to_string()),
         ]);
         let options = tty::Options {
             working_directory: Some(cwd.to_path_buf()),

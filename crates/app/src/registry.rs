@@ -1,6 +1,6 @@
 //! The registry modules plug into: commands (with keybindings and `when`
 //! conditions) and typed settings
-//! (Stele: project/scroll/architecture/registries-commands-menus-settings).
+//! (Stele: project/yaat/architecture/registries-commands-menus-settings).
 //! A later WASM plugin API wraps these same calls.
 
 use std::{
@@ -12,7 +12,7 @@ use std::{
 };
 
 use gpui::{Action, AnyView, App, Context, Global, KeyBinding, KeyBindingContextPredicate, SharedString, Window};
-use scroll_core::{
+use yaat_core::{
     settings::{Settings, SettingsStore, Source},
     when::{self, When},
 };
@@ -25,7 +25,7 @@ use crate::{
 /// The Open With submenu: the text editor, then every viewer for the file.
 pub const OPEN_WITH: &str = "open_with";
 
-/// A feature of Scroll: registers what it contributes, once, at start.
+/// A feature of Yaat: registers what it contributes, once, at start.
 pub trait Module {
     fn register(&self, r: &mut Registry);
 }
@@ -45,7 +45,7 @@ pub struct Command {
     #[allow(dead_code)] // The palette (and #28's menus) read it next.
     pub title: SharedString,
     pub when: Option<When>,
-    /// Agents may run it (through Scroll's MCP server). Off unless a module
+    /// Agents may run it (through Yaat's MCP server). Off unless a module
     /// says so.
     pub agent_callable: bool,
     pub keys: Vec<SharedString>,
@@ -142,7 +142,7 @@ impl CommandBuilder<'_> {
         self.registry.commands.get_mut(&self.id).unwrap()
     }
 
-    /// Available only when the condition holds (see `scroll_core::when`).
+    /// Available only when the condition holds (see `yaat_core::when`).
     pub fn when(mut self, condition: &str) -> Self {
         match When::parse(condition) {
             Ok(w) => self.command().when = Some(w),

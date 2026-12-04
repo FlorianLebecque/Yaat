@@ -9,17 +9,17 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-# Pinned on purpose; move the rev in its own commit (Stele: project/scroll/build/gpui-pinned-git).
+# Pinned on purpose; move the rev in its own commit (Stele: project/yaat/build/gpui-pinned-git).
 gpui = { git = "https://github.com/zed-industries/zed", rev = "95da82609153baead930e68fd862219dccc39dc1" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "95da82609153baead930e68fd862219dccc39dc1", features = ["font-kit", "wayland", "x11"] }
 anyhow = "1"
-scroll-core = { path = "crates/core" }
-scroll-agent = { path = "crates/agent" }
-scroll-ui = { path = "crates/ui" }
-scroll-c4 = { path = "crates/c4" }
-scroll-graph = { path = "crates/graph" }
-scroll-terminal = { path = "crates/terminal" }
-scroll-mermaid = { path = "crates/mermaid" }
+yaat-core = { path = "crates/core" }
+yaat-agent = { path = "crates/agent" }
+yaat-ui = { path = "crates/ui" }
+yaat-c4 = { path = "crates/c4" }
+yaat-graph = { path = "crates/graph" }
+yaat-terminal = { path = "crates/terminal" }
+yaat-mermaid = { path = "crates/mermaid" }
 
 # GPUI is heavy; optimize dependencies so dev builds stay smooth.
 [profile.dev.package."*"]

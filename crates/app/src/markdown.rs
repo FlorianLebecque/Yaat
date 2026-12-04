@@ -1,5 +1,5 @@
 //! Draws a `core::markdown::Doc`: the one renderer behind `.md` preview tabs
-//! and agent replies (Stele: project/scroll/architecture/markdown-and-mermaid).
+//! and agent replies (Stele: project/yaat/architecture/markdown-and-mermaid).
 //! Stateless: callers parse, keep the doc, and render it each frame.
 
 use std::{
@@ -12,12 +12,12 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
     InteractiveText, SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px,
 };
-use scroll_core::{
+use yaat_core::{
     markdown::{Align, Block, Doc, Inline, Item},
     syntax::{self, Language},
     text_select::Break,
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     components::icon_button,
     motion::{self, Reveal},

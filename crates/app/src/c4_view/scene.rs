@@ -1,10 +1,10 @@
 //! What the C4 tab paints, through its camera (`crate::zoom`): LikeC4's
-//! colour names in Scroll's palette, node shapes and edge splines. Text is
+//! colour names in Yaat's palette, node shapes and edge splines. Text is
 //! not painted here; the tab lays it out as elements over the canvas.
 
 use gpui::{BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, Window, point, px, quad, size};
-use scroll_c4::{layout::Rect, parse::Style};
-use scroll_ui::Theme;
+use yaat_c4::{layout::Rect, parse::Style};
+use yaat_ui::Theme;
 
 use crate::graph_paint::{self, Stroke};
 
@@ -66,7 +66,7 @@ pub fn color(theme: &Theme, name: Option<&str>, custom: &[(String, String)], def
         "red" => s.r#macro,
         "slate" => s.property,
         "muted" => s.punctuation,
-        _ => theme.text_muted, // gray, and names Scroll does not know
+        _ => theme.text_muted, // gray, and names Yaat does not know
     }
 }
 

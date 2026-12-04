@@ -1,5 +1,5 @@
 // =============================================================================
-//  Scroll — logical model, as the code stands (crates/app, core, agent, ui).
+//  Yaat — logical model, as the code stands (crates/app, core, agent, ui).
 //  Keep it in step with the crates: a new module that other modules use is a
 //  new component here.
 // =============================================================================
@@ -9,27 +9,27 @@ model {
     description 'Edits code, runs agent sessions and reviews what the agents change.'
   }
 
-  // ---- Outside Scroll -------------------------------------------------------
+  // ---- Outside Yaat -------------------------------------------------------
   claudeCode = externalSystem 'Claude Code' {
     #external
     technology 'claude CLI, child process'
     description '
       One `claude -p` process per agent session, stream-json in and out, with
       the Agent SDK control protocol on the same pipe. Built-in Edit/Write are
-      disallowed: it writes only through Scroll MCP tools.
+      disallowed: it writes only through Yaat MCP tools.
     '
   }
 
   anthropic = externalSystem 'Claude API' {
     #external
     technology 'HTTPS'
-    description 'Model inference for Claude Code. Scroll never calls it itself.'
+    description 'Model inference for Claude Code. Yaat never calls it itself.'
   }
 
   desktop = externalSystem 'Desktop compositor' {
     #external
     technology 'Wayland / X11'
-    description 'Shows the transparent, blurred window; Scroll draws its own title bar.'
+    description 'Shows the transparent, blurred window; Yaat draws its own title bar.'
   }
 
   gpui = library 'GPUI' {
@@ -46,24 +46,24 @@ model {
 
   projectFolder = files 'Project folder' {
     technology 'any folder'
-    description 'The one root folder Scroll opens. Agents and the user both write here.'
+    description 'The one root folder Yaat opens. Agents and the user both write here.'
   }
 
   settingsFiles = files 'Settings files' {
     technology 'JSON with comments'
-    description '~/.config/scroll/settings.json (user) and <project>/.scroll/settings.json (project); watched, applied live.'
+    description '~/.config/yaat/settings.json (user) and <project>/.yaat/settings.json (project); watched, applied live.'
   }
 
   layoutState = files 'Saved layouts' {
     technology 'JSON'
-    description 'One per project under $XDG_STATE_HOME/scroll/layouts/: tabs, splits, sizes, docks, expanded folders.'
+    description 'One per project under $XDG_STATE_HOME/yaat/layouts/: tabs, splits, sizes, docks, expanded folders.'
   }
 
-  // ---- Scroll ---------------------------------------------------------------
-  scroll = system 'Scroll' {
+  // ---- Yaat ---------------------------------------------------------------
+  yaat = system 'Yaat' {
     description 'GPU-rendered code and agent editor: one window on one project folder, several agent sessions.'
 
-    app = app 'scroll' {
+    app = app 'yaat' {
       technology 'Rust, GPUI'
       description 'The binary (crates/app): window, workspace and every view.'
 
@@ -109,7 +109,7 @@ model {
       }
     }
 
-    core = crate 'scroll-core' {
+    core = crate 'yaat-core' {
       #noGpui
       technology 'Rust, ropey, similar, tree-sitter'
       description 'Editor model (crates/core). No GPUI.'
@@ -144,7 +144,7 @@ model {
       }
     }
 
-    agent = crate 'scroll-agent' {
+    agent = crate 'yaat-agent' {
       #noGpui
       technology 'Rust, async-channel, serde_json'
       description 'Agent interface and backends (crates/agent). No GPUI.'
@@ -161,13 +161,13 @@ model {
         technology 'claude/protocol.rs, pure'
         description 'Maps Claude Code stream-json messages to AgentEvents.'
       }
-      tools = component 'MCP server "scroll"' {
+      tools = component 'MCP server "yaat"' {
         technology 'claude/tools.rs, in-process'
         description 'edit_file and write_file, reached over mcp_message control requests. Writes to disk at once and records content before and after.'
       }
     }
 
-    ui = crate 'scroll-ui' {
+    ui = crate 'yaat-ui' {
       technology 'Rust, GPUI'
       description 'Design tokens, motion and shared components (crates/ui), after the Interfaces design.'
 
@@ -191,61 +191,61 @@ model {
   }
 
   // ---- Context-level relationships --------------------------------------------
-  developer -> scroll.app.workspace 'types, clicks, drags tabs'
-  developer -> scroll.app.agentView 'prompts, answers permission requests'
-  developer -> scroll.app.editor 'edits, keeps or reverts agent hunks'
+  developer -> yaat.app.workspace 'types, clicks, drags tabs'
+  developer -> yaat.app.agentView 'prompts, answers permission requests'
+  developer -> yaat.app.editor 'edits, keeps or reverts agent hunks'
 
   claudeCode -> anthropic 'runs turns on' {
     technology 'HTTPS'
   }
   claudeCode -> projectFolder 'reads (Read, Grep, Bash…)'
-  scroll.app.main -> desktop 'opens a blurred client-decorated window' {
+  yaat.app.main -> desktop 'opens a blurred client-decorated window' {
     technology 'GPUI platform'
   }
 
   // ---- app ------------------------------------------------------------------
-  scroll.app.main -> scroll.app.registry 'installs modules'
-  scroll.app.main -> scroll.app.workspace 'opens on the root folder'
-  scroll.app.registry -> scroll.core.settingsStore 'layers settings'
-  scroll.app.registry -> scroll.core.when 'checks command conditions'
-  scroll.app.settingsWatch -> settingsFiles 'creates, watches'
-  scroll.app.settingsWatch -> scroll.app.registry 'reloads settings'
+  yaat.app.main -> yaat.app.registry 'installs modules'
+  yaat.app.main -> yaat.app.workspace 'opens on the root folder'
+  yaat.app.registry -> yaat.core.settingsStore 'layers settings'
+  yaat.app.registry -> yaat.core.when 'checks command conditions'
+  yaat.app.settingsWatch -> settingsFiles 'creates, watches'
+  yaat.app.settingsWatch -> yaat.app.registry 'reloads settings'
 
-  scroll.app.workspace -> scroll.app.layout 'mutates on drag, split, close'
-  scroll.app.workspace -> layoutState 'loads and saves'
-  scroll.app.workspace -> scroll.app.settingsWatch 'starts watching'
-  scroll.app.workspace -> scroll.app.registry 'runs commands'
-  scroll.app.workspace -> scroll.app.fileTreeView 'hosts tab'
-  scroll.app.workspace -> scroll.app.editor 'hosts tab'
-  scroll.app.workspace -> scroll.app.agentView 'hosts tab'
-  scroll.app.workspace -> scroll.app.buffers 'owns one per open file; applies agent writes'
-  scroll.app.agentView -> scroll.app.workspace 'emits AgentViewEvent (file edits)'
-  scroll.app.fileTreeView -> scroll.app.workspace 'emits open file, expanded folders'
+  yaat.app.workspace -> yaat.app.layout 'mutates on drag, split, close'
+  yaat.app.workspace -> layoutState 'loads and saves'
+  yaat.app.workspace -> yaat.app.settingsWatch 'starts watching'
+  yaat.app.workspace -> yaat.app.registry 'runs commands'
+  yaat.app.workspace -> yaat.app.fileTreeView 'hosts tab'
+  yaat.app.workspace -> yaat.app.editor 'hosts tab'
+  yaat.app.workspace -> yaat.app.agentView 'hosts tab'
+  yaat.app.workspace -> yaat.app.buffers 'owns one per open file; applies agent writes'
+  yaat.app.agentView -> yaat.app.workspace 'emits AgentViewEvent (file edits)'
+  yaat.app.fileTreeView -> yaat.app.workspace 'emits open file, expanded folders'
 
-  scroll.app.fileTreeView -> scroll.core.tree 'rows'
-  scroll.app.editor -> scroll.app.buffers 'reads text, edits'
-  scroll.app.editor -> scroll.core.syntax 'highlights on background executor'
-  scroll.app.editor -> scroll.core.review 'shows hunks, keep / revert'
-  scroll.app.buffers -> scroll.core.buffer 'wraps'
-  scroll.app.buffers -> projectFolder 'loads, saves'
-  scroll.app.agentView -> scroll.agent.claudeSession 'spawns, sends prompts, awaits events'
+  yaat.app.fileTreeView -> yaat.core.tree 'rows'
+  yaat.app.editor -> yaat.app.buffers 'reads text, edits'
+  yaat.app.editor -> yaat.core.syntax 'highlights on background executor'
+  yaat.app.editor -> yaat.core.review 'shows hunks, keep / revert'
+  yaat.app.buffers -> yaat.core.buffer 'wraps'
+  yaat.app.buffers -> projectFolder 'loads, saves'
+  yaat.app.agentView -> yaat.agent.claudeSession 'spawns, sends prompts, awaits events'
 
-  scroll.app -> scroll.ui 'theme, motion, scroll, glass'
-  scroll.app -> gpui 'renders with'
-  scroll.ui -> gpui 'builds on'
+  yaat.app -> yaat.ui 'theme, motion, scroll, glass'
+  yaat.app -> gpui 'renders with'
+  yaat.ui -> gpui 'builds on'
 
   // ---- core -----------------------------------------------------------------
-  scroll.core.buffer -> scroll.core.review 'records session changes for'
-  scroll.core.tree -> scroll.core.project 'lists folders lazily'
-  scroll.core.project -> projectFolder 'reads'
-  scroll.core.syntax -> treeSitter 'parses with'
+  yaat.core.buffer -> yaat.core.review 'records session changes for'
+  yaat.core.tree -> yaat.core.project 'lists folders lazily'
+  yaat.core.project -> projectFolder 'reads'
+  yaat.core.syntax -> treeSitter 'parses with'
 
   // ---- agent ----------------------------------------------------------------
-  scroll.agent.claudeSession -> scroll.agent.session 'implements'
-  scroll.agent.claudeSession -> claudeCode 'spawns; stream-json + control protocol' {
+  yaat.agent.claudeSession -> yaat.agent.session 'implements'
+  yaat.agent.claudeSession -> claudeCode 'spawns; stream-json + control protocol' {
     technology 'stdin / stdout'
   }
-  scroll.agent.claudeSession -> scroll.agent.protocol 'maps messages'
-  scroll.agent.claudeSession -> scroll.agent.tools 'routes mcp_message requests'
-  scroll.agent.tools -> projectFolder 'writes edits at once'
+  yaat.agent.claudeSession -> yaat.agent.protocol 'maps messages'
+  yaat.agent.claudeSession -> yaat.agent.tools 'routes mcp_message requests'
+  yaat.agent.tools -> projectFolder 'writes edits at once'
 }

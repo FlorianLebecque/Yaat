@@ -1,9 +1,9 @@
-//! Scroll's agent interface and its backends. Nothing here depends on GPUI:
+//! Yaat's agent interface and its backends. Nothing here depends on GPUI:
 //! a session runs its process on threads and hands events over an
 //! `async_channel`, which any executor can await.
 //!
-//! Decisions: Stele `project/scroll/architecture/agents-over-acp` and
-//! `project/scroll/architecture/agent-edits-are-reviewed-proposals`.
+//! Decisions: Stele `project/yaat/architecture/agents-over-acp` and
+//! `project/yaat/architecture/agent-edits-are-reviewed-proposals`.
 
 pub mod claude;
 mod events;

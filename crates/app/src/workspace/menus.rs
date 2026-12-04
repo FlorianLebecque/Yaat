@@ -10,7 +10,7 @@ use gpui::{
     Context, ElementId, IntoElement, MouseButton, Pixels, Point, SharedString, Window, canvas, div,
     point, prelude::*, px,
 };
-use scroll_ui::{
+use yaat_ui::{
     menu::{self, Menu, MenuRow, PanelBounds, RowBounds},
     motion,
     theme::{fonts, space},

@@ -6,8 +6,8 @@
 
 use std::time::{Duration, Instant};
 
-use scroll_graph::Rect;
-use scroll_ui::motion;
+use yaat_graph::Rect;
+use yaat_ui::motion;
 
 pub const MIN_ZOOM: f32 = 0.08;
 pub const MAX_ZOOM: f32 = 3.;

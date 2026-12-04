@@ -1,6 +1,6 @@
 //! Selections on a `Buffer` and the edits made through them: the model every
-//! text field in Scroll shares, file tabs and the agent prompt alike (Stele:
-//! `project/scroll/architecture/one-text-edit-widget`).
+//! text field in Yaat shares, file tabs and the agent prompt alike (Stele:
+//! `project/yaat/architecture/one-text-edit-widget`).
 //!
 //! A selection is an anchor and a head (byte offsets); the head is the caret.
 //! There is always at least one selection. Selections are kept sorted and

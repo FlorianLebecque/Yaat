@@ -3,8 +3,8 @@
 //! splines and their labels. Coordinates come back in points, origin top
 //! left, y down.
 
-pub use scroll_graph::{EdgePath, LayoutError, Rect};
-use scroll_graph::Graph;
+pub use yaat_graph::{EdgePath, LayoutError, Rect};
+use yaat_graph::Graph;
 
 use crate::{parse::Direction, view::ComputedView};
 
@@ -26,7 +26,7 @@ pub struct Layout {
 
 /// Lays `view` out by running `dot`.
 pub fn layout(view: &ComputedView) -> Result<Layout, LayoutError> {
-    Ok(read(view, &scroll_graph::dot(&to_dot(view))?))
+    Ok(read(view, &yaat_graph::dot(&to_dot(view))?))
 }
 
 /// Wraps an edge label into lines of at most `LABEL_WRAP` characters

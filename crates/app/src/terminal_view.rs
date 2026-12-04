@@ -1,4 +1,4 @@
-//! A terminal tab: the user's shell in the project folder (`scroll-terminal`
+//! A terminal tab: the user's shell in the project folder (`yaat-terminal`
 //! runs it), drawn cell by cell on a canvas. Key bindings act first; every
 //! other key goes to the shell. Closing the tab hangs the shell up; the shell
 //! exiting closes the tab.
@@ -16,11 +16,11 @@ use gpui::{
     TextAlign, TextRun, TouchPhase, UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, outline, point,
     prelude::*, px, size,
 };
-use scroll_terminal::{
+use yaat_terminal::{
     CursorStyle, Paint, Screen, Size, Terminal, TerminalEvent,
     keys::{self, Mods},
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     scroll::SmoothScroll,
     theme::metrics,
@@ -48,10 +48,10 @@ pub struct TerminalSettings {
     pub line_height: Option<f32>,
 }
 
-impl scroll_core::settings::Settings for TerminalSettings {
+impl yaat_core::settings::Settings for TerminalSettings {
     const NAMESPACE: &'static str = "terminal";
-    const FIELDS: &'static [scroll_core::settings::Field] = {
-        use scroll_core::settings::{Field, Kind};
+    const FIELDS: &'static [yaat_core::settings::Field] = {
+        use yaat_core::settings::{Field, Kind};
         &[
             Field { key: "font_family", title: "Font", help: "", kind: Kind::Text { placeholder: "The editor's font" } },
             Field {
@@ -213,7 +213,7 @@ impl TerminalView {
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let m = keystroke.modifiers;
-        // Super and Fn chords belong to the desktop and to Scroll.
+        // Super and Fn chords belong to the desktop and to Yaat.
         if m.platform || m.function {
             return;
         }

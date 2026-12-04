@@ -4288,96 +4288,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "scroll"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gpui",
- "gpui_platform",
- "scroll-agent",
- "scroll-c4",
- "scroll-core",
- "scroll-graph",
- "scroll-mermaid",
- "scroll-terminal",
- "scroll-ui",
- "serde",
- "serde_json",
- "similar",
- "trash",
-]
-
-[[package]]
-name = "scroll-agent"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "base64 0.22.1",
- "pollster",
- "serde_json",
-]
-
-[[package]]
-name = "scroll-c4"
-version = "0.1.0"
-dependencies = [
- "scroll-graph",
-]
-
-[[package]]
-name = "scroll-core"
-version = "0.1.0"
-dependencies = [
- "pulldown-cmark",
- "ropey",
- "serde",
- "serde_json",
- "similar",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-go",
- "tree-sitter-highlight",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "scroll-graph"
-version = "0.1.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "scroll-mermaid"
-version = "0.1.0"
-dependencies = [
- "scroll-graph",
-]
-
-[[package]]
-name = "scroll-terminal"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "async-channel",
-]
-
-[[package]]
-name = "scroll-ui"
-version = "0.1.0"
-dependencies = [
- "gpui",
-]
-
-[[package]]
 name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6477,6 +6387,96 @@ name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
+
+[[package]]
+name = "yaat"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "gpui_platform",
+ "serde",
+ "serde_json",
+ "similar",
+ "trash",
+ "yaat-agent",
+ "yaat-c4",
+ "yaat-core",
+ "yaat-graph",
+ "yaat-mermaid",
+ "yaat-terminal",
+ "yaat-ui",
+]
+
+[[package]]
+name = "yaat-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "base64 0.22.1",
+ "pollster",
+ "serde_json",
+]
+
+[[package]]
+name = "yaat-c4"
+version = "0.1.0"
+dependencies = [
+ "yaat-graph",
+]
+
+[[package]]
+name = "yaat-core"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "ropey",
+ "serde",
+ "serde_json",
+ "similar",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-highlight",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "yaat-graph"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "yaat-mermaid"
+version = "0.1.0"
+dependencies = [
+ "yaat-graph",
+]
+
+[[package]]
+name = "yaat-terminal"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "async-channel",
+]
+
+[[package]]
+name = "yaat-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+]
 
 [[package]]
 name = "yazi"

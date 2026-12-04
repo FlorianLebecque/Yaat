@@ -1,6 +1,6 @@
 //! Runs a Claude Code session from the terminal and prints its events.
 //!
-//!   cargo run -p scroll-agent --example claude -- <project-dir> [--yes] <prompt>...
+//!   cargo run -p yaat-agent --example claude -- <project-dir> [--yes] <prompt>...
 //!
 //! Prompts are sent one per turn. Permission requests are asked on the
 //! terminal, or all allowed with --yes. Plan usage and context use are
@@ -8,7 +8,7 @@
 
 use std::io::BufRead;
 
-use scroll_agent::{AgentEvent, AgentSession, PermissionDecision, claude::{ClaudeConfig, ClaudeSession}};
+use yaat_agent::{AgentEvent, AgentSession, PermissionDecision, claude::{ClaudeConfig, ClaudeSession}};
 
 fn main() -> anyhow::Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();

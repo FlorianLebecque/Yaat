@@ -1,4 +1,4 @@
-// Gruvbox for Scroll: dark = Gruvbox dark (medium), light = Gruvbox light (medium).
+// Gruvbox for Yaat: dark = Gruvbox dark (medium), light = Gruvbox light (medium).
 // Palette, syntax groups and terminal colours: https://github.com/morhetz/gruvbox (colors/gruvbox.vim)
 // Treesitter mapping (property, parameter, self, module): https://github.com/ellisonleao/gruvbox.nvim (lua/gruvbox.lua)
 // Gruvbox is MIT/X11 licensed, by Pavel Pertsev (morhetz); gruvbox.nvim MIT, Copyright (c) 2021 NpX.

@@ -1,7 +1,7 @@
-//! The C4 diagram tab (Stele: project/scroll/architecture/c4-diagrams): a
+//! The C4 diagram tab (Stele: project/yaat/architecture/c4-diagrams): a
 //! viewer for `.c4` files that draws the LikeC4 workspace the file belongs
-//! to, one view at a time. Scroll parses, computes and lays views out itself
-//! (`scroll_c4`, Graphviz `dot`); this tab draws the result, pans and zooms,
+//! to, one view at a time. Yaat parses, computes and lays views out itself
+//! (`yaat_c4`, Graphviz `dot`); this tab draws the result, pans and zooms,
 //! switches views, drills into an element's own view, and reloads when a
 //! source changes on disk.
 
@@ -20,12 +20,12 @@ use gpui::{
     App, Bounds, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection,
     PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, prelude::*, px,
 };
-use scroll_c4::{
+use yaat_c4::{
     Model,
     layout::{Layout, Rect},
     view::{ComputedView, relation},
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     components::{ShadowSize, shadows},
     motion,
@@ -96,7 +96,7 @@ struct Shown {
 type Stamp = Vec<(PathBuf, Option<SystemTime>)>;
 
 fn stamp_of(dir: &Path) -> Stamp {
-    scroll_c4::sources(dir)
+    yaat_c4::sources(dir)
         .into_iter()
         .map(|p| {
             let modified = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
@@ -190,14 +190,14 @@ fn frame(layout: &Layout) -> Rect {
 }
 
 fn lay_out(model: &Model, id: &str) -> Result<Arc<Shown>, String> {
-    let view = scroll_c4::view::compute(model, id).ok_or_else(|| format!("No view {id}."))?;
-    let layout = scroll_c4::layout::layout(&view).map_err(|e| e.to_string())?;
+    let view = yaat_c4::view::compute(model, id).ok_or_else(|| format!("No view {id}."))?;
+    let layout = yaat_c4::layout::layout(&view).map_err(|e| e.to_string())?;
     Ok(Arc::new(Shown { view, layout }))
 }
 
 impl C4View {
     pub fn new(host: ViewerHost, cx: &mut Context<Self>) -> Self {
-        let workspace = scroll_c4::workspace_of(&host.path);
+        let workspace = yaat_c4::workspace_of(&host.path);
         let mut this = Self {
             theme: host.theme,
             host,
@@ -233,7 +233,7 @@ impl C4View {
         self.reloading = true;
         let dir = self.workspace.clone();
         cx.spawn(async move |this, cx| {
-            let (model, stamp) = cx.background_executor().spawn(async move { (scroll_c4::load(&dir), stamp_of(&dir)) }).await;
+            let (model, stamp) = cx.background_executor().spawn(async move { (yaat_c4::load(&dir), stamp_of(&dir)) }).await;
             this.update(cx, |this, cx| {
                 this.reloading = false;
                 this.stamp = stamp;
@@ -1005,12 +1005,12 @@ mod tests {
 
     #[test]
     fn opens_on_the_files_first_view() {
-        let dir = std::env::temp_dir().join(format!("scroll-c4view-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yaat-c4view-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.c4"), "model { x = el }\nviews { view index { include * } }").unwrap();
         std::fs::write(dir.join("b.c4"), "views { view second { include x } }").unwrap();
-        let model = scroll_c4::load(&dir);
+        let model = yaat_c4::load(&dir);
         assert_eq!(initial_view(&model, &dir.join("b.c4")).as_deref(), Some("second"));
         assert_eq!(initial_view(&model, &dir.join("other.c4")).as_deref(), Some("index"));
         let before = stamp_of(&dir);

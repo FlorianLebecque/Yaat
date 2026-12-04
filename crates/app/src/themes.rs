@@ -1,6 +1,6 @@
-//! Themes by name: the two in code (`solid`, `glass`), the theme files Scroll
+//! Themes by name: the two in code (`solid`, `glass`), the theme files Yaat
 //! ships (`crates/app/themes/<name>.json`, embedded: Nord, Dracula, …) and
-//! user theme files in `~/.config/scroll/themes/<name>.json`. A name is a
+//! user theme files in `~/.config/yaat/themes/<name>.json`. A name is a
 //! user file first, then a shipped file, then `solid` or `glass` (which no
 //! file replaces). Shipped and user files are the same JSON with comments:
 //!
@@ -21,7 +21,7 @@
 //! mode). Without `modes` a file has the variants of its base. `style` is
 //! shared by both variants: sizes are numbers, `panel_shadow` and
 //! `raised_shadow` are `"none"`, `"soft"` or a hard offset `{ "x": 4, "y": 4 }`,
-//! fonts are family names (Scroll bundles Space Grotesk, Chakra Petch,
+//! fonts are family names (Yaat bundles Space Grotesk, Chakra Petch,
 //! Righteous and Nunito Sans). The old `"depth": true` / `false` still reads,
 //! as both shadows soft / none, and is reported as deprecated. Colours are
 //! `#rgb`, `#rrggbb`, `#rrggbbaa` or `oklch(L C H)` / `oklch(L C H / A)`;
@@ -31,8 +31,8 @@
 use std::{collections::BTreeSet, io, path::PathBuf, sync::Mutex};
 
 use gpui::{Hsla, Rgba};
-use scroll_core::settings::strip_jsonc;
-use scroll_ui::{
+use yaat_core::settings::strip_jsonc;
+use yaat_ui::{
     Theme,
     theme::{Shadow, Style},
 };
@@ -45,7 +45,7 @@ pub const BUILT_IN: [&str; 2] = ["solid", "glass"];
 /// The theme when the settings name none, and the base a file falls back to.
 pub const DEFAULT: &str = "solid";
 
-/// A theme file Scroll ships, written as a user's would be.
+/// A theme file Yaat ships, written as a user's would be.
 pub struct Embedded {
     /// The file stem, as `appearance.theme` names it.
     pub name: &'static str,
@@ -79,7 +79,7 @@ pub const EMBEDDED: &[Embedded] = embedded! {
     "tokyo-night" => "Tokyo Night",
 };
 
-/// Every theme Scroll ships, in order: `BUILT_IN`, then `EMBEDDED` (a test
+/// Every theme Yaat ships, in order: `BUILT_IN`, then `EMBEDDED` (a test
 /// keeps the two lists in step). The settings' choice before the files are listed.
 pub const SHIPPED: [&str; 18] = [
     "solid",
@@ -102,7 +102,7 @@ pub const SHIPPED: [&str; 18] = [
     "tokyo-night",
 ];
 
-/// `~/.config/scroll/themes`, beside the user settings file.
+/// `~/.config/yaat/themes`, beside the user settings file.
 pub fn dir() -> Option<PathBuf> {
     Some(settings::user_path()?.parent()?.join("themes"))
 }
@@ -696,7 +696,7 @@ pub fn template(name: &str, base: &str) -> String {
     let light = shipped(base, false).unwrap().0;
     let modes_list: Vec<String> = modes.names().iter().map(|m| format!("\"{m}\"")).collect();
     let mut text = format!(
-        "// A Scroll theme. Select it with \"appearance\": {{ \"theme\": \"{name}\" }} in your settings,\n\
+        "// A Yaat theme. Select it with \"appearance\": {{ \"theme\": \"{name}\" }} in your settings,\n\
          // or View › Next Theme. Below is every value of \"{base}\", commented out:\n\
          // uncomment what you change. Saved changes apply at once.\n\
          // Colours: #rgb, #rrggbb, #rrggbbaa or oklch(L C H) / oklch(L C H / A), L and A\n\
@@ -974,11 +974,11 @@ mod tests {
         comment: f32,
     }
 
-    /// Scroll's own designs (Solid, Glass, the presets).
+    /// Yaat's own designs (Solid, Glass, the presets).
     const STRICT: Targets = Targets { text: 7., muted: 4.5, faint: 3., syntax: 3., comment: 2. };
 
     /// Ports of official themes keep their authors' colours, even under
-    /// Scroll's targets; this floor only catches a broken file.
+    /// Yaat's targets; this floor only catches a broken file.
     const PORT_FLOOR: Targets = Targets { text: 4., muted: 2.5, faint: 1.8, syntax: 1.8, comment: 1.3 };
 
     /// The embedded themes that are ports of official themes.

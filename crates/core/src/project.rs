@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn folders_first_hidden_skipped() {
-        let dir = std::env::temp_dir().join(format!("scroll-list-dir-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yaat-list-dir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for d in ["b_dir", "a_dir", ".hidden", "target"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();

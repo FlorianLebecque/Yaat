@@ -1,4 +1,4 @@
-//! What an agent session reports to Scroll. Every backend produces these.
+//! What an agent session reports to Yaat. Every backend produces these.
 
 use std::path::PathBuf;
 
@@ -26,7 +26,7 @@ pub enum AgentEvent {
     /// The permission mode changed (`default`, `auto`, `plan`, ...): by
     /// `AgentSession::set_permission_mode`, or by the agent itself.
     PermissionMode(String),
-    /// The agent wrote a file through Scroll's tools; it is already on disk.
+    /// The agent wrote a file through Yaat's tools; it is already on disk.
     FileEdited(FileEdit),
     /// A turn ended. Background work can start further turns on its own.
     TurnFinished(TurnResult),

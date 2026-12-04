@@ -1,4 +1,4 @@
-//! Scroll's Mermaid pipeline (Stele: project/scroll/architecture/markdown-and-mermaid):
+//! Yaat's Mermaid pipeline (Stele: project/yaat/architecture/markdown-and-mermaid):
 //! parse a Mermaid diagram and lay it out into plain geometry the app draws
 //! natively, so diagrams follow the theme, work offline and update as you
 //! type. No GPUI.
@@ -24,7 +24,7 @@ pub use sequence::Sequence;
 pub enum Diagram {
     Flowchart(Flowchart),
     Sequence(Sequence),
-    /// A diagram type Scroll does not draw yet; `kind` is its first keyword
+    /// A diagram type Yaat does not draw yet; `kind` is its first keyword
     /// (`gantt`, `pie`, `classDiagram`…), empty for an empty source.
     Unsupported { kind: String },
 }
@@ -37,7 +37,7 @@ pub struct ParseError {
     pub message: String,
 }
 
-pub use scroll_graph::Rect;
+pub use yaat_graph::Rect;
 
 /// Measures a label: its (width, height) in points, `\n` breaking lines.
 pub type Measure<'a> = &'a dyn Fn(&str) -> (f32, f32);

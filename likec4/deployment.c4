@@ -1,5 +1,5 @@
 // =============================================================================
-//  Scroll — deployment: everything runs on the developer's Linux desktop.
+//  Yaat — deployment: everything runs on the developer's Linux desktop.
 // =============================================================================
 deployment {
 
@@ -7,12 +7,12 @@ deployment {
     pc = machine 'Desktop' {
       technology 'Linux, Wayland / X11'
 
-      scrollProcess = process 'scroll process' {
+      yaatProcess = process 'yaat process' {
         technology 'GPUI main thread + background executor'
-        instanceOf scroll.app
-        instanceOf scroll.core
-        instanceOf scroll.agent
-        instanceOf scroll.ui
+        instanceOf yaat.app
+        instanceOf yaat.core
+        instanceOf yaat.agent
+        instanceOf yaat.ui
       }
 
       claudeProcess = process 'claude -p (per agent session)' {

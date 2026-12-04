@@ -1,9 +1,9 @@
 //! Claude Code backend: one `claude -p` child per session, stream-json in and
 //! out, with the Agent SDK's control protocol on the same pipe (permission
-//! prompts, Scroll's MCP tools, usage queries, interrupt, stop task).
+//! prompts, Yaat's MCP tools, usage queries, interrupt, stop task).
 //!
 //! Protocol notes from the spike: Stele
-//! `project/scroll/architecture/claude-backend-spike-results`.
+//! `project/yaat/architecture/claude-backend-spike-results`.
 
 pub mod history;
 mod protocol;
@@ -197,7 +197,7 @@ impl ClaudeSession {
     }
 
     fn request(&self, kind: Pending, request: Value) -> anyhow::Result<()> {
-        let id = format!("scroll-{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed));
+        let id = format!("yaat-{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed));
         self.inner.pending.lock().unwrap().insert(id.clone(), kind);
         self.write(&json!({ "type": "control_request", "request_id": id, "request": request }))
     }
@@ -268,7 +268,7 @@ impl ClaudeSession {
                     self.emit(AgentEvent::FileEdited(edit));
                 }
             }
-            other => self.reply_error(id, format!("Scroll does not handle {other}")),
+            other => self.reply_error(id, format!("Yaat does not handle {other}")),
         }
     }
 

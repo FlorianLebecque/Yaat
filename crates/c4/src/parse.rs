@@ -3,7 +3,7 @@
 //!
 //! Covered: `specification`, `model` (nested elements, both declaration
 //! forms, relations with kinds, `extend`), `views` (element, dynamic and
-//! deployment views) and `deployment`. Properties Scroll does not read
+//! deployment views) and `deployment`. Properties Yaat does not read
 //! (`link`, `icon`, `metadata`, `where`, `with`…) are skipped, not errors.
 
 use crate::lexer::{Tok, Token, lex};

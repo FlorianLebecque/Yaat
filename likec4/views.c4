@@ -1,15 +1,15 @@
 // =============================================================================
-//  Scroll — views
+//  Yaat — views
 // =============================================================================
 views {
 
   view index {
     title 'System context'
-    description 'Scroll, the developer, and what it runs and touches outside itself.'
+    description 'Yaat, the developer, and what it runs and touches outside itself.'
 
     include
       developer,
-      scroll,
+      yaat,
       claudeCode,
       anthropic,
       desktop,
@@ -19,7 +19,7 @@ views {
     autoLayout TopBottom
   }
 
-  view containers of scroll {
+  view containers of yaat {
     title 'Containers: crates'
     description 'One binary and three library crates. core and agent build without GPUI.'
 
@@ -36,42 +36,42 @@ views {
     autoLayout TopBottom
   }
 
-  view app of scroll.app {
-    title 'Components: scroll (app)'
+  view app of yaat.app {
+    title 'Components: yaat (app)'
     description 'Workspace owns the layout and the buffers; tabs are views it hosts.'
 
     include
       *,
-      scroll.core,
-      scroll.agent,
+      yaat.core,
+      yaat.agent,
       settingsFiles,
       layoutState
     exclude
       gpui,
       desktop,
-      scroll.ui,
+      yaat.ui,
       developer,
       projectFolder,
       // main and Registry wiring: see the model; they would cross every edge here
-      scroll.app.main,
-      scroll.app.workspace -> scroll.app.registry,
-      scroll.app.workspace -> scroll.app.settingsWatch
+      yaat.app.main,
+      yaat.app.workspace -> yaat.app.registry,
+      yaat.app.workspace -> yaat.app.settingsWatch
     autoLayout TopBottom
   }
 
-  view core of scroll.core {
-    title 'Components: scroll-core'
+  view core of yaat.core {
+    title 'Components: yaat-core'
     description 'Editor model, no GPUI.'
 
-    include *, scroll.app, treeSitter, projectFolder
+    include *, yaat.app, treeSitter, projectFolder
     autoLayout TopBottom
   }
 
-  view agent of scroll.agent {
-    title 'Components: scroll-agent'
-    description 'Claude Code backend held to Scroll edit tools.'
+  view agent of yaat.agent {
+    title 'Components: yaat-agent'
+    description 'Claude Code backend held to Yaat edit tools.'
 
-    include *, scroll.app, claudeCode, anthropic, projectFolder
+    include *, yaat.app, claudeCode, anthropic, projectFolder
     autoLayout TopBottom
   }
 
@@ -79,26 +79,26 @@ views {
     title 'Flow: an agent edits a file'
     description 'The edit lands on disk at once and shows as hunks to keep or revert.'
 
-    developer -> scroll.app.agentView 'sends a prompt'
-    scroll.app.agentView -> scroll.agent.claudeSession 'send(prompt)'
-    scroll.agent.claudeSession -> claudeCode 'user message (stream-json)'
-    claudeCode -> scroll.agent.claudeSession 'mcp_message: tools/call edit_file'
-    scroll.agent.claudeSession -> scroll.agent.tools 'handle'
-    scroll.agent.tools -> projectFolder 'writes the new content'
-    scroll.agent.claudeSession -> scroll.app.agentView 'AgentEvent::FileEdit (before, after)'
-    scroll.app.agentView -> scroll.app.workspace 'AgentViewEvent'
-    scroll.app.workspace -> scroll.app.buffers 'apply_agent_write(session, before, after)'
-    scroll.app.buffers -> scroll.core.buffer 'transaction authored by the session'
-    scroll.core.buffer -> scroll.core.review 'baseline + hunks'
-    developer -> scroll.app.editor 'Keep or Revert a hunk'
-    scroll.app.editor -> scroll.core.review 'fold into baseline, or write baseline back'
+    developer -> yaat.app.agentView 'sends a prompt'
+    yaat.app.agentView -> yaat.agent.claudeSession 'send(prompt)'
+    yaat.agent.claudeSession -> claudeCode 'user message (stream-json)'
+    claudeCode -> yaat.agent.claudeSession 'mcp_message: tools/call edit_file'
+    yaat.agent.claudeSession -> yaat.agent.tools 'handle'
+    yaat.agent.tools -> projectFolder 'writes the new content'
+    yaat.agent.claudeSession -> yaat.app.agentView 'AgentEvent::FileEdit (before, after)'
+    yaat.app.agentView -> yaat.app.workspace 'AgentViewEvent'
+    yaat.app.workspace -> yaat.app.buffers 'apply_agent_write(session, before, after)'
+    yaat.app.buffers -> yaat.core.buffer 'transaction authored by the session'
+    yaat.core.buffer -> yaat.core.review 'baseline + hunks'
+    developer -> yaat.app.editor 'Keep or Revert a hunk'
+    yaat.app.editor -> yaat.core.review 'fold into baseline, or write baseline back'
 
     autoLayout LeftRight
   }
 
   deployment view local {
     title 'Deployment: one desktop'
-    description 'One scroll process per window; one claude child per agent session.'
+    description 'One yaat process per window; one claude child per agent session.'
 
     include local.**
     autoLayout TopBottom
