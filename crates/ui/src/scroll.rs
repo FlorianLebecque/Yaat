@@ -132,6 +132,11 @@ impl SmoothScroll {
     }
 
     /// The furthest the view may scroll, in pixels.
+    pub fn max(&self) -> f32 {
+        self.max
+    }
+
+    /// Sets how far the view may scroll, in pixels.
     pub fn set_max(&mut self, max: f32) {
         self.max = max.max(0.);
         self.raw = self.raw.min(self.max);

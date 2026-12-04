@@ -185,6 +185,11 @@ const CARET_ROOM: f32 = 4.;
 /// Room kept beside a caret scrolled into view sideways, in font sizes
 /// (about three characters).
 const SIDE_MARGIN: f32 = 2.;
+/// The sideways scrollbar: its height (what the pointer can grab), the
+/// thumb's inset in it, and the thumb's shortest length.
+const SCROLLBAR_H: f32 = 10.;
+const SCROLLBAR_INSET: f32 = 2.;
+const THUMB_MIN: f32 = 24.;
 /// Width of the beam caret, shared with the terminal so both draw the same.
 pub(crate) const CARET_W: f32 = 1.5;
 /// Height of a hunk bar's Keep/Revert buttons, sized to sit inside a text line.
@@ -328,6 +333,8 @@ pub struct Editor {
     remeasure: bool,
     /// A buffer offset to scroll into view sideways at the next render.
     reveal_x: Option<usize>,
+    /// The scrollbar's thumb is being dragged, held this far from its left end.
+    thumb_grab: Option<f32>,
     /// Row height, from settings.
     line_h: f32,
     /// The file's language id, for per-language settings.
@@ -409,6 +416,7 @@ impl Editor {
             widest: 0.,
             remeasure: false,
             reveal_x: None,
+            thumb_grab: None,
             line_h: EditorSettings::default().line_height,
             language: None,
             theme,
@@ -859,7 +867,44 @@ impl Editor {
         cx.notify();
     }
 
+    /// The scrollbar's thumb length and how far it travels, while lines run
+    /// past the edge of a file.
+    fn thumb(&self) -> Option<(f32, f32)> {
+        let (text_w, max) = (self.text_w(), self.hscroll.max());
+        if self.mode != Mode::File || max <= 0. || text_w <= 0. {
+            return None;
+        }
+        let w = (text_w * text_w / (text_w + max)).max(THUMB_MIN).min(text_w);
+        Some((w, text_w - w))
+    }
+
+    /// Moves the dragged thumb's grab point to the pointer's `x` (window).
+    fn drag_thumb(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let (Some(grab), Some((_, travel))) = (self.thumb_grab, self.thumb()) else { return };
+        let left = (x - self.area.get().origin.x).as_f32() - self.gutter_w() - grab;
+        self.hscroll.jump_to(left / travel.max(1.) * self.hscroll.max());
+        cx.notify();
+    }
+
+    fn on_thumb_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((w, travel)) = self.thumb() else { return };
+        let x = (e.position.x - self.area.get().origin.x).as_f32() - self.gutter_w();
+        let left = self.hscroll.offset() / self.hscroll.max() * travel;
+        // On the thumb it drags from there; on the track it jumps under the pointer first.
+        self.thumb_grab = Some(if (left..left + w).contains(&x) { x - left } else { w / 2. });
+        self.drag_thumb(e.position.x, cx);
+        cx.stop_propagation();
+    }
+
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thumb_grab.is_some() {
+            if e.pressed_button == Some(MouseButton::Left) {
+                self.drag_thumb(e.position.x, cx);
+            } else {
+                self.thumb_grab = None;
+            }
+            return;
+        }
         if !self.dragging || e.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
             return;
@@ -1210,6 +1255,8 @@ impl Render for Editor {
             window.request_animation_frame();
         }
 
+        let thumb = self.thumb().map(|(w, travel)| (w, self.hscroll.offset() / self.hscroll.max() * travel));
+        let dragging_thumb = self.thumb_grab.is_some();
         let in_review = !self.hunks.is_empty();
         let area = self.area.clone();
         let focus = self.focus.clone();
@@ -1241,8 +1288,8 @@ impl Render for Editor {
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
                     // Records where the lines area is, for hit tests.
                     .child(
                         canvas(
@@ -1321,7 +1368,29 @@ impl Render for Editor {
                                 .w(px(CARET_W))
                                 .bg(t.accent)
                         }),
-                    )),
+                    ))
+                    // The sideways scrollbar, over the bottom of the text.
+                    .children(thumb.map(|(w, left)| {
+                        div()
+                            .id("editor-hbar")
+                            .absolute()
+                            .left(gutter_w)
+                            .right(px(0.))
+                            .bottom(px(0.))
+                            .h(px(SCROLLBAR_H))
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_thumb_down))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(SCROLLBAR_INSET))
+                                    .bottom(px(SCROLLBAR_INSET))
+                                    .left(px(left))
+                                    .w(px(w))
+                                    .rounded_full()
+                                    .bg(if dragging_thumb { t.text_muted.opacity(0.6) } else { t.text_faint.opacity(0.5) })
+                                    .hover(|d| d.bg(t.text_muted.opacity(0.6))),
+                            )
+                    })),
             )
             .when(in_review, |d| {
                 let button = |id: &'static str, label: &'static str| {
