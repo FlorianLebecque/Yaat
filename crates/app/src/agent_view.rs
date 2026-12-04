@@ -132,6 +132,13 @@ impl Module for AgentModule {
             // Not in an "Other" field: its space and numbers are text.
             c.key_context("AgentQuestions && !TextEdit");
         }
+        r.command("agent.questions_submit", "Submit Answers", |_, window, cx| {
+            if let Some((view, ix)) = asking(window, cx) {
+                view.update(cx, |v, cx| v.send_answers(ix, cx));
+            }
+        })
+        .key(SUBMIT_KEY)
+        .key_context("AgentQuestions");
     }
 }
 
@@ -253,6 +260,10 @@ const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24
 
 /// A choice's label line height: its mark is centred on the first line.
 const CHOICE_LINE: f32 = 20.;
+/// A choice's radio mark or checkbox.
+const CHOICE_MARK: f32 = 14.;
+/// Sends a question card's answers, from anywhere in it (an Other field too).
+const SUBMIT_KEY: &str = "ctrl-enter";
 
 /// How a choice row shows.
 struct Choice {
@@ -271,7 +282,7 @@ fn choice_row(t: &Theme, id: String, choice: Choice, label: SharedString, descri
     let Choice { multi, picked, cursor, number } = choice;
     let mark = div()
         .flex_none()
-        .size(px(14.))
+        .size(px(CHOICE_MARK))
         .flex()
         .items_center()
         .justify_center()
@@ -348,10 +359,13 @@ fn focused(window: &Window, cx: &mut App) -> Option<Entity<AgentView>> {
     live_views(cx).into_iter().find(|v| v.read(cx).prompt.read(cx).focus_handle().is_focused(window))
 }
 
-/// The view whose question card has the focus, and the card's entry index.
+/// The view whose question card has the focus (it or one of its Other
+/// fields), and the card's entry index.
 fn asking(window: &Window, cx: &mut App) -> Option<(Entity<AgentView>, usize)> {
-    live_views(cx).into_iter().find_map(|v| {
-        let ix = v.read(cx).entries.iter().position(|e| matches!(&e.kind, EntryKind::Questions { focus, .. } if focus.is_focused(window)))?;
+    let views = live_views(cx);
+    let cx: &App = cx;
+    views.into_iter().find_map(|v| {
+        let ix = v.read(cx).entries.iter().position(|e| matches!(&e.kind, EntryKind::Questions { focus, .. } if focus.contains_focused(window, cx)))?;
         Some((v, ix))
     })
 }
@@ -918,7 +932,8 @@ impl AgentView {
             cx.notify();
             return;
         }
-        let editor = cx.new(|cx| Editor::new_prompt(theme, cx));
+        // TODO(#40): a single-line field, once the editor has that mode.
+        let editor = cx.new(|cx| Editor::new_prompt(theme, cx).with_placeholder("Type your answer"));
         // Enter sends, Escape goes back to the choices.
         let submit = cx.subscribe_in(&editor, window, move |this, _, event, window, cx| match event {
             EditorEvent::Submit => this.send_answers(ix, cx),
@@ -1928,36 +1943,53 @@ impl AgentView {
                             .flex_col()
                             .gap(px(space::S10))
                             .child(title)
-                            .child(div().flex().flex_col().gap(px(space::S4)).children(rows))
-                            .when_some(other.as_ref(), |d, OtherField { editor, .. }| {
-                                d.child(
-                                    div()
-                                        .px(px(metrics::GAP))
-                                        .rounded(px(metrics::ROW_RADIUS))
-                                        .bg(t.card)
-                                        .border_1()
-                                        .border_color(t.hairline)
-                                        .child(editor.clone()),
-                                )
-                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(space::S4))
+                                    .children(rows)
+                                    // The free answer, under "Other" and in line with the labels.
+                                    .when_some(other.as_ref(), |d, OtherField { editor, .. }| {
+                                        d.child(
+                                            div()
+                                                .ml(px(space::S10 + CHOICE_MARK + space::S10))
+                                                .px(px(metrics::GAP))
+                                                .rounded(px(metrics::ROW_RADIUS - 2.))
+                                                .bg(t.card)
+                                                .border_1()
+                                                .border_color(t.accent_fill_strong)
+                                                .child(editor.clone()),
+                                        )
+                                    }),
+                            )
                     }))
                     .when_some(status, |d, s| d.child(div().text_color(t.text_faint).child(s)))
                     .when(pending, |d| {
+                        let answered = questions.iter().filter(|q| q.answer().is_some()).count();
                         d.child(
                             div()
                                 .flex()
+                                .flex_wrap()
+                                .items_center()
                                 .gap(px(space::S6))
+                                // Disabled until every question has an answer.
                                 .child(
                                     div()
-                                        .id(ElementId::NamedInteger("q-send".into(), e.id))
+                                        .id(ElementId::NamedInteger("q-submit".into(), e.id))
+                                        .flex()
+                                        .gap(px(space::S6))
                                         .px(px(space::S12))
                                         .py(px(space::S4))
                                         .rounded(px(metrics::ROW_RADIUS - 2.))
                                         .bg(if complete { t.accent_fill_strong } else { t.card })
                                         .text_color(if complete { t.text } else { t.text_faint })
-                                        .when(complete, |d| d.cursor_pointer())
-                                        .child("Send")
-                                        .on_click(cx.listener(move |this, _, _, cx| this.send_answers(ix, cx))),
+                                        .when(complete, |d| {
+                                            d.cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| this.send_answers(ix, cx)))
+                                        })
+                                        .child("Submit")
+                                        .child(div().text_color(t.text_faint).child(registry::pretty_keys(SUBMIT_KEY))),
                                 )
                                 .child(
                                     div()
@@ -1971,7 +2003,16 @@ impl AgentView {
                                         .text_color(t.text)
                                         .child("Decline")
                                         .on_click(cx.listener(move |this, _, _, cx| this.decline_questions(ix, cx))),
-                                ),
+                                )
+                                .when(!complete, |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(space::S6))
+                                            .text_size(px(fonts::CAPTION))
+                                            .text_color(t.text_faint)
+                                            .child(format!("{answered} of {} answered", questions.len())),
+                                    )
+                                }),
                         )
                     })
                     .into_any_element()
@@ -2372,6 +2413,13 @@ impl Render for AgentView {
             }
         }
         self.asking = self.entries.iter().position(|e| matches!(&e.kind, EntryKind::Questions { focus, .. } if focus.is_focused(window)));
+        // An answered (declined, withdrawn) card hands the keys back to the prompt.
+        if let Some(ix) = self.asking
+            && !matches!(self.entries[ix].kind, EntryKind::Questions { state: PermState::Pending, .. })
+        {
+            window.focus(&self.prompt.read(cx).focus_handle(), cx);
+            self.asking = None;
+        }
         let t = self.theme;
         let shown = (0..self.entries.len()).filter(|&ix| self.in_main(ix)).collect();
         let entries = self.render_transcript(shown, cx);
