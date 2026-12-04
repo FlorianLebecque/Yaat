@@ -67,14 +67,14 @@ pub enum Delete {
 
 /// Character classes for word motion.
 #[derive(PartialEq, Clone, Copy)]
-enum Class {
+pub(crate) enum Class {
     Space,
     Word,
     Punct,
     Newline,
 }
 
-fn class(c: char) -> Class {
+pub(crate) fn class(c: char) -> Class {
     if c == '\n' {
         Class::Newline
     } else if c.is_whitespace() {
