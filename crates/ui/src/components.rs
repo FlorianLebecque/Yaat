@@ -6,6 +6,19 @@ use gpui::{Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, ca
 
 use crate::{Shadow, Theme, scroll::SmoothScroll, theme::metrics};
 
+/// Text in a row that stays on one line: it gives way to its neighbours and
+/// ends in "…" when there is no room. Text put straight into a flex row
+/// never shrinks below its full width and runs over what follows it, so
+/// text of any length goes into a row through this or [`wrapped`].
+pub fn line(text: impl IntoElement) -> Div {
+    div().min_w_0().truncate().child(text)
+}
+
+/// Text in a row that wraps to the room its neighbours leave it.
+pub fn wrapped(text: impl IntoElement) -> Div {
+    div().flex_1().min_w_0().child(text)
+}
+
 /// A view of content of any height that scrolls like the editor: the same
 /// `SmoothScroll` glide and line snapping. Views whose rows are not fixed
 /// (agent transcripts, Markdown) use it; fixed rows drive `SmoothScroll`

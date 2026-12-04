@@ -22,7 +22,7 @@ use gpui::{
 use yaat_graph::{EdgePath, Graph, LayoutError, Rect};
 use yaat_ui::{
     Theme,
-    components::{ShadowSize, shadows},
+    components::{ShadowSize, line, shadows},
     motion::{self, Glide},
     theme::{fonts, metrics, space},
 };
@@ -869,16 +869,14 @@ fn shell(
                 .gap(px(space::S6))
                 .children(back_button)
                 .child(
-                    div()
-                        .flex_none()
+                    line(title.to_string())
                         .font_family(t.style.font_display)
                         .text_color(t.text)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title.to_string()),
+                        .font_weight(FontWeight::MEDIUM),
                 )
                 .when_some(crumb, |d, crumb| {
                     d.child(div().flex_none().text_color(t.text_faint).child("›"))
-                        .child(div().min_w_0().truncate().text_color(t.text_muted).child(crumb))
+                        .child(line(crumb).text_color(t.text_muted))
                 })
                 .child(div().flex_1())
                 .child(

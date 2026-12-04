@@ -51,6 +51,7 @@ impl Module for FileTreeModule {
 }
 use yaat_ui::{
     Theme,
+    components::line,
     scroll::SmoothScroll,
     theme::{fonts, metrics},
 };
@@ -223,7 +224,7 @@ impl Render for FileTreeView {
                         .text_color(t.text_faint)
                         .child(chevron),
                 )
-                .child(div().whitespace_nowrap().child(row.entry.name.clone()))
+                .child(line(row.entry.name.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
