@@ -37,6 +37,7 @@ use crate::{
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
     registry::{self, Module, Registry},
+    text_select::Selectable,
 };
 use scroll_core::markdown::{self as md, Doc};
 
@@ -584,6 +585,8 @@ pub struct AgentView {
     /// The send/stop button's shape: 0 the send arrow, 1 the stop square.
     morph: motion::Glide,
     scroll: ScrollArea,
+    /// The transcript's text, selectable.
+    select: Selectable,
     /// The transcript keeps its end in view; scrolling up stops that,
     /// scrolling back to the end resumes it.
     follow: bool,
@@ -687,6 +690,7 @@ impl AgentView {
             recalled: None,
             morph: motion::Glide::new(0.),
             scroll: ScrollArea::new(20.),
+            select: Selectable::new(cx),
             follow: true,
             streaming: HashMap::new(),
             expanded: Default::default(),
@@ -1095,7 +1099,7 @@ impl AgentView {
         let task = node.checked_sub(1).and_then(|n| self.agent_tasks().get(n).map(|&i| &self.tasks[i]));
         let parent = task.and_then(|t| t.tool_use_id.clone());
         let shown = (0..self.entries.len()).filter(|&ix| self.entries[ix].parent == parent).collect();
-        let body = self.render_transcript(shown, cx);
+        let body = self.render_transcript(shown, false, cx);
         self.page(ElementId::NamedInteger("graph-transcript".into(), node as u64), body)
     }
 
@@ -1791,7 +1795,8 @@ impl AgentView {
 
     /// The entries `shown` (indices, in order); consecutive tool calls draw as one
     /// run of steps. A subagent's call is its own card (its steps live in its transcript).
-    fn render_transcript(&self, shown: Vec<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// `selectable`: the tab's own transcript, whose text selects.
+    fn render_transcript(&self, shown: Vec<usize>, selectable: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let step = |ix: usize| matches!(self.entries[ix].kind, EntryKind::Tool { .. }) && self.subagent_at(ix).is_none();
         let mut out = Vec::new();
         let mut i = 0;
@@ -1802,16 +1807,17 @@ impl AgentView {
                     end += 1;
                 }
             }
-            out.push(self.render_entry(shown[i], &shown[i..end], cx));
+            out.push(self.render_entry(shown[i], &shown[i..end], selectable, cx));
             i = end;
         }
         out
     }
 
     /// One entry; a tool call stands for its run of `steps` (entry indices).
-    fn render_entry(&self, ix: usize, steps: &[usize], cx: &mut Context<Self>) -> AnyElement {
+    fn render_entry(&self, ix: usize, steps: &[usize], selectable: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let e = &self.entries[ix];
+        let pieces = selectable.then(|| self.select.group(e.id));
         let body: AnyElement = match &e.kind {
             EntryKind::User(text, files) => div()
                 .ml(px(space::S24 + space::S8))
@@ -1834,6 +1840,7 @@ impl AgentView {
                     size: fonts::BODY,
                     reveal: Some(*reveal),
                     id: format!("reply-{}", e.id).into(),
+                    select: pieces.as_ref(),
                 },
                 cx,
             ),
@@ -2458,8 +2465,9 @@ impl Render for AgentView {
             self.asking = None;
         }
         let t = self.theme;
+        self.select.begin_frame(self.scroll.scroll.offset(), self.scroll.view_height(), window, cx);
         let shown = (0..self.entries.len()).filter(|&ix| self.in_main(ix)).collect();
-        let entries = self.render_transcript(shown, cx);
+        let entries = self.render_transcript(shown, true, cx);
         div()
             .size_full()
             .flex()

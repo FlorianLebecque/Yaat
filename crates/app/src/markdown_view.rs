@@ -14,6 +14,7 @@ use crate::{
     buffers::FileBuffer,
     markdown::{Markdown, render},
     registry::{Module, Registry},
+    text_select::Selectable,
     viewers::ViewerHost,
 };
 
@@ -39,6 +40,7 @@ pub struct MarkdownView {
     /// The buffer version `doc` was parsed from.
     version: Option<u64>,
     scroll: ScrollArea,
+    select: Selectable,
     theme: Theme,
     _observe: Option<Subscription>,
 }
@@ -59,6 +61,7 @@ impl MarkdownView {
             doc: Doc::default(),
             version: None,
             scroll: ScrollArea::new(22.),
+            select: Selectable::new(cx),
             theme,
             _observe: None,
         }
@@ -89,6 +92,9 @@ impl Render for MarkdownView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
         let t = self.theme;
+        self.scroll.tick(window, cx.reduce_motion());
+        self.select.begin_frame(self.scroll.scroll.offset(), self.scroll.view_height(), window, cx);
+        let pieces = self.select.group(0);
         let md = Markdown {
             src: &self.src,
             doc: &self.doc,
@@ -96,9 +102,9 @@ impl Render for MarkdownView {
             size: fonts::BODY + 1.,
             reveal: None,
             id: SharedString::from("md"),
+            select: Some(&pieces),
         };
         let body = render(&md, cx as &mut App);
-        self.scroll.tick(window, cx.reduce_motion());
         self.scroll
             .render(
                 "markdown-preview",

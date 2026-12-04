@@ -15,6 +15,7 @@ mod settings_view;
 mod markdown;
 mod markdown_view;
 mod terminal_view;
+mod text_select;
 mod mermaid;
 mod viewers;
 mod workspace;
