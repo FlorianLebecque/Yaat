@@ -447,6 +447,10 @@ pub struct Editor {
     spans: Vec<LineSpans>,
     /// Blocks of code by opening line, from the same parse as `spans`.
     blocks: Vec<Block>,
+    /// Where each block opens and closes (line starts), mapped through edits
+    /// made since the parse, and how much of the buffer's history they saw.
+    block_anchors: Vec<(usize, usize)>,
+    blocks_seen: usize,
     /// Folded blocks, by opening line.
     folds: std::collections::BTreeSet<usize>,
     /// The buffer version the spans were parsed from.
@@ -559,6 +563,8 @@ impl Editor {
             hunks: Vec::new(),
             spans: Vec::new(),
             blocks: Vec::new(),
+            block_anchors: Vec::new(),
+            blocks_seen: 0,
             folds: Default::default(),
             parsed_version: None,
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
@@ -868,6 +874,26 @@ impl Editor {
         self.edit.sync(b);
         self.fresh.sync(b, Instant::now(), (motion::TEXT_IN + motion::TEXT_STAGGER_MAX).mul_f32(self.motion_scale));
         self.lines = (0..b.line_count()).map(|i| SharedString::from(b.slice(b.line_start(i)..b.line_end(i)))).collect();
+        // Blocks, and the folds on them, follow edits until the next parse lands.
+        let history = b.history();
+        if self.blocks_seen < history.len() {
+            let mut folds = std::collections::BTreeSet::new();
+            for (k, (open, close)) in self.blocks.iter_mut().zip(&mut self.block_anchors) {
+                for tx in &history[self.blocks_seen..] {
+                    (*open, *close) = (tx.map(*open, false), tx.map(*close, false));
+                }
+                let closes = k.hidden.end == k.last;
+                let line = b.line_of(*open);
+                if self.folds.contains(&k.line) {
+                    folds.insert(line);
+                }
+                k.line = line;
+                k.last = b.line_of(*close).max(line);
+                k.hidden = line + 1..if closes { k.last } else { k.last + 1 };
+            }
+            self.folds = folds;
+            self.blocks_seen = history.len();
+        }
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
 
@@ -915,7 +941,15 @@ impl Editor {
                     this.update(cx, |this, cx| {
                         if this.parsed_version == Some(version) {
                             this.spans = spans.unwrap_or(std::mem::take(&mut this.spans));
-                            this.blocks = blocks.unwrap_or(std::mem::take(&mut this.blocks));
+                            if let Some(blocks) = blocks {
+                                let b = &this.buffer.read(cx).buffer;
+                                this.block_anchors = blocks.iter().map(|k| (b.line_start(k.line), b.line_start(k.last))).collect();
+                                this.blocks_seen = b.history().len();
+                                this.blocks = blocks;
+                                // A fold whose block is gone goes too.
+                                let lines = &this.blocks;
+                                this.folds.retain(|l| lines.binary_search_by_key(l, |k| k.line).is_ok());
+                            }
                             if !this.folds.is_empty() {
                                 this.refresh(cx);
                             }
