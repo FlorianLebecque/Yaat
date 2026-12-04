@@ -1,13 +1,22 @@
 //! The agent graph: an agent session and its subagents as a tree, drawn in a
 //! modal over the window (Stele: project/scroll/architecture/agent-task-graph).
 //! Laid out by Graphviz (`scroll-graph`), so nested subagents fit when Claude
-//! Code allows them. The modal's shell also holds the background commands.
+//! Code allows them. A click on a node drills into it: the camera zooms into
+//! its card while the node's transcript grows out of it to fill the modal,
+//! and Back zooms out again, as in the C4 tab (`crate::zoom`). The modal's
+//! shell also holds the background commands.
 
-use std::{rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, ElementId, FocusHandle, FontWeight, Hsla, Pixels, Point,
-    SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, ElementId, EntityId, FocusHandle, FontWeight, Hsla,
+    MouseButton, NavigationDirection, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window, anchored, canvas,
+    deferred, div, point, prelude::*, px,
 };
 use scroll_graph::{EdgePath, Graph, LayoutError, Rect};
 use scroll_ui::{
@@ -15,22 +24,31 @@ use scroll_ui::{
     theme::{fonts, metrics, space},
 };
 
-use crate::graph_paint::{self, Stroke};
+use crate::{
+    graph_paint::{self, Stroke},
+    zoom::{self, Camera, Link, Rig},
+};
 
 const NODE_W: f32 = 220.;
 const NODE_H: f32 = 74.;
 /// Between cards side by side, and between ranks, in points.
 const GAP_X: f32 = 24.;
 const GAP_Y: f32 = 56.;
-const PAD: f32 = 32.;
-/// Stroke width of a parent-to-child edge.
+/// Stroke width of a parent-to-child edge, at zoom 1, and its bounds.
 const EDGE_W: f32 = 1.5;
+const EDGE_W_MIN: f32 = 0.75;
+const EDGE_W_MAX: f32 = 3.;
+/// Pixels one wheel line pans the graph; how much a pixel of ctrl-wheel zooms.
+const SCROLL_LINE: f32 = 20.;
+const ZOOM_PER_PX: f32 = 0.002;
+/// A page's camera: its units are the body's pixels; at rest it fills the body.
+const PAGE: Camera = Camera { zoom: 1., x: 0., y: 0. };
 /// How far a picked node's transcript slides in from.
 const SIDE_SLIDE: f32 = 24.;
 /// How far the panel rises as it opens.
 const RISE: f32 = 16.;
 
-/// Runs when a modal closes.
+/// Runs when a modal closes (or goes back).
 pub type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Gets what was picked in a modal: a node, a row.
 pub type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -118,95 +136,421 @@ pub fn layout(parents: &[Option<usize>]) -> Result<Layout, LayoutError> {
     Ok(read(parents, &scroll_graph::dot(&to_dot(parents))?))
 }
 
-/// The graph: cards where `layout` put them (a node it does not know yet is
-/// left out until the next layout lands), or `note` when there is none.
-/// `on_pick` gets the index of a clicked node; `selected` is outlined.
-pub fn graph(
+/// What a drill-down shows: its root (the graph), or one item's page (a
+/// node's transcript).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    Root,
+    Item(usize),
+}
+
+/// The view leaving during a switch.
+struct Leaving {
+    view: View,
+    /// The item whose card joins the two views: a card of the view leaving
+    /// on a drill-down, of the view arriving on Back. `None`: no card to go
+    /// through; it stays at `at`.
+    via: Option<usize>,
+    at: Camera,
+    /// Drawn over the view arriving: Back, where it shrinks into a card of it.
+    above: bool,
+}
+
+/// What a switch draws along with the camera.
+#[derive(Default)]
+struct Swap {
+    leaving: Option<Leaving>,
+    /// The card Back shrinks into: its text waits until the page has gone.
+    card: Option<usize>,
+}
+
+struct State {
+    /// The view that draws the modal: notified when the drill-down moves.
+    owner: EntityId,
+    view: View,
+    back: Vec<zoom::Back<View, usize>>,
+    /// The current view's camera, and the switch under way.
+    rig: Rig<Swap>,
+    /// The modal's body, in the window, from its last paint: pages fill it.
+    body: Bounds<Pixels>,
+    /// Where each item's card was last painted on a page, in the window.
+    cards: HashMap<usize, Bounds<Pixels>>,
+    /// The graph's cards and size, from its last layout.
+    graph: Vec<Rect>,
+    size: (f32, f32),
+    /// The graph was panned or zoomed: it stops refitting as it grows.
+    steered: bool,
+}
+
+impl State {
+    /// The body, from its top left: what a page fills at rest.
+    fn frame(&self) -> Rect {
+        Rect { x: 0., y: 0., w: self.body.size.width.as_f32(), h: self.body.size.height.as_f32() }
+    }
+
+    /// The camera `view` rests at when nothing moved it; `None` while it
+    /// cannot be placed (no body yet, no layout).
+    fn fit(&self, view: View) -> Option<Camera> {
+        let f = self.frame();
+        if f.w <= 0. {
+            return None;
+        }
+        match view {
+            View::Root => (self.size.0 > 0.).then(|| Camera::fit(self.size.0, self.size.1, f.w, f.h)),
+            View::Item(_) => Some(PAGE),
+        }
+    }
+
+    /// How `item`'s page sits in its card in `outer`, when that card is known.
+    fn link(&self, outer: View, item: usize) -> Option<Link> {
+        let card = match outer {
+            View::Root => self.graph.get(item).copied(),
+            View::Item(_) => self.cards.get(&item).map(|b| Rect {
+                x: (b.origin.x - self.body.origin.x).as_f32(),
+                y: (b.origin.y - self.body.origin.y).as_f32(),
+                w: b.size.width.as_f32(),
+                h: b.size.height.as_f32(),
+            }),
+        };
+        card.filter(|c| c.w > 0. && c.h > 0.).map(|c| Link::card(c, self.frame()))
+    }
+
+    /// The camera of the view leaving, locked to the current one (`cam`)
+    /// through their card.
+    fn leaving_at(&self, l: &Leaving, cam: Camera) -> Camera {
+        match (l.via, l.above) {
+            (Some(i), true) => self.link(self.view, i).map_or(l.at, |k| k.inner(cam)),
+            (Some(i), false) => self.link(l.view, i).map_or(l.at, |k| k.outer(cam)),
+            (None, _) => l.at,
+        }
+    }
+}
+
+/// A modal's drill-down: the view on screen, the way back, and the camera
+/// zooming between them. Shared with the modal's elements, which move it.
+#[derive(Clone)]
+pub struct Drill(Rc<RefCell<State>>);
+
+impl Drill {
+    /// Opens on the graph, or on item `at`'s page with the graph behind it.
+    /// `owner`: the view that draws the modal.
+    pub fn new(at: Option<usize>, owner: EntityId) -> Self {
+        let back = at.map(|i| zoom::Back { view: View::Root, camera: None, via: Some(i) }).into_iter().collect();
+        Self(Rc::new(RefCell::new(State {
+            owner,
+            view: at.map_or(View::Root, View::Item),
+            back,
+            rig: Rig::default(),
+            body: Bounds::default(),
+            cards: HashMap::new(),
+            graph: Vec::new(),
+            size: (0., 0.),
+            steered: false,
+        })))
+    }
+
+    /// Zooms into `item`'s card, its page growing out of it; without a card
+    /// to go through, crossfades.
+    pub fn open(&self, item: usize) {
+        let mut s = self.0.borrow_mut();
+        let from = s.view;
+        if from == View::Item(item) {
+            return;
+        }
+        let camera = s.rig.target;
+        s.back.push(zoom::Back { view: from, camera, via: Some(item) });
+        s.view = View::Item(item);
+        let Some(cam) = s.rig.cam else {
+            s.rig.reset();
+            return;
+        };
+        let (start, duration, via) = match s.link(from, item) {
+            Some(link) => (Some(link.inner(cam)), zoom::ZOOM_IN, Some(item)),
+            None => (None, zoom::CROSSFADE, None),
+        };
+        let leaving = Leaving { view: from, via, at: cam, above: false };
+        s.rig.start(start, PAGE, duration, Swap { leaving: Some(leaving), card: None }, Instant::now());
+    }
+
+    /// Zooms out to the view the current one was opened from, the page
+    /// shrinking back into its card. False when there is none.
+    pub fn back(&self) -> bool {
+        let mut s = self.0.borrow_mut();
+        let Some(b) = s.back.pop() else { return false };
+        let old = s.view;
+        s.view = b.view;
+        let (Some(cam), Some(to)) = (s.rig.cam, b.camera.or_else(|| s.fit(b.view))) else {
+            s.rig.reset();
+            return true;
+        };
+        let link = b.via.and_then(|i| s.link(b.view, i).map(|l| (i, l)));
+        let (start, duration, via) = match link {
+            Some((i, l)) => (Some(l.outer(cam)), zoom::ZOOM_OUT, Some(i)),
+            None => (None, zoom::CROSSFADE, None),
+        };
+        let leaving = Leaving { view: old, via, at: cam, above: via.is_some() };
+        s.rig.start(start, to, duration, Swap { leaving: Some(leaving), card: via }, Instant::now());
+        true
+    }
+
+    /// A child of `item`'s card on a page: records where the card is, so
+    /// the item's page grows out of it.
+    pub fn card(&self, item: usize) -> AnyElement {
+        let state = self.0.clone();
+        canvas(
+            move |b, _, _| {
+                state.borrow_mut().cards.insert(item, b);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
+    /// Advances the drill-down by a frame. `layout`: the graph's, when there
+    /// is one. Returns the views on screen: the current one, then the one
+    /// leaving, if any; the caller renders their pages.
+    pub fn step(&self, layout: Option<&Layout>, window: &Window) -> (View, Option<View>) {
+        let mut s = self.0.borrow_mut();
+        if let Some(l) = layout {
+            // A graph that grows while nobody moved it refits.
+            if s.size != (l.width, l.height) && !s.steered && s.view == View::Root {
+                s.rig.target = None;
+            }
+            s.graph = l.nodes.clone();
+            s.size = (l.width, l.height);
+        }
+        let fit = s.fit(s.view);
+        if s.rig.step(Instant::now(), fit) {
+            window.request_animation_frame();
+        }
+        (s.view, s.rig.transition.as_ref().and_then(|t| t.with.leaving.as_ref()).map(|l| l.view))
+    }
+
+    fn notify(&self, cx: &mut App) {
+        let owner = self.0.borrow().owner;
+        cx.notify(owner);
+    }
+
+    /// The wheel pans the graph; with ctrl, it zooms about the cursor.
+    fn on_scroll(&self, e: &ScrollEvent, cx: &mut App) {
+        let moved = {
+            let mut s = self.0.borrow_mut();
+            if s.view != View::Root {
+                return;
+            }
+            let delta = e.delta.pixel_delta(px(SCROLL_LINE));
+            let (dx, dy) = (delta.x.as_f32(), delta.y.as_f32());
+            let smooth = matches!(e.delta, ScrollDelta::Pixels(_));
+            let moved = if e.modifiers.control || e.modifiers.platform {
+                let (ax, ay) = ((e.position.x - s.body.origin.x).as_f32(), (e.position.y - s.body.origin.y).as_f32());
+                s.rig.zoom_by((dy * ZOOM_PER_PX).exp(), ax, ay, smooth)
+            } else {
+                s.rig.pan(dx, dy, smooth)
+            };
+            s.steered |= moved;
+            moved
+        };
+        if moved {
+            self.notify(cx);
+        }
+    }
+}
+
+/// The graph under `cam`, over the modal's body: edges, then a card per node
+/// `layout` knows (one it does not know yet waits for the next layout).
+/// `alpha` scales it all; `text`: one card whose text shows at its own
+/// strength (0 to 1). A click on a card drills into it when `interactive`.
+#[allow(clippy::too_many_arguments)]
+fn graph_layer(
     nodes: &[Node],
-    layout: Option<&Layout>,
-    note: Option<&str>,
-    selected: Option<usize>,
+    layout: &Layout,
+    cam: Camera,
+    alpha: f32,
+    text: Option<(usize, f32)>,
+    interactive: bool,
+    drill: &Drill,
     theme: Theme,
-    on_pick: OnPick,
-) -> AnyElement {
+) -> Vec<AnyElement> {
     let t = theme;
-    let Some(layout) = layout else {
-        return div()
-            .flex_1()
-            .min_w_0()
-            .p(px(metrics::GAP * 1.5))
-            .text_color(t.text_faint)
-            .children(note.map(str::to_string))
-            .into_any_element();
-    };
+    let z = cam.zoom;
     let edges = layout.edges.clone();
-    let edge_color = t.hairline;
+    let edge_color = Hsla { a: t.hairline.a * alpha, ..t.hairline };
     let lines = canvas(
         |_, _, _| {},
         move |b: Bounds<Pixels>, _, window, _| {
-            let at = |x: f32, y: f32| b.origin + point(px(PAD + x), px(PAD + y));
-            let stroke = Stroke { width: EDGE_W, color: edge_color, dash: None };
+            let at = |x: f32, y: f32| {
+                let (x, y) = cam.point(x, y);
+                b.origin + point(px(x), px(y))
+            };
+            let stroke = Stroke { width: (EDGE_W * z).clamp(EDGE_W_MIN, EDGE_W_MAX), color: edge_color, dash: None };
             for e in &edges {
                 graph_paint::spline(&e.points, None, &stroke, &at, window);
             }
         },
     )
     .absolute()
-    .size_full();
+    .size_full()
+    .into_any_element();
 
     let cards = nodes.iter().zip(&layout.nodes).enumerate().map(|(i, (n, r))| {
-        let pick = on_pick.clone();
-        div()
+        let r = cam.rect(*r);
+        let strength = match text {
+            Some((c, s)) if c == i => s,
+            _ => 1.,
+        };
+        let card = div()
             .id(ElementId::NamedInteger("graph-node".into(), i as u64))
             .absolute()
-            .left(px(PAD + r.x))
-            .top(px(PAD + r.y))
+            .left(px(r.x))
+            .top(px(r.y))
             .w(px(r.w))
             .h(px(r.h))
-            .flex()
-            .flex_col()
-            .gap(px(space::S2))
-            .p(px(space::S10))
-            .rounded(px(metrics::ROW_RADIUS))
+            .p(px(space::S10 * z))
+            .rounded(px(metrics::ROW_RADIUS * z))
             .bg(t.card)
             .border_1()
-            .border_color(if selected == Some(i) { t.accent_fill_strong } else { t.hairline })
-            .cursor_pointer()
+            .border_color(t.hairline)
+            .overflow_hidden()
+            .text_size(px(fonts::CAPTION * z))
+            .opacity(alpha)
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S2 * z))
+                    .opacity(strength)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S6 * z))
+                            .child(dot(n.state.color(t), n.state == NodeState::Running, i as u64, metrics::DOT * z))
+                            .child(div().text_color(t.text_faint).truncate().child(n.kind.clone())),
+                    )
+                    .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).truncate().child(n.title.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(space::S6 * z))
+                            .text_color(t.text_muted)
+                            .child(div().flex_1().min_w_0().truncate().child(n.detail.clone().unwrap_or_default()))
+                            .children(n.stats.clone().map(|s| div().flex_none().text_color(t.text_faint).child(s))),
+                    ),
+            );
+        if !interactive {
+            return card.into_any_element();
+        }
+        let drill = drill.clone();
+        card.cursor_pointer()
             .hover(|d| d.bg(t.card_hover))
-            .text_size(px(fonts::CAPTION))
-            .on_click(move |_, window, cx| pick(i, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S6))
-                    .child(status_dot(n.state.color(t), n.state == NodeState::Running, i as u64))
-                    .child(div().text_color(t.text_faint).truncate().child(n.kind.clone())),
-            )
-            .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).truncate().child(n.title.clone()))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(space::S6))
-                    .text_color(t.text_muted)
-                    .child(div().flex_1().min_w_0().truncate().child(n.detail.clone().unwrap_or_default()))
-                    .children(n.stats.clone().map(|s| div().flex_none().text_color(t.text_faint).child(s))),
-            )
+            .on_click(move |_, _, cx| {
+                drill.open(i);
+                drill.notify(cx);
+            })
+            .into_any_element()
     });
+    std::iter::once(lines).chain(cards).collect()
+}
 
+/// A page under `cam`: a window, where the camera puts the body's frame,
+/// onto the page laid out at full size where it rests. It grows out of a
+/// card and shrinks back into one without its text reflowing.
+fn page_window(page: AnyElement, cam: Camera, frame: Rect, alpha: f32, theme: Theme) -> AnyElement {
+    let t = theme;
+    let r = cam.rect(frame);
+    // Smaller than the body: a card, with the card's edge.
+    let inside = r.x > 0.5 || r.y > 0.5 || r.right() < frame.w - 0.5 || r.bottom() < frame.h - 0.5;
     div()
-        .id("agent-graph")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .overflow_scroll()
-        .child(div().relative().w(px(layout.width + 2. * PAD)).h(px(layout.height + 2. * PAD)).child(lines).children(cards))
+        .absolute()
+        .left(px(r.x))
+        .top(px(r.y))
+        .w(px(r.w))
+        .h(px(r.h))
+        .overflow_hidden()
+        .bg(t.glass_raised)
+        .opacity(alpha)
+        .when(inside, |d| d.rounded(px(metrics::ROW_RADIUS)).border_1().border_color(t.hairline))
+        .child(div().absolute().left(px(-r.x)).top(px(-r.y)).w(px(frame.w)).h(px(frame.h)).child(page))
         .into_any_element()
+}
+
+/// The modal's body for `drill`: the current view, and the one leaving
+/// during a switch, under the camera. `pages`: each item page on screen.
+fn drill_body(
+    drill: &Drill,
+    nodes: &[Node],
+    layout: Option<&Layout>,
+    note: Option<&str>,
+    pages: Vec<(usize, AnyElement)>,
+    theme: Theme,
+) -> AnyElement {
+    let t = theme;
+    let state = drill.0.clone();
+    let measure = canvas(
+        move |b, window, _| {
+            let mut s = state.borrow_mut();
+            if s.body != b {
+                s.body = b;
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
+    let scroll = drill.clone();
+    let body = div()
+        .id("drill-body")
+        .flex_1()
+        .min_h_0()
+        .relative()
+        .overflow_hidden()
+        .on_scroll(move |e, _, cx| scroll.on_scroll(e, cx))
+        .child(measure);
+    let note = || div().p(px(metrics::GAP * 1.5)).text_color(t.text_faint).children(note.map(str::to_string)).into_any_element();
+    let s = drill.0.borrow();
+    let Some(cam) = s.rig.cam else {
+        return body.child(note()).into_any_element();
+    };
+    let mut pages: HashMap<usize, AnyElement> = pages.into_iter().collect();
+    let frame = s.frame();
+    let mut layer = |view: View, cam: Camera, alpha: f32, text: Option<(usize, f32)>, interactive: bool| match view {
+        View::Root => match layout {
+            Some(l) => graph_layer(nodes, l, cam, alpha, text, interactive, drill, t),
+            None => vec![note()],
+        },
+        View::Item(i) => pages.remove(&i).map(|page| page_window(page, cam, frame, alpha, t)).into_iter().collect(),
+    };
+    let p = s.rig.progress(Instant::now());
+    let swap = s.rig.transition.as_ref().map(|t| &t.with);
+    // The view arriving fades in as it settles; the one leaving is gone by
+    // 60 %, and the card Back shrinks into gets its text back after that.
+    let card = swap.and_then(|w| w.card).map(|i| (i, zoom::after_out(p)));
+    let current = layer(s.view, cam, zoom::fade_in(p), card, true);
+    let leaving = swap.and_then(|w| w.leaving.as_ref()).map(|l| {
+        // A drill-down hides the text of the card it zooms into.
+        let hide = l.via.filter(|_| !l.above).map(|i| (i, 0.));
+        (l.above, layer(l.view, s.leaving_at(l, cam), zoom::fade_out(p), hide, false))
+    });
+    let layers = match leaving {
+        Some((true, old)) => current.into_iter().chain(old).collect::<Vec<_>>(),
+        Some((false, old)) => old.into_iter().chain(current).collect(),
+        None => current,
+    };
+    body.children(layers).into_any_element()
 }
 
 /// A status dot, pulsing while `running`; `key` tells pulses apart.
 pub fn status_dot(color: Hsla, running: bool, key: u64) -> AnyElement {
-    let d = div().flex_none().size(px(metrics::DOT)).rounded_full().bg(color);
+    dot(color, running, key, metrics::DOT)
+}
+
+/// A status dot `size` across.
+fn dot(color: Hsla, running: bool, key: u64, size: f32) -> AnyElement {
+    let d = div().flex_none().size(px(size)).rounded_full().bg(color);
     if running {
         d.with_animation(
             ElementId::NamedInteger("graph-pulse".into(), key),
@@ -238,21 +582,100 @@ pub fn modal(
     window: &Window,
 ) -> AnyElement {
     let t = theme;
+    let content = div().flex_1().min_h_0().flex().child(body).children(side.map(|s| {
+        // What was picked slides in from the right, again for each pick.
+        div().flex_1().min_w_0().h_full().border_l_1().border_color(t.hairline).child(s).with_animation(
+            ElementId::NamedInteger(SharedString::from(format!("{id}-side")), side_key),
+            Animation::new(motion::OPEN).with_easing(motion::emph_decel()),
+            |d, p| d.opacity(p).ml(px(SIDE_SLIDE * (1. - p))),
+        )
+    }));
+    shell(id, title, None, content.into_any_element(), None, closing, focus, theme, on_close, window)
+}
+
+/// The agent graph in a modal titled `title`, drilling down (`drill`): the
+/// graph of `nodes` laid out by `layout` (`note` while there is none); a
+/// click on a card zooms into it while the node's page grows out of the card
+/// to fill the modal, and Back (‹ Back, Escape, the mouse's back button)
+/// zooms out into the card. `pages`: the page of each item `Drill::step`
+/// returned; `crumb` follows the title while one shows. As `modal` otherwise.
+#[allow(clippy::too_many_arguments)]
+pub fn drill_modal(
+    id: &str,
+    title: &str,
+    crumb: Option<SharedString>,
+    drill: &Drill,
+    nodes: &[Node],
+    layout: Option<&Layout>,
+    note: Option<&str>,
+    pages: Vec<(usize, AnyElement)>,
+    closing: bool,
+    focus: &FocusHandle,
+    theme: Theme,
+    on_close: OnClose,
+    window: &Window,
+) -> AnyElement {
+    let on_back = (!drill.0.borrow().back.is_empty()).then(|| {
+        let drill = drill.clone();
+        Rc::new(move |_: &mut Window, cx: &mut App| {
+            if drill.back() {
+                drill.notify(cx);
+            }
+        }) as OnClose
+    });
+    let body = drill_body(drill, nodes, layout, note, pages, theme);
+    shell(id, title, crumb, body, on_back, closing, focus, theme, on_close, window)
+}
+
+/// A modal's frame over the window: a scrim, and a panel with a header
+/// (‹ Back when `on_back` is given, `title`, then `crumb`) over `content`.
+/// `on_back` runs on ‹ Back, Escape and the mouse's back button; `on_close`
+/// on a click outside the panel, on ×, and on Escape when there is no way
+/// back. It opens with emphDecel; `closing` plays it out with emphAccel over
+/// `motion::CLOSE`. `id` names its elements.
+#[allow(clippy::too_many_arguments)]
+fn shell(
+    id: &str,
+    title: &str,
+    crumb: Option<SharedString>,
+    content: AnyElement,
+    on_back: Option<OnClose>,
+    closing: bool,
+    focus: &FocusHandle,
+    theme: Theme,
+    on_close: OnClose,
+    window: &Window,
+) -> AnyElement {
+    let t = theme;
     let name = |part: &str| ElementId::from(SharedString::from(format!("{id}-{part}")));
     let viewport = window.viewport_size();
     let close = on_close.clone();
-    let close_key = on_close.clone();
+    let escape = on_back.clone().unwrap_or_else(|| on_close.clone());
+    let back_button = on_back.clone().map(|back| {
+        div()
+            .id(name("back"))
+            .px(px(space::S8))
+            .rounded(px(metrics::SMALL_RADIUS))
+            .cursor_pointer()
+            .text_color(t.text_muted)
+            .hover(|d| d.bg(t.card_hover).text_color(t.text))
+            .child("‹ Back")
+            .on_click(move |_, window, cx| back(window, cx))
+    });
     let panel = div()
         .id(name("panel"))
         .track_focus(focus)
         .on_key_down(move |e, window, cx| {
             if e.keystroke.key == "escape" {
-                close_key(window, cx);
+                escape(window, cx);
                 cx.stop_propagation();
             }
         })
         // Clicks inside stay inside.
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when_some(on_back, |d, back| {
+            d.on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), move |_, window, cx| back(window, cx))
+        })
         .w(viewport.width * 0.85)
         .h(viewport.height * 0.8)
         .flex()
@@ -272,7 +695,13 @@ pub fn modal(
                 .py(px(space::S10))
                 .border_b_1()
                 .border_color(t.hairline)
-                .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                .gap(px(space::S6))
+                .children(back_button)
+                .child(div().flex_none().text_color(t.text).font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                .when_some(crumb, |d, crumb| {
+                    d.child(div().flex_none().text_color(t.text_faint).child("›"))
+                        .child(div().min_w_0().truncate().text_color(t.text_muted).child(crumb))
+                })
                 .child(div().flex_1())
                 .child(
                     div()
@@ -286,14 +715,7 @@ pub fn modal(
                         .on_click(move |_, window, cx| close(window, cx)),
                 ),
         )
-        .child(div().flex_1().min_h_0().flex().child(body).children(side.map(|s| {
-            // What was picked slides in from the right, again for each pick.
-            div().flex_1().min_w_0().h_full().border_l_1().border_color(t.hairline).child(s).with_animation(
-                ElementId::NamedInteger(SharedString::from(format!("{id}-side")), side_key),
-                Animation::new(motion::OPEN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p).ml(px(SIDE_SLIDE * (1. - p))),
-            )
-        })))
+        .child(content)
         // Rises into place as the scrim fades in; sinks back as it closes.
         .with_animation(
             name(if closing { "panel-out" } else { "panel-in" }),
@@ -317,7 +739,7 @@ pub fn modal(
                 .justify_center()
                 .bg(t.shadow)
                 .occlude()
-                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| on_close(window, cx))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| on_close(window, cx))
                 .child(panel)
                 .with_animation(
                     name(if closing { "out" } else { "in" }),
@@ -359,6 +781,89 @@ mod tests {
         assert_eq!(l.nodes[0], Rect { x: 250. - NODE_W / 2., y: 37. - NODE_H / 2., w: NODE_W, h: NODE_H });
         assert_eq!(l.edges.len(), 1);
         assert_eq!(l.edges[0].points[0], (250., 74.));
+    }
+
+    /// A drill-down over a 800×600 body at (100, 50), the graph's two cards
+    /// laid out, its camera at rest.
+    fn drill(at: Option<usize>) -> Drill {
+        let d = Drill::new(at, EntityId::from(1u64));
+        {
+            let mut s = d.0.borrow_mut();
+            s.body = bounds(100., 50., 800., 600.);
+            s.graph = vec![Rect { x: 0., y: 0., w: NODE_W, h: NODE_H }, Rect { x: 0., y: 130., w: NODE_W, h: NODE_H }];
+            s.size = (NODE_W, 204.);
+            let fit = s.fit(s.view);
+            s.rig.step(Instant::now(), fit);
+        }
+        d
+    }
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds { origin: point(px(x), px(y)), size: gpui::size(px(w), px(h)) }
+    }
+
+    fn close(a: Camera, b: Camera) -> bool {
+        (a.zoom - b.zoom).abs() < 1e-4 && (a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2
+    }
+
+    #[test]
+    fn a_node_page_grows_out_of_its_card_and_back_into_it() {
+        let d = drill(None);
+        let graph_cam = d.0.borrow().rig.cam.unwrap();
+        d.open(1);
+        {
+            let s = d.0.borrow();
+            assert_eq!(s.view, View::Item(1));
+            // The page starts inside the card, centred, and comes to rest filling the body.
+            let window = s.rig.transition.as_ref().unwrap().tween_from.unwrap().rect(s.frame());
+            let card = graph_cam.rect(s.graph[1]);
+            assert!(window.x >= card.x - 1e-3 && window.right() <= card.right() + 1e-3);
+            assert!((window.y + window.h / 2. - (card.y + card.h / 2.)).abs() < 1e-3);
+            assert_eq!(s.rig.target, Some(PAGE));
+            // The graph leaving stays locked to the page through the card.
+            let l = s.rig.transition.as_ref().unwrap().with.leaving.as_ref().unwrap();
+            assert!(!l.above && close(s.leaving_at(l, s.rig.cam.unwrap()), graph_cam));
+        }
+        d.0.borrow_mut().rig.step(Instant::now() + zoom::ZOOM_IN, None);
+        assert!(d.back());
+        let s = d.0.borrow();
+        assert_eq!(s.view, View::Root);
+        assert_eq!(s.rig.target, Some(graph_cam), "back to where the graph rested");
+        // The page leaving starts filling the body, drawn over the graph, and its card's text waits.
+        let w = &s.rig.transition.as_ref().unwrap().with;
+        let l = w.leaving.as_ref().unwrap();
+        assert!(l.above && close(s.leaving_at(l, s.rig.cam.unwrap()), PAGE));
+        assert_eq!(w.card, Some(1));
+        drop(s);
+        assert!(!d.back(), "nothing left to go back to");
+    }
+
+    #[test]
+    fn opens_on_a_page_with_the_graph_behind_it() {
+        let d = drill(Some(1));
+        assert_eq!(d.0.borrow().view, View::Item(1));
+        assert!(d.back());
+        let s = d.0.borrow();
+        assert_eq!(s.view, View::Root);
+        assert_eq!(s.rig.transition.as_ref().unwrap().duration, zoom::ZOOM_OUT, "out into the card");
+    }
+
+    #[test]
+    fn a_card_on_a_page_drills_further_or_crossfades_unseen() {
+        let d = drill(Some(0));
+        // Node 1's card was never painted on node 0's page: a crossfade.
+        d.open(1);
+        assert_eq!(d.0.borrow().rig.transition.as_ref().unwrap().duration, zoom::CROSSFADE);
+        assert!(d.back());
+        // Painted: its page zooms out of it.
+        d.0.borrow_mut().cards.insert(1, bounds(300., 250., 400., 60.));
+        d.open(1);
+        let s = d.0.borrow();
+        let t = s.rig.transition.as_ref().unwrap();
+        assert_eq!(t.duration, zoom::ZOOM_IN);
+        let window = t.tween_from.unwrap().rect(s.frame());
+        assert!((window.h - 60.).abs() < 1e-3, "as tall as the card: {window:?}");
+        assert_eq!(s.back.len(), 2);
     }
 
     #[test]
