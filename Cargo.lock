@@ -6511,6 +6511,7 @@ dependencies = [
 name = "yaat-core"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "pulldown-cmark",
  "ropey",
  "serde",
