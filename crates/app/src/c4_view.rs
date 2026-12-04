@@ -33,8 +33,9 @@ use scroll_ui::{
 use crate::{
     registry::{Module, Registry},
     viewers::ViewerHost,
+    zoom::{self, Camera, Link, Rig},
 };
-use scene::{Camera, EdgeDraw, Line, Link, Look, NodeDraw, Shape};
+use scene::{EdgeDraw, Line, Look, NodeDraw, Shape};
 
 pub struct C4Module;
 
@@ -50,11 +51,6 @@ const POLL: Duration = Duration::from_millis(700);
 const DETAIL_ZOOM: f32 = 0.32;
 const TITLE_ZOOM: f32 = 0.12;
 const HEADER_H: f32 = 36.;
-/// A drill-down zooms into the card for this long; Back zooms out of it.
-const ZOOM_IN: Duration = Duration::from_millis(460);
-const ZOOM_OUT: Duration = Duration::from_millis(380);
-/// Any other switch of views.
-const CROSSFADE: Duration = Duration::from_millis(220);
 /// How strongly the view a drill-down came from shows around it.
 const GHOST: f32 = 0.32;
 /// Space around a view's diagram inside the card it was opened from.
@@ -119,13 +115,9 @@ fn initial_view(model: &Model, file: &Path) -> Option<String> {
         .map(|v| v.id.clone())
 }
 
-/// Where drill-down came from: the view, its resting camera, and the
+/// Where drill-down came from: the view's id, its resting camera, and the
 /// element whose card was clicked (`None`: chosen from the Views menu).
-struct Back {
-    id: String,
-    camera: Option<Camera>,
-    via: Option<String>,
-}
+type Back = zoom::Back<String, String>;
 
 /// A view switch waiting for the new view's layout.
 enum Pending {
@@ -149,23 +141,13 @@ struct Leaving {
     card: Option<usize>,
 }
 
-/// A view switch or the first show, under way.
-struct Transition {
-    start: Instant,
-    duration: Duration,
+/// What a view switch draws along with the camera.
+#[derive(Default)]
+struct Swap {
     leaving: Option<Leaving>,
-    /// The camera follows the transition's curve from here to the target;
-    /// any pan or zoom hands it back to the glide.
-    tween_from: Option<Camera>,
     /// The new view's card that Back shrinks into: its text waits until the
     /// old view has gone.
     card: Option<usize>,
-}
-
-impl Transition {
-    fn progress(&self, now: Instant) -> f32 {
-        (now.saturating_duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32()).min(1.)
-    }
 }
 
 pub struct C4View {
@@ -188,13 +170,9 @@ pub struct C4View {
     error: Option<String>,
     laying_out: bool,
     back: Vec<Back>,
-    /// Where the camera comes to rest; `None`: fit the diagram.
-    target: Option<Camera>,
-    /// The camera on screen, gliding to `target`; `None` until first placed.
-    cam: Option<Camera>,
-    transition: Option<Transition>,
+    /// The camera and the view switch under way.
+    rig: Rig<Swap>,
     pending: Option<Pending>,
-    last_frame: Option<Instant>,
     /// The canvas's window bounds, from its last paint.
     canvas: Rc<Cell<Bounds<Pixels>>>,
     pan_from: Option<Point<Pixels>>,
@@ -233,11 +211,8 @@ impl C4View {
             error: None,
             laying_out: false,
             back: Vec::new(),
-            target: None,
-            cam: None,
-            transition: None,
+            rig: Rig::default(),
             pending: None,
-            last_frame: None,
             canvas: Rc::new(Cell::new(Bounds::default())),
             pan_from: None,
             panned: false,
@@ -371,19 +346,17 @@ impl C4View {
             return;
         }
         if w <= 0. {
-            self.target = None;
-            self.cam = None;
+            self.rig.reset();
             return;
         }
         let fit = Camera::fit(shown.layout.width, shown.layout.height, w, h);
-        let now = Instant::now();
         let fade = |old, cam| Leaving { shown: old, place: Err(cam), above: false, card: None };
         let (start, target, duration, leaving, card) = match pending {
             Some(Pending::Drill { old, cam, card }) => {
                 let i = old.layout.nodes.iter().position(|r| *r == card);
                 let link = Link::card(card, frame(&shown.layout));
                 let leaving = Leaving { shown: old, place: Ok(link), above: false, card: i };
-                (Some(link.inner(cam)), fit, ZOOM_IN, Some(leaving), None)
+                (Some(link.inner(cam)), fit, zoom::ZOOM_IN, Some(leaving), None)
             }
             Some(Pending::Back { old, cam, to, via }) => {
                 let i = via.and_then(|fqn| shown.view.nodes.iter().position(|n| n.fqn == fqn));
@@ -392,17 +365,15 @@ impl C4View {
                     Some(i) => {
                         let link = Link::card(shown.layout.nodes[i], frame(&old.layout));
                         let leaving = Leaving { shown: old, place: Ok(link.inverse()), above: true, card: None };
-                        (Some(link.outer(cam)), to, ZOOM_OUT, Some(leaving), Some(i))
+                        (Some(link.outer(cam)), to, zoom::ZOOM_OUT, Some(leaving), Some(i))
                     }
-                    None => (None, to, CROSSFADE, Some(fade(old, cam)), None),
+                    None => (None, to, zoom::CROSSFADE, Some(fade(old, cam)), None),
                 }
             }
-            Some(Pending::Fade { old, cam }) => (None, fit, CROSSFADE, Some(fade(old, cam)), None),
+            Some(Pending::Fade { old, cam }) => (None, fit, zoom::CROSSFADE, Some(fade(old, cam)), None),
             None => (None, fit, motion::OPEN, None, None),
         };
-        self.target = Some(target);
-        self.cam = Some(start.unwrap_or(target));
-        self.transition = Some(Transition { start: now, duration, leaving, tween_from: start, card });
+        self.rig.start(start, target, duration, Swap { leaving, card }, Instant::now());
     }
 
     /// Lays out, in the background, the views a click here can open: the
@@ -414,7 +385,7 @@ impl C4View {
             .nodes
             .iter()
             .filter_map(|n| n.navigate_to.clone())
-            .chain(self.back.last().map(|b| b.id.clone()))
+            .chain(self.back.last().map(|b| b.view.clone()))
             .filter(|id| !self.cache.contains_key(id) && !self.prefetching.contains(id))
             .collect();
         for id in ids {
@@ -449,9 +420,9 @@ impl C4View {
                 return;
             }
             let fqn = via.and_then(|i| self.shown.as_ref().and_then(|s| s.view.nodes.get(i)).map(|n| n.fqn.clone()));
-            self.back.push(Back { id: current, camera: self.target, via: fqn });
+            self.back.push(Back { view: current, camera: self.rig.target, via: fqn });
         }
-        if let (Some(old), Some(cam)) = (self.shown.clone(), self.cam) {
+        if let (Some(old), Some(cam)) = (self.shown.clone(), self.rig.cam) {
             self.pending = Some(match via {
                 Some(i) => Pending::Drill { card: old.layout.nodes[i], old, cam },
                 None => Pending::Fade { old, cam },
@@ -462,10 +433,10 @@ impl C4View {
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
         let Some(back) = self.back.pop() else { return };
-        if let (Some(old), Some(cam)) = (self.shown.clone(), self.cam) {
+        if let (Some(old), Some(cam)) = (self.shown.clone(), self.rig.cam) {
             self.pending = Some(Pending::Back { old, cam, to: back.camera, via: back.via });
         }
-        self.show(back.id, false, cx);
+        self.show(back.view, false, cx);
     }
 
     /// The view a drill-down came from, the card clicked in it, and how this
@@ -473,7 +444,7 @@ impl C4View {
     fn ghost(&self, shown: &Shown) -> Option<(Arc<Shown>, usize, Link)> {
         let back = self.back.last()?;
         let fqn = back.via.as_ref()?;
-        let parent = self.cache.get(&back.id)?;
+        let parent = self.cache.get(&back.view)?;
         let i = parent.view.nodes.iter().position(|n| &n.fqn == fqn)?;
         Some((parent.clone(), i, Link::card(parent.layout.nodes[i], frame(&shown.layout))))
     }
@@ -484,43 +455,27 @@ impl C4View {
         ((position.x - b.origin.x).as_f32(), (position.y - b.origin.y).as_f32())
     }
 
-    /// A pan or zoom takes the camera over from a running transition.
-    fn steer(&mut self) {
-        if let Some(t) = &mut self.transition {
-            t.tween_from = None;
-        }
-    }
-
     /// Zooms about `anchor` (the canvas centre if `None`). `at_once`: input
     /// that already moves smoothly (trackpad, pinch); else the camera glides.
     fn zoom_by(&mut self, factor: f32, anchor: Option<(f32, f32)>, at_once: bool, cx: &mut Context<Self>) {
         let b = self.canvas.get();
         let (ax, ay) = anchor.unwrap_or((b.size.width.as_f32() / 2., b.size.height.as_f32() / 2.));
-        let (Some(target), Some(cam)) = (&mut self.target, &mut self.cam) else { return };
-        let before = target.zoom;
-        target.zoom_at(factor, ax, ay);
-        if at_once {
-            cam.zoom_at(target.zoom / before, ax, ay);
+        if self.rig.zoom_by(factor, ax, ay, at_once) {
+            cx.notify();
         }
-        self.steer();
-        cx.notify();
     }
 
     /// Pans by (dx, dy). `at_once`: a drag or a trackpad; else (wheel
     /// notches) the camera glides there.
     fn pan(&mut self, dx: f32, dy: f32, at_once: bool, cx: &mut Context<Self>) {
-        let (Some(target), Some(cam)) = (&mut self.target, &mut self.cam) else { return };
-        target.pan(dx, dy);
-        if at_once {
-            cam.pan(dx, dy);
+        if self.rig.pan(dx, dy, at_once) {
+            cx.notify();
         }
-        self.steer();
-        cx.notify();
     }
 
     fn fit(&mut self, cx: &mut Context<Self>) {
-        self.target = None;
-        self.steer();
+        self.rig.target = None;
+        self.rig.steer();
         cx.notify();
     }
 
@@ -571,47 +526,13 @@ impl C4View {
     /// Advances the camera and the transition by one frame. Returns true
     /// while anything still moves.
     fn animate(&mut self) -> bool {
-        let now = Instant::now();
-        let dt = self.last_frame.map_or(0., |t| (now - t).as_secs_f32().min(0.05));
         let size = self.canvas.get().size;
-        if let Some(shown) = &self.shown
-            && size.width.as_f32() > 0.
-        {
-            let fit = || Camera::fit(shown.layout.width, shown.layout.height, size.width.as_f32(), size.height.as_f32());
-            if self.target.is_none() {
-                self.target = Some(fit());
-            }
-            if self.cam.is_none() {
-                self.cam = self.target;
-                self.transition =
-                    Some(Transition { start: now, duration: motion::OPEN, leaving: None, tween_from: None, card: None });
-            }
-        }
-        let (Some(target), Some(cam)) = (self.target, self.cam) else {
-            self.last_frame = None;
-            return false;
-        };
-        let mut moving = false;
-        let mut tweened = false;
-        if let Some(t) = &self.transition {
-            let p = t.progress(now);
-            if let Some(from) = t.tween_from {
-                self.cam = Some(from.toward(target, motion::emph_decel()(p)));
-                tweened = true;
-            }
-            if p >= 1. {
-                self.transition = None;
-            } else {
-                moving = true;
-            }
-        }
-        if !tweened && cam != target {
-            let next = cam.toward(target, 1. - (-dt / motion::GLIDE_TAU).exp());
-            self.cam = Some(if next.near(target) { target } else { next });
-            moving |= self.cam != Some(target);
-        }
-        self.last_frame = moving.then_some(now);
-        moving
+        let fit = self
+            .shown
+            .as_ref()
+            .filter(|_| size.width.as_f32() > 0.)
+            .map(|s| Camera::fit(s.layout.width, s.layout.height, size.width.as_f32(), size.height.as_f32()));
+        self.rig.step(Instant::now(), fit)
     }
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -803,16 +724,15 @@ impl C4View {
             }
         };
         let mut out: Vec<gpui::AnyElement> = Vec::new();
-        let (Some(shown), Some(cam)) = (self.shown.clone(), self.cam) else {
+        let (Some(shown), Some(cam)) = (self.shown.clone(), self.rig.cam) else {
             // Measure first; the camera fits on the next frame.
             out.push(canvas(measure, |_, _, _, _| {}).absolute().size_full().into_any_element());
             return out;
         };
-        let now = Instant::now();
-        let p = self.transition.as_ref().map_or(1., |t| t.progress(now));
+        let p = self.rig.progress(Instant::now());
         // The new view fades in as it settles; the old one is gone by 60 %.
-        let alpha_in = motion::emph_decel()(p);
-        let alpha_out = 1. - motion::emph_decel()((p / 0.6).min(1.));
+        let alpha_in = zoom::fade_in(p);
+        let alpha_out = zoom::fade_out(p);
 
         let mut layers: Vec<(Vec<NodeDraw>, Vec<EdgeDraw>, f32, Look)> = Vec::new();
         if let Some((ghost, card, link)) = self.ghost(&shown) {
@@ -820,7 +740,7 @@ impl C4View {
             let (n, e) = self.draws(&ghost, at, false, Some(card));
             layers.push((n, e, at.zoom, Look { alpha: GHOST, ghost: true }));
         }
-        let leaving = self.transition.as_ref().and_then(|t| t.leaving.as_ref()).map(|l| {
+        let leaving = self.rig.transition.as_ref().and_then(|t| t.with.leaving.as_ref()).map(|l| {
             let at = match l.place {
                 Ok(link) => link.outer(cam),
                 Err(at) => at,
@@ -847,7 +767,7 @@ impl C4View {
             .into_any_element(),
         );
         // The card Back shrinks into shows its text once the old view has gone.
-        let card = self.transition.as_ref().and_then(|t| t.card).map(|i| (i, ((p - 0.6) / 0.4).clamp(0., 1.)));
+        let card = self.rig.transition.as_ref().and_then(|t| t.with.card).map(|i| (i, zoom::after_out(p)));
         let old_text = leaving.map(|(old, at, above, hide)| (above, self.render_text(&old, at, alpha_out, false, hide.map(|i| (i, 0.)), cx)));
         let new_text = self.render_text(&shown, cam, alpha_in, true, card, cx);
         match old_text {
