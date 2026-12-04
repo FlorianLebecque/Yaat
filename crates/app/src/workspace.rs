@@ -33,7 +33,7 @@ use crate::{
     agent_view::{self, AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
     appearance::{self, ThemeChoice},
     buffers::FileBuffer,
-    editor::{Editor, EditorEvent},
+    editor::{ActiveEditor, Editor, EditorEvent},
     file_tree::{FileTreeEvent, FileTreeView},
     lsp::Lsp,
     project_switcher::{self, ProjectsEvent, ProjectsView},
@@ -2601,6 +2601,15 @@ impl Render for Workspace {
         appearance::step(window, cx);
         self.theme = *cx.global::<Theme>();
         let t = self.theme;
+        // Status items read the file shown in the editor area.
+        let active = match self.layout.panes.get(&self.layout.active_center).and_then(|p| p.active_tab()).and_then(|tab| self.items.get(&tab)) {
+            Some(Item::Editor(e)) => Some(e.downgrade()),
+            _ => None,
+        };
+        let id = |a: &Option<gpui::WeakEntity<Editor>>| a.as_ref().map(|w| w.entity_id());
+        if cx.try_global::<ActiveEditor>().map(|a| id(&a.0)) != Some(id(&active)) {
+            cx.set_global(ActiveEditor(active));
+        }
         // A drag that ended without a drop (released outside, cancelled).
         if self.drop_target.is_some() && !cx.has_active_drag() {
             self.drop_target = None;

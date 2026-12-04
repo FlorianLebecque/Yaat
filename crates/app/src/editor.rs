@@ -43,7 +43,7 @@ use crate::{
     buffers::FileBuffer,
     lsp::Lsp,
     markdown::{self as md_view, Markdown},
-    registry::{self, Module, Registry},
+    registry::{self, Module, Registry, StatusSide},
 };
 
 /// How long the pointer rests on code before its hover card shows.
@@ -182,6 +182,23 @@ impl Module for EditorModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<EditorSettings>();
         r.settings::<crate::buffers::FilesSettings>();
+        // Where the caret is, in the file shown: "Ln 12, Col 5", with what is selected.
+        r.status_item("editor.position", StatusSide::Right, |_, cx| {
+            let editor = active(cx)?;
+            let e = editor.read(cx);
+            let b = &e.buffer.read(cx).buffer;
+            let head = e.edit.primary().head;
+            let line = b.line_of(head);
+            let col = b.slice(b.line_start(line)..head).chars().count();
+            let selected: usize = e.edit.selections().iter().map(|s| b.slice(s.range()).chars().count()).sum();
+            let n = e.edit.selections().len();
+            let mut label = if n > 1 { format!("{n} selections") } else { format!("Ln {}, Col {}", line + 1, col + 1) };
+            if selected > 0 {
+                label.push_str(&format!(" ({selected} selected)"));
+            }
+            Some(div().child(label).into_any_element())
+        })
+        .order(30);
         // Editing commands act on the focused text field; their keys are
         // bound in its `TextEdit` key context only.
         let motions: [(&str, &str, &str, Motion); 12] = [
@@ -324,6 +341,18 @@ impl gpui::EventEmitter<EditorEvent> for Editor {}
 struct TextEdits(Vec<WeakEntity<Editor>>);
 
 impl Global for TextEdits {}
+
+/// The file tab shown in the editor area's active pane, for status items;
+/// the workspace sets it as it draws.
+#[derive(Default)]
+pub struct ActiveEditor(pub Option<WeakEntity<Editor>>);
+
+impl Global for ActiveEditor {}
+
+/// The file tab in the editor area's active pane.
+pub fn active(cx: &App) -> Option<Entity<Editor>> {
+    cx.try_global::<ActiveEditor>()?.0.as_ref()?.upgrade()
+}
 
 /// The text field holding focus, if any.
 pub fn focused(window: &Window, cx: &mut App) -> Option<Entity<Editor>> {
