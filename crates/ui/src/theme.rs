@@ -53,6 +53,27 @@ pub struct Theme {
 const FONT_UI: &str = "Inter";
 const FONT_CODE: &str = "JetBrains Mono";
 
+/// How a surface is lifted off what is under it, in `Theme::shadow`'s colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shadow {
+    None,
+    /// A blurred drop shadow.
+    Soft,
+    /// A solid copy of the surface offset by (x, y), no blur (neo-brutalism, Memphis).
+    Hard { x: f32, y: f32 },
+}
+
+impl Shadow {
+    /// Part way from `self` to `to`: hard offsets slide, anything else flips halfway.
+    pub fn mix(self, to: Self, t: f32) -> Self {
+        match (self, to) {
+            (Shadow::Hard { x, y }, Shadow::Hard { x: x2, y: y2 }) => Shadow::Hard { x: x + (x2 - x) * t, y: y + (y2 - y) * t },
+            _ if t < 0.5 => self,
+            _ => to,
+        }
+    }
+}
+
 /// The design language: how surfaces are shaped, separated and raised,
 /// apart from their colours. Views read sizes from here, not from consts, so
 /// a theme can change them.
@@ -74,11 +95,25 @@ pub struct Style {
     pub small_radius: f32,
     /// List rows and the headers above them.
     pub row_h: f32,
+    /// Outline width of each panel; with `panel_gap` 0, panels share one
+    /// divider this wide (0: none).
+    pub panel_border: f32,
+    /// Outline of raised surfaces, fields and buttons.
+    pub border_width: f32,
+    pub panel_shadow: Shadow,
+    /// Menus, popovers and modals.
+    pub raised_shadow: Shadow,
     /// Raised surfaces cast shadows and dark glass has a top highlight; flat
     /// styles separate by hairlines alone.
     pub depth: bool,
     pub font_ui: &'static str,
     pub font_code: &'static str,
+    /// Panel titles and headings.
+    pub font_display: &'static str,
+    /// Tab titles, section labels, buttons.
+    pub font_label: &'static str,
+    /// Labels set in capitals.
+    pub label_caps: bool,
 }
 
 impl Style {
@@ -93,9 +128,16 @@ impl Style {
             row_radius: 10.,
             small_radius: 4.,
             row_h: 26.,
+            panel_border: 1.,
+            border_width: 1.,
+            panel_shadow: Shadow::Soft,
+            raised_shadow: Shadow::Soft,
             depth: true,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
+            font_display: FONT_UI,
+            font_label: FONT_UI,
+            label_caps: false,
         }
     }
 
@@ -110,15 +152,27 @@ impl Style {
             row_radius: 4.,
             small_radius: 3.,
             row_h: 24.,
+            panel_border: 1.,
+            border_width: 1.,
+            panel_shadow: Shadow::None,
+            raised_shadow: Shadow::None,
             depth: false,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
+            font_display: FONT_UI,
+            font_label: FONT_UI,
+            label_caps: false,
         }
     }
 
     /// Panels touch, so a hairline splits them instead of a gap.
     pub fn flush(&self) -> bool {
         self.panel_gap < 0.5
+    }
+
+    /// The dark-mode top highlight, on soft-shadowed glass only.
+    pub fn highlight(&self) -> bool {
+        self.panel_shadow == Shadow::Soft
     }
 
     /// An icon button inside a row, inset from its edges.
@@ -139,9 +193,16 @@ impl Style {
             row_radius: l(self.row_radius, to.row_radius),
             small_radius: l(self.small_radius, to.small_radius),
             row_h: l(self.row_h, to.row_h),
+            panel_border: l(self.panel_border, to.panel_border),
+            border_width: l(self.border_width, to.border_width),
+            panel_shadow: self.panel_shadow.mix(to.panel_shadow, t),
+            raised_shadow: self.raised_shadow.mix(to.raised_shadow, t),
             depth: pick.depth,
             font_ui: pick.font_ui,
             font_code: pick.font_code,
+            font_display: pick.font_display,
+            font_label: pick.font_label,
+            label_caps: pick.label_caps,
         }
     }
 }
@@ -495,5 +556,17 @@ mod tests {
         let early = glass.mix(&solid, 0.25).style;
         assert!(early.panel_gap > 0. && early.panel_gap < 6. && early.translucent);
         assert!(!glass.mix(&solid, 0.75).style.translucent);
+    }
+
+    #[test]
+    fn shadows_mix() {
+        let (a, b) = (Shadow::Hard { x: 0., y: 2. }, Shadow::Hard { x: 4., y: 6. });
+        assert_eq!(a.mix(b, 0.5), Shadow::Hard { x: 2., y: 4. });
+        assert_eq!(Shadow::Soft.mix(Shadow::None, 0.4), Shadow::Soft);
+        assert_eq!(Shadow::Soft.mix(Shadow::None, 0.6), Shadow::None);
+        let (glass, solid) = (Style::glass(), Style::solid());
+        assert_eq!(glass.mix(&solid, 0.25).panel_shadow, Shadow::Soft);
+        assert_eq!(glass.mix(&solid, 0.75).raised_shadow, Shadow::None);
+        assert!(glass.highlight() && !solid.highlight());
     }
 }

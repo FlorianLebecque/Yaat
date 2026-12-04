@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
 
-use crate::{Theme, scroll::SmoothScroll, theme::metrics};
+use crate::{Shadow, Theme, scroll::SmoothScroll, theme::metrics};
 
 /// A view of content of any height that scrolls like the editor: the same
 /// `SmoothScroll` glide and line snapping. Views whose rows are not fixed
@@ -96,6 +96,41 @@ pub fn icon_button(theme: &Theme, id: impl Into<ElementId>, icon: &'static [u8],
         .hover(move |d| d.bg(t.card_hover))
         .when(lit, |d| d.bg(t.accent_fill))
         .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(if lit { t.text } else { t.text_muted }))
+}
+
+/// How big a soft shadow is: a panel's or a raised surface's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShadowSize {
+    /// About `shadow_md`.
+    Panel,
+    /// About `shadow_lg`: menus, popovers, modals.
+    Raised,
+}
+
+/// The box shadows for `shadow` on `theme`, for `.shadow(…)`: `Soft` at the
+/// given size, the hue of `theme.shadow` at the faint alpha of GPUI's
+/// `shadow_md`/`shadow_lg` (so glass looks as before); `Hard` one unblurred
+/// offset copy in `theme.shadow`; `None` empty.
+pub fn shadows(theme: &Theme, shadow: Shadow, size: ShadowSize) -> Vec<gpui::BoxShadow> {
+    let soft = |y: f32, blur: f32, spread: f32| gpui::BoxShadow {
+        color: gpui::Hsla { a: 0.1, ..theme.shadow },
+        offset: gpui::point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    match (shadow, size) {
+        (Shadow::None, _) => Vec::new(),
+        (Shadow::Soft, ShadowSize::Panel) => vec![soft(4., 6., -1.), soft(2., 4., -2.)],
+        (Shadow::Soft, ShadowSize::Raised) => vec![soft(10., 15., -3.), soft(4., 6., -4.)],
+        (Shadow::Hard { x, y }, _) => vec![gpui::BoxShadow {
+            color: theme.shadow,
+            offset: gpui::point(px(x), px(y)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: false,
+        }],
+    }
 }
 
 /// A glass island: the theme's panel fill, 1 px hairline and panel radius;
