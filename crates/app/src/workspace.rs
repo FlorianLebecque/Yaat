@@ -899,7 +899,16 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let closed = self.layout.tabs.get(&tab).cloned();
         self.layout.close(tab);
+        // The last tab on a file closed: its language server lets it go.
+        if let Some(TabKind::File(relative)) = closed
+            && !self.layout.tabs.values().any(|k| *k == TabKind::File(relative.clone()))
+            && let Some(lsp) = Lsp::global(cx)
+        {
+            let path = self.root.join(relative);
+            lsp.update(cx, |lsp, cx| lsp.close(&path, cx));
+        }
         self.items.remove(&tab);
         self.tab_titles.remove(&tab);
         self.subscriptions.remove(&tab);

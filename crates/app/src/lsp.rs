@@ -154,6 +154,18 @@ impl Lsp {
         self.docs.insert(path.to_path_buf(), doc);
     }
 
+    /// No tab shows `path` any more: its server forgets it, and so do we,
+    /// problems included. Opening it again opens it afresh.
+    pub fn close(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(doc) = self.docs.remove(path) else { return };
+        if let Some(Server::Ready(client)) = self.servers.get(&doc.server) {
+            client.did_close(path);
+        }
+        if self.diagnostics.remove(path).is_some() {
+            cx.notify();
+        }
+    }
+
     fn start(&mut self, key: String, command: Vec<String>, cx: &mut Context<Self>) {
         let (client, events) = match Client::spawn(&command, &self.root) {
             Ok(started) => started,
