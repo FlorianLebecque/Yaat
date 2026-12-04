@@ -30,6 +30,21 @@ impl Question {
         }
     }
 
+    /// Its rows: the options, then "Other".
+    pub fn rows(&self) -> usize {
+        self.options.len() + 1
+    }
+
+    /// Selects a row: picks the option, or picks or drops "Other". True when
+    /// "Other" was just picked (its field wants the focus).
+    pub fn select(&mut self, row: usize) -> bool {
+        if row == self.options.len() {
+            return self.toggle_other();
+        }
+        self.pick(row);
+        false
+    }
+
     /// Picks an option: the only one for a single choice, toggled for a multi.
     pub fn pick(&mut self, opt: usize) {
         if opt >= self.options.len() {
@@ -64,6 +79,42 @@ impl Question {
             parts.push(text.to_string());
         }
         (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
+/// Where the keyboard is in a card: a question, and one of its rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cursor {
+    pub question: usize,
+    pub row: usize,
+}
+
+impl Cursor {
+    /// `delta` rows on, through the questions in turn; stops at the first and last row.
+    pub fn step(self, questions: &[Question], delta: isize) -> Self {
+        let total: usize = questions.iter().map(Question::rows).sum();
+        let before: usize = questions[..self.question.min(questions.len())].iter().map(Question::rows).sum();
+        let mut at = (before + self.row).saturating_add_signed(delta).min(total.saturating_sub(1));
+        for (question, q) in questions.iter().enumerate() {
+            if at < q.rows() {
+                return Self { question, row: at };
+            }
+            at -= q.rows();
+        }
+        self
+    }
+
+    /// The next question (the previous one when `back`), round the ends; on
+    /// its first picked row, or its first.
+    pub fn next_question(self, questions: &[Question], back: bool) -> Self {
+        let n = questions.len();
+        if n == 0 {
+            return self;
+        }
+        let question = if back { (self.question + n - 1) % n } else { (self.question + 1) % n };
+        let q = &questions[question];
+        let row = q.picked.iter().position(|p| *p).or(q.other.is_some().then_some(q.options.len())).unwrap_or(0);
+        Self { question, row }
     }
 }
 
@@ -129,6 +180,35 @@ mod tests {
         assert!(!q.toggle_other());
         q.pick(0);
         assert_eq!(q.answer().as_deref(), Some("L"));
+    }
+
+    #[test]
+    fn select_reaches_other() {
+        let mut qs = parse(&input());
+        let q = &mut qs[0];
+        assert!(!q.select(1));
+        assert!(q.select(2), "the row after the options is Other");
+        assert_eq!((q.picked.clone(), q.other.is_some()), (vec![false, false], true));
+        assert!(!q.select(2), "selected again, it drops");
+        assert_eq!(q.other, None);
+    }
+
+    #[test]
+    fn cursor_walks_rows_and_questions() {
+        let mut qs = parse(&input());
+        // Rows: 3 in the first question (2 options and Other), 4 in the second.
+        let c = Cursor::default();
+        assert_eq!(c.step(&qs, -1), c, "stops at the first row");
+        assert_eq!(c.step(&qs, 2), Cursor { question: 0, row: 2 });
+        assert_eq!(c.step(&qs, 3), Cursor { question: 1, row: 0 }, "on into the next question");
+        assert_eq!(Cursor { question: 1, row: 0 }.step(&qs, -1), Cursor { question: 0, row: 2 });
+        assert_eq!(c.step(&qs, 99), Cursor { question: 1, row: 3 }, "stops at the last row");
+        assert_eq!(c.next_question(&qs, false), Cursor { question: 1, row: 0 });
+        assert_eq!(c.next_question(&qs, true), Cursor { question: 1, row: 0 }, "round the ends");
+        qs[1].pick(2);
+        assert_eq!(c.next_question(&qs, false), Cursor { question: 1, row: 2 }, "lands on the picked row");
+        qs[0].toggle_other();
+        assert_eq!(Cursor { question: 1, row: 0 }.next_question(&qs, false), Cursor { question: 0, row: 2 });
     }
 
     #[test]

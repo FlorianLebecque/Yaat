@@ -107,6 +107,31 @@ impl Module for AgentModule {
             .key(key)
             .key_context("Agent");
         }
+        // Answer an AskUserQuestion card from the keyboard, while it has the focus.
+        let rows = ["1", "2", "3", "4", "5"].map(|n| (n, QuestionKey::Row(n.parse::<usize>().unwrap() - 1)));
+        for (id, title, keys, key) in [
+            ("agent.choice_up", "Previous Choice", &["up"][..], QuestionKey::Step(-1)),
+            ("agent.choice_down", "Next Choice", &["down"], QuestionKey::Step(1)),
+            ("agent.choice_select", "Select Choice", &["space", "enter"], QuestionKey::Select),
+            ("agent.question_next", "Next Question", &["tab"], QuestionKey::Question(false)),
+            ("agent.question_previous", "Previous Question", &["shift-tab"], QuestionKey::Question(true)),
+            ("agent.questions_leave", "Leave Questions", &["escape"], QuestionKey::Leave),
+        ]
+        .into_iter()
+        .map(|(id, title, keys, key)| (id.to_string(), title.to_string(), keys.to_vec(), key))
+        .chain(rows.map(|(n, key)| (format!("agent.choice_{n}"), format!("Choice {n}"), vec![n], key)))
+        {
+            let mut c = r.command(&id, &title, move |_, window, cx| {
+                if let Some((view, ix)) = asking(window, cx) {
+                    view.update(cx, |v, cx| v.question_key(ix, key, window, cx));
+                }
+            });
+            for k in keys {
+                c = c.key(k);
+            }
+            // Not in an "Other" field: its space and numbers are text.
+            c.key_context("AgentQuestions && !TextEdit");
+        }
     }
 }
 
@@ -229,16 +254,21 @@ const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24
 /// A choice's label line height: its mark is centred on the first line.
 const CHOICE_LINE: f32 = 20.;
 
-/// One of a question's choices as a row: a radio mark (or a checkbox for a
-/// multiple choice), the label, and its description underneath, both wrapping.
-fn choice_row(
-    t: &Theme,
-    id: String,
+/// How a choice row shows.
+struct Choice {
+    /// A checkbox, not a radio mark.
     multi: bool,
     picked: bool,
-    label: SharedString,
-    description: Option<SharedString>,
-) -> gpui::Stateful<gpui::Div> {
+    /// The keyboard is on it.
+    cursor: bool,
+    /// The number key that picks it, while the card has the keys.
+    number: Option<usize>,
+}
+
+/// One of a question's choices as a row: a radio mark (or a checkbox for a
+/// multiple choice), the label, and its description underneath, both wrapping.
+fn choice_row(t: &Theme, id: String, choice: Choice, label: SharedString, description: Option<SharedString>) -> gpui::Stateful<gpui::Div> {
+    let Choice { multi, picked, cursor, number } = choice;
     let mark = div()
         .flex_none()
         .size(px(14.))
@@ -262,8 +292,13 @@ fn choice_row(
         .py(px(space::S6))
         .rounded(px(metrics::ROW_RADIUS - 2.))
         .border_1()
-        .border_color(if picked { t.accent } else { t.hairline })
-        .bg(if picked { t.accent_fill } else { t.card })
+        .border_color(if picked { t.accent } else if cursor { t.text_faint } else { t.hairline })
+        .bg(match (picked, cursor) {
+            (true, true) => t.accent_fill_strong,
+            (true, false) => t.accent_fill,
+            (false, true) => t.card_hover,
+            (false, false) => t.card,
+        })
         .cursor_pointer()
         .when(!picked, |d| d.hover(|d| d.bg(t.card_hover)))
         .child(div().flex_none().h(px(CHOICE_LINE)).flex().items_center().child(mark))
@@ -276,6 +311,9 @@ fn choice_row(
                 .child(div().w_full().line_height(px(CHOICE_LINE)).text_color(t.text).child(label))
                 .children(description.map(|d| div().w_full().text_size(px(fonts::CAPTION)).text_color(t.text_muted).child(d))),
         )
+        .children(number.map(|n| {
+            div().flex_none().line_height(px(CHOICE_LINE)).text_size(px(fonts::CAPTION)).text_color(t.text_faint).child(n.to_string())
+        }))
 }
 
 /// A gauge's bar width.
@@ -307,10 +345,21 @@ pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
 }
 
 fn focused(window: &Window, cx: &mut App) -> Option<Entity<AgentView>> {
+    live_views(cx).into_iter().find(|v| v.read(cx).prompt.read(cx).focus_handle().is_focused(window))
+}
+
+/// The view whose question card has the focus, and the card's entry index.
+fn asking(window: &Window, cx: &mut App) -> Option<(Entity<AgentView>, usize)> {
+    live_views(cx).into_iter().find_map(|v| {
+        let ix = v.read(cx).entries.iter().position(|e| matches!(&e.kind, EntryKind::Questions { focus, .. } if focus.is_focused(window)))?;
+        Some((v, ix))
+    })
+}
+
+fn live_views(cx: &mut App) -> Vec<Entity<AgentView>> {
     let all = &mut cx.default_global::<AgentViews>().0;
     all.retain(|v| v.upgrade().is_some());
-    let live: Vec<_> = all.iter().filter_map(WeakEntity::upgrade).collect();
-    live.into_iter().find(|v| v.read(cx).prompt.read(cx).focus_handle().is_focused(window))
+    all.iter().filter_map(WeakEntity::upgrade).collect()
 }
 
 /// The modes `shift-tab` cycles through, in order. Accept-edits is left out:
@@ -365,9 +414,18 @@ enum EntryKind {
     /// `always`: the rules "Always" saves, joined; empty when none is offered.
     Permission { request_id: String, tool: SharedString, summary: SharedString, always: SharedString, state: PermState },
     /// Claude's AskUserQuestion: answered by allowing the call with `answers` added to `input`.
-    /// `others`: each question's "Other" field, while picked.
+    /// `others`: each question's "Other" field, while picked. `focus`: the
+    /// card's, for its keys; `cursor` shows while it has it.
     /// `state`: Pending, Allowed (answered), Denied or Withdrawn.
-    Questions { request_id: String, input: Value, questions: Vec<ask::Question>, others: Vec<Option<OtherField>>, state: PermState },
+    Questions {
+        request_id: String,
+        input: Value,
+        questions: Vec<ask::Question>,
+        others: Vec<Option<OtherField>>,
+        cursor: ask::Cursor,
+        focus: FocusHandle,
+        state: PermState,
+    },
     Edit { path: SharedString, added: usize, removed: usize },
     Notice(SharedString),
 }
@@ -393,6 +451,21 @@ struct Task {
     summary: Option<String>,
     /// A background command's output (its last lines), read once when it ends.
     output: Option<String>,
+}
+
+/// What a key does in a focused AskUserQuestion card.
+#[derive(Clone, Copy)]
+enum QuestionKey {
+    /// Up or down a row, on through the questions.
+    Step(isize),
+    /// Tab: the next question (`true`: the previous one).
+    Question(bool),
+    /// Space or Enter: the row under the cursor.
+    Select,
+    /// A number: that row of the current question.
+    Row(usize),
+    /// Escape: back to the prompt.
+    Leave,
 }
 
 /// A question's free-text answer: its field, whose text is copied into the
@@ -441,6 +514,10 @@ pub struct AgentView {
     tools: HashMap<String, usize>,
     /// Entry index of each permission request, by request id.
     permissions: HashMap<String, usize>,
+    /// A question card just arrived: it takes the focus from an empty prompt.
+    ask_focus: Option<FocusHandle>,
+    /// The question card that has the focus (entry index), as of this frame.
+    asking: Option<usize>,
     /// Live background tasks, as the session lists them.
     background: Vec<TaskInfo>,
     /// Every task of the session (subagents, background commands), in start order, kept after they end.
@@ -562,6 +639,8 @@ impl AgentView {
             next_entry: 0,
             tools: HashMap::new(),
             permissions: HashMap::new(),
+            ask_focus: None,
+            asking: None,
             background: Vec::new(),
             tasks: Vec::new(),
             modal: None,
@@ -799,6 +878,20 @@ impl AgentView {
         cx.notify();
     }
 
+    /// A key in a focused AskUserQuestion card.
+    fn question_key(&mut self, ix: usize, key: QuestionKey, window: &mut Window, cx: &mut Context<Self>) {
+        let EntryKind::Questions { questions, cursor, state: PermState::Pending, .. } = &mut self.entries[ix].kind else { return };
+        let at = *cursor;
+        match key {
+            QuestionKey::Step(delta) => *cursor = at.step(questions, delta),
+            QuestionKey::Question(back) => *cursor = at.next_question(questions, back),
+            QuestionKey::Select => self.select(ix, at, window, cx),
+            QuestionKey::Row(row) => self.select(ix, ask::Cursor { row, ..at }, window, cx),
+            QuestionKey::Leave => window.focus(&self.prompt.read(cx).focus_handle(), cx),
+        }
+        cx.notify();
+    }
+
     /// A pending AskUserQuestion: its questions and their "Other" fields.
     fn questions_mut(&mut self, ix: usize) -> Option<(&mut Vec<ask::Question>, &mut Vec<Option<OtherField>>)> {
         match &mut self.entries[ix].kind {
@@ -807,32 +900,34 @@ impl AgentView {
         }
     }
 
-    /// Picks an option: the only one for a single choice, toggled for a multi.
-    fn pick(&mut self, ix: usize, q: usize, opt: usize, cx: &mut Context<Self>) {
-        let Some((questions, others)) = self.questions_mut(ix) else { return };
-        let Some(question) = questions.get_mut(q) else { return };
-        question.pick(opt);
-        if question.other.is_none() {
-            others[q] = None;
-        }
-        cx.notify();
-    }
-
-    /// "Other": a text field for a free answer, focused; picking it again drops it.
-    fn toggle_other(&mut self, ix: usize, q: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Selects a question's row (see `ask::Question::select`) and puts the cursor
+    /// there. "Other" opens a text field for a free answer, focused.
+    fn select(&mut self, ix: usize, at: ask::Cursor, window: &mut Window, cx: &mut Context<Self>) {
         let theme = self.theme;
-        let Some((questions, others)) = self.questions_mut(ix) else { return };
-        let Some(question) = questions.get_mut(q) else { return };
-        if !question.toggle_other() {
-            others[q] = None;
+        let EntryKind::Questions { questions, others, cursor, state: PermState::Pending, .. } = &mut self.entries[ix].kind else { return };
+        let Some(question) = questions.get_mut(at.question) else { return };
+        if at.row >= question.rows() {
+            return;
+        }
+        *cursor = at;
+        let q = at.question;
+        if !question.select(at.row) {
+            if question.other.is_none() {
+                others[q] = None;
+            }
             cx.notify();
             return;
         }
         let editor = cx.new(|cx| Editor::new_prompt(theme, cx));
-        let submit = cx.subscribe(&editor, move |this, _, event, cx| {
-            if let EditorEvent::Submit = event {
-                this.send_answers(ix, cx);
+        // Enter sends, Escape goes back to the choices.
+        let submit = cx.subscribe_in(&editor, window, move |this, _, event, window, cx| match event {
+            EditorEvent::Submit => this.send_answers(ix, cx),
+            EditorEvent::Cancel => {
+                if let EntryKind::Questions { focus, .. } = &this.entries[ix].kind {
+                    window.focus(focus, cx);
+                }
             }
+            _ => {}
         });
         // The text goes into the question as it is typed, so the card knows when it is complete.
         let typed = cx.observe(&editor, move |this, editor, cx| {
@@ -1288,9 +1383,19 @@ impl AgentView {
             AgentEvent::PermissionRequest(p) if p.tool_name == "AskUserQuestion" => {
                 let questions = ask::parse(&p.input);
                 let others = questions.iter().map(|_| None).collect();
+                let focus = cx.focus_handle();
+                self.ask_focus = Some(focus.clone());
                 let ix = self.push(
                     p.agent_id.clone(),
-                    EntryKind::Questions { request_id: p.request_id.clone(), input: p.input, questions, others, state: PermState::Pending },
+                    EntryKind::Questions {
+                        request_id: p.request_id.clone(),
+                        input: p.input,
+                        questions,
+                        others,
+                        cursor: ask::Cursor::default(),
+                        focus,
+                        state: PermState::Pending,
+                    },
                 );
                 self.permissions.insert(p.request_id, ix);
             }
@@ -1742,9 +1847,11 @@ impl AgentView {
                 .child(div().flex_1())
                 .child(div().text_color(t.text_muted).child(format!("+{added} −{removed}")))
                 .into_any_element(),
-            EntryKind::Questions { questions, others, state, .. } => {
+            EntryKind::Questions { questions, others, cursor, focus, state, .. } => {
                 let pending = *state == PermState::Pending;
                 let complete = questions.iter().all(|q| q.answer().is_some());
+                // The keys work, and the cursor shows, while the card has the focus.
+                let keyed = pending && self.asking == Some(ix);
                 let status = match state {
                     PermState::Pending => None,
                     PermState::Denied => Some("Declined"),
@@ -1752,6 +1859,8 @@ impl AgentView {
                     _ => Some("Answered"),
                 };
                 div()
+                    .key_context("AgentQuestions")
+                    .track_focus(focus)
                     .flex()
                     .flex_col()
                     .gap(px(space::S16))
@@ -1760,7 +1869,7 @@ impl AgentView {
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(if pending { t.glass_raised } else { t.card })
                     .border_1()
-                    .border_color(if pending { t.accent_fill_strong } else { t.hairline })
+                    .border_color(if keyed { t.accent } else if pending { t.accent_fill_strong } else { t.hairline })
                     .text_size(px(fonts::SECONDARY))
                     // One block per question: its chip, the question, then its options as rows.
                     .children(questions.iter().zip(others).enumerate().map(|(qi, (q, other))| {
@@ -1795,19 +1904,31 @@ impl AgentView {
                             let answer = q.answer().unwrap_or_else(|| "–".into());
                             return div().flex().flex_col().gap(px(space::S4)).child(title).child(div().w_full().text_color(t.text_muted).child(answer));
                         }
-                        let options = q.options.iter().enumerate().map(|(oi, (label, description))| {
-                            let description = (!description.is_empty() && description != label).then(|| description.clone().into());
-                            choice_row(&t, format!("q-{}-{qi}-{oi}", e.id), q.multi, q.picked[oi], label.clone().into(), description)
-                                .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, qi, oi, cx)))
+                        // The options, then "Other"; with the keys, each numbered.
+                        let rows = (0..q.rows()).map(|row| {
+                            let (label, description, picked) = match q.options.get(row) {
+                                Some((label, description)) => {
+                                    let description = (!description.is_empty() && description != label).then(|| description.clone().into());
+                                    (label.clone().into(), description, q.picked[row])
+                                }
+                                None => ("Other".into(), Some("Your own answer".into()), q.other.is_some()),
+                            };
+                            let at = ask::Cursor { question: qi, row };
+                            let state = Choice { multi: q.multi, picked, cursor: keyed && *cursor == at, number: (keyed && row < 5).then_some(row + 1) };
+                            let focus = focus.clone();
+                            choice_row(&t, format!("q-{}-{qi}-{row}", e.id), state, label, description).on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    window.focus(&focus, cx);
+                                    this.select(ix, at, window, cx);
+                                },
+                            ))
                         });
-                        let other_row = choice_row(&t, format!("q-{}-{qi}-other", e.id), q.multi, q.other.is_some(), "Other".into(), Some("Your own answer".into()))
-                            .on_click(cx.listener(move |this, _, window, cx| this.toggle_other(ix, qi, window, cx)));
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(space::S10))
                             .child(title)
-                            .child(div().flex().flex_col().gap(px(space::S4)).children(options).child(other_row))
+                            .child(div().flex().flex_col().gap(px(space::S4)).children(rows))
                             .when_some(other.as_ref(), |d, OtherField { editor, .. }| {
                                 d.child(
                                     div()
@@ -2244,6 +2365,13 @@ impl Render for AgentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
         self.animate(window, cx);
+        if let Some(focus) = self.ask_focus.take() {
+            let prompt = self.prompt.read(cx);
+            if prompt.focus_handle().is_focused(window) && prompt.text(cx).is_empty() {
+                window.focus(&focus, cx);
+            }
+        }
+        self.asking = self.entries.iter().position(|e| matches!(&e.kind, EntryKind::Questions { focus, .. } if focus.is_focused(window)));
         let t = self.theme;
         let shown = (0..self.entries.len()).filter(|&ix| self.in_main(ix)).collect();
         let entries = self.render_transcript(shown, cx);
@@ -2381,6 +2509,15 @@ mod tests {
         assert_eq!(names("review"), ["review", "code-review:code-review"]);
         assert_eq!(names("").len(), 4);
         assert!(names("zzz").is_empty());
+    }
+
+    #[test]
+    fn question_keys_leave_text_fields_alone() {
+        use gpui::{KeyBindingContextPredicate, KeyContext};
+        let p = KeyBindingContextPredicate::parse("AgentQuestions && !TextEdit").unwrap();
+        let cx = |s: &str| KeyContext::parse(s).unwrap();
+        assert!(p.depth_of(&[cx("Agent"), cx("AgentQuestions")]).is_some());
+        assert!(p.depth_of(&[cx("Agent"), cx("AgentQuestions"), cx("TextEdit")]).is_none(), "an Other field");
     }
 
     #[test]
