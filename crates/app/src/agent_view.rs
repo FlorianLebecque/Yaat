@@ -224,6 +224,60 @@ fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla) -> gpui::Stat
         .child(gpui::svg().data(icon).size(px((metrics::ROW_H * metrics::ICON_SCALE).round())).text_color(color))
 }
 
+const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
+
+/// A choice's label line height: its mark is centred on the first line.
+const CHOICE_LINE: f32 = 20.;
+
+/// One of a question's choices as a row: a radio mark (or a checkbox for a
+/// multiple choice), the label, and its description underneath, both wrapping.
+fn choice_row(
+    t: &Theme,
+    id: String,
+    multi: bool,
+    picked: bool,
+    label: SharedString,
+    description: Option<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let mark = div()
+        .flex_none()
+        .size(px(14.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(if picked { t.accent } else { t.text_faint });
+    let mark = if multi {
+        mark.rounded(px(metrics::SMALL_RADIUS - 1.))
+            .when(picked, |d| d.bg(t.accent_fill_strong).child(gpui::svg().data(CHECK).size(px(10.)).text_color(t.accent)))
+    } else {
+        mark.rounded_full().when(picked, |d| d.child(div().size(px(metrics::DOT)).rounded_full().bg(t.accent)))
+    };
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .items_start()
+        .gap(px(space::S10))
+        .px(px(space::S10))
+        .py(px(space::S6))
+        .rounded(px(metrics::ROW_RADIUS - 2.))
+        .border_1()
+        .border_color(if picked { t.accent } else { t.hairline })
+        .bg(if picked { t.accent_fill } else { t.card })
+        .cursor_pointer()
+        .when(!picked, |d| d.hover(|d| d.bg(t.card_hover)))
+        .child(div().flex_none().h(px(CHOICE_LINE)).flex().items_center().child(mark))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().w_full().line_height(px(CHOICE_LINE)).text_color(t.text).child(label))
+                .children(description.map(|d| div().w_full().text_size(px(fonts::CAPTION)).text_color(t.text_muted).child(d))),
+        )
+}
+
 /// A gauge's bar width.
 const GAUGE_W: f32 = 30.;
 /// A gauge's bar height.
@@ -1691,20 +1745,6 @@ impl AgentView {
             EntryKind::Questions { questions, others, state, .. } => {
                 let pending = *state == PermState::Pending;
                 let complete = questions.iter().all(|q| q.answer().is_some());
-                let chip = |id: SharedString, picked: bool| {
-                    div()
-                        .id(id)
-                        .flex()
-                        .gap(px(space::S6))
-                        .px(px(space::S10))
-                        .py(px(space::S4))
-                        .rounded(px(metrics::ROW_RADIUS - 2.))
-                        .border_1()
-                        .border_color(if picked { t.accent_fill_strong } else { t.hairline })
-                        .bg(if picked { t.accent_fill_strong } else { t.card })
-                        .text_color(t.text)
-                        .when(pending, |d| d.cursor_pointer().hover(|d| d.bg(if picked { t.accent_fill_strong } else { t.card_hover })))
-                };
                 let status = match state {
                     PermState::Pending => None,
                     PermState::Denied => Some("Declined"),
@@ -1714,48 +1754,60 @@ impl AgentView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(space::S10))
-                    .p(px(metrics::GAP))
+                    .gap(px(space::S16))
+                    .p(px(metrics::GAP + space::S2))
+                    .min_w_0()
                     .rounded(px(metrics::ROW_RADIUS))
                     .bg(if pending { t.glass_raised } else { t.card })
                     .border_1()
                     .border_color(if pending { t.accent_fill_strong } else { t.hairline })
                     .text_size(px(fonts::SECONDARY))
+                    // One block per question: its chip, the question, then its options as rows.
                     .children(questions.iter().zip(others).enumerate().map(|(qi, (q, other))| {
                         let title = div()
                             .flex()
+                            .flex_col()
+                            .items_start()
                             .gap(px(space::S6))
-                            .child(div().text_color(t.text_faint).child(q.header.clone()))
-                            .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(q.question.clone()));
+                            .when(!q.header.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .px(px(space::S6))
+                                        .rounded(px(metrics::SMALL_RADIUS))
+                                        .bg(t.card)
+                                        .border_1()
+                                        .border_color(t.hairline)
+                                        .text_size(px(fonts::CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text_muted)
+                                        .child(q.header.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(fonts::BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text)
+                                    .child(q.question.clone()),
+                            );
                         if !pending {
                             let answer = q.answer().unwrap_or_else(|| "–".into());
-                            return div().flex().flex_col().gap(px(space::S2)).child(title).child(div().text_color(t.text_muted).child(answer));
+                            return div().flex().flex_col().gap(px(space::S4)).child(title).child(div().w_full().text_color(t.text_muted).child(answer));
                         }
                         let options = q.options.iter().enumerate().map(|(oi, (label, description))| {
-                            chip(format!("q-{}-{qi}-{oi}", e.id).into(), q.picked[oi])
-                                .child(label.clone())
-                                .when(!description.is_empty() && description != label, |d| {
-                                    d.child(div().text_color(t.text_muted).child(description.clone()))
-                                })
+                            let description = (!description.is_empty() && description != label).then(|| description.clone().into());
+                            choice_row(&t, format!("q-{}-{qi}-{oi}", e.id), q.multi, q.picked[oi], label.clone().into(), description)
                                 .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, qi, oi, cx)))
                         });
+                        let other_row = choice_row(&t, format!("q-{}-{qi}-other", e.id), q.multi, q.other.is_some(), "Other".into(), Some("Your own answer".into()))
+                            .on_click(cx.listener(move |this, _, window, cx| this.toggle_other(ix, qi, window, cx)));
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(space::S6))
+                            .gap(px(space::S10))
                             .child(title)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(space::S6))
-                                    .children(options)
-                                    .child(
-                                        chip(format!("q-{}-{qi}-other", e.id).into(), q.other.is_some())
-                                            .child("Other…")
-                                            .on_click(cx.listener(move |this, _, window, cx| this.toggle_other(ix, qi, window, cx))),
-                                    ),
-                            )
+                            .child(div().flex().flex_col().gap(px(space::S4)).children(options).child(other_row))
                             .when_some(other.as_ref(), |d, OtherField { editor, .. }| {
                                 d.child(
                                     div()
