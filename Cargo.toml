@@ -18,6 +18,7 @@ yaat-agent = { path = "crates/agent" }
 yaat-ui = { path = "crates/ui" }
 yaat-c4 = { path = "crates/c4" }
 yaat-graph = { path = "crates/graph" }
+yaat-lsp = { path = "crates/lsp" }
 yaat-terminal = { path = "crates/terminal" }
 yaat-mermaid = { path = "crates/mermaid" }
 

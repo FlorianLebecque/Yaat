@@ -611,6 +611,8 @@ impl AgentView {
             EditorEvent::Cancel => {}
             EditorEvent::PasteImage(image) => this.attach_image(image, cx),
             EditorEvent::PasteFiles(paths) => this.attach_paths(paths, cx),
+            // A prompt has no language server.
+            EditorEvent::OpenAt { .. } => {}
         });
         // Redraw only when the prompt empties or fills, not on every key.
         let prompt_watch = cx.observe(&prompt, |this, prompt, cx| {

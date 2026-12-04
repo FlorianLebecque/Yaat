@@ -37,10 +37,46 @@ use yaat_ui::{
 
 use serde::{Deserialize, Serialize};
 
+use yaat_lsp::{Encoding, Position, Severity};
+
 use crate::{
     buffers::FileBuffer,
+    lsp::Lsp,
+    markdown::{self as md_view, Markdown},
     registry::{self, Module, Registry},
 };
+
+/// How long the pointer rests on code before its hover card shows.
+const HOVER_DELAY: Duration = Duration::from_millis(450);
+/// The hover card's widest, and its gap below the pointer.
+const HOVER_W: f32 = 520.;
+const HOVER_GAP: f32 = 14.;
+/// A problem's underline: its thickness, and how far above the row's bottom.
+const UNDERLINE_H: f32 = 1.5;
+const UNDERLINE_INSET: f32 = 2.;
+
+/// What the pointer rests on: the problems there and what the language
+/// server says of the word.
+struct HoverCard {
+    /// The word it is about (byte range in the text), and where the pointer was.
+    word: std::ops::Range<usize>,
+    at: gpui::Point<Pixels>,
+    problems: Vec<(Severity, String)>,
+    doc: Option<(String, yaat_core::markdown::Doc)>,
+}
+
+/// Per line: its worst problem, and each problem's byte range in it.
+type LineProblems = std::collections::HashMap<usize, (Severity, Vec<(std::ops::Range<usize>, Severity)>)>;
+
+/// A problem's colour: errors in the theme's red, warnings in its warning
+/// hue, the rest faint.
+fn severity_color(t: &Theme, s: Severity) -> Hsla {
+    match s {
+        Severity::Error => t.ansi[1],
+        Severity::Warning => t.warning,
+        Severity::Info | Severity::Hint => t.text_faint,
+    }
+}
 
 /// `"editor"` settings; per-language sections apply (`"[rust]": { "editor": … }`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,6 +204,10 @@ impl Module for EditorModule {
         edit_command(r, "edit.redo", "Redo", "ctrl-shift-z", |e, _, cx| e.undo(true, cx));
         edit_command(r, "edit.redo_alt", "Redo", "ctrl-y", |e, _, cx| e.undo(true, cx));
         edit_command(r, "file.save", "Save", "ctrl-s", |e, _, cx| e.save(cx));
+        edit_command(r, "edit.go_to_definition", "Go to Definition", "f12", |e, _, cx| {
+            let at = e.edit.primary().head;
+            e.definition_at(at, cx)
+        });
     }
 }
 
@@ -228,6 +268,8 @@ pub enum EditorEvent {
     PasteImage(gpui::Image),
     /// A prompt was pasted files (copied in a file manager).
     PasteFiles(Vec<std::path::PathBuf>),
+    /// Go to definition landed in another file: open it there.
+    OpenAt { path: std::path::PathBuf, at: Position, encoding: Encoding },
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -379,6 +421,9 @@ pub struct Editor {
     /// The file's language id, for per-language settings.
     language: Option<&'static str>,
     theme: Theme,
+    /// The hover card shown, and which pointer rest it answers.
+    hover: Option<HoverCard>,
+    hover_gen: u64,
     _observe: Subscription,
 }
 
@@ -477,8 +522,14 @@ impl Editor {
             line_h: EditorSettings::default().line_height,
             language: None,
             theme,
+            hover: None,
+            hover_gen: 0,
             _observe: observe,
         };
+        // New diagnostics redraw the file.
+        if let Some(lsp) = Lsp::global(cx) {
+            cx.observe(&lsp, |_, _, cx| cx.notify()).detach();
+        }
         editor.refresh(cx);
         let me = cx.entity().downgrade();
         cx.default_global::<TextEdits>().0.push(me);
@@ -660,6 +711,10 @@ impl Editor {
     /// Rebuilds lines, hunks and rows from the buffer; re-parses colors when
     /// the text changed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        // An edit moves the text from under a hover card.
+        if self.hover.take().is_some() {
+            self.hover_gen += 1;
+        }
         let file = self.buffer.read(cx);
         let b = &file.buffer;
         let text = b.text();
@@ -913,7 +968,17 @@ impl Editor {
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.hide_hover(cx);
         let at = self.offset_at(e.position, window, cx);
+        // Ctrl click goes to the definition of what is clicked.
+        if e.modifiers.control && self.mode == Mode::File && e.click_count == 1 {
+            let b = &self.buffer.read(cx).buffer;
+            self.edit.set_selections(b, vec![Selection::caret(at)]);
+            self.definition_at(at, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let b = &self.buffer.read(cx).buffer;
         match e.click_count {
             2 => self.edit.select_word(b, at),
@@ -934,6 +999,205 @@ impl Editor {
         self.dragging = true;
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// The problems the language server reports in this file, as byte
+    /// ranges in its text, with their severity and message.
+    fn problems(&self, cx: &App) -> Vec<(std::ops::Range<usize>, Severity, String)> {
+        let Some(lsp) = Lsp::global(cx).filter(|_| self.mode == Mode::File) else { return Vec::new() };
+        let lsp = lsp.read(cx);
+        let file = self.buffer.read(cx);
+        let diagnostics = lsp.diagnostics(&file.path);
+        if diagnostics.is_empty() {
+            return Vec::new();
+        }
+        let encoding = lsp.client(&file.path).map_or(Encoding::Utf16, |c| c.encoding());
+        let b = &file.buffer;
+        let offset = |p: Position| match self.lines.get(p.line as usize) {
+            Some(line) => {
+                b.line_start(p.line as usize)
+                    + yaat_lsp::to_offset(line, Position { line: 0, character: p.character }, encoding)
+            }
+            None => b.len(),
+        };
+        diagnostics.iter().map(|d| (offset(d.range.start)..offset(d.range.end), d.severity, d.message.clone())).collect()
+    }
+
+    /// The problems cut per line: byte ranges within each line, an empty one
+    /// widened to a character so it shows, and each line's worst severity.
+    fn problems_by_line(&self, cx: &App) -> LineProblems {
+        let mut out = LineProblems::default();
+        let b = &self.buffer.read(cx).buffer;
+        for (range, severity, _) in self.problems(cx) {
+            for ix in b.line_of(range.start)..=b.line_of(range.end) {
+                let Some(line) = self.lines.get(ix) else { break };
+                let start = b.line_start(ix);
+                let mut a = range.start.saturating_sub(start).min(line.len());
+                let mut z = range.end.saturating_sub(start).min(line.len());
+                if range.end < start {
+                    continue;
+                }
+                if a == z {
+                    match line[z..].chars().next() {
+                        Some(c) => z += c.len_utf8(),
+                        None => a = line[..a].char_indices().last().map_or(a, |(i, _)| i),
+                    }
+                }
+                let entry = out.entry(ix).or_insert((severity, Vec::new()));
+                entry.0 = entry.0.min(severity);
+                entry.1.push((a..z, severity));
+            }
+        }
+        out
+    }
+
+    /// The word (letters, digits, `_`, `$`) holding byte `at`, by byte range.
+    fn word_at(&self, at: usize, cx: &App) -> std::ops::Range<usize> {
+        let b = &self.buffer.read(cx).buffer;
+        let ix = b.line_of(at);
+        let Some(line) = self.lines.get(ix) else { return at..at };
+        let start = b.line_start(ix);
+        let col = (at - start).min(line.len());
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let from = line[..col].char_indices().rev().take_while(|&(_, c)| word(c)).last().map_or(col, |(i, _)| i);
+        let to = line[col..].char_indices().find(|&(_, c)| !word(c)).map_or(line.len(), |(i, _)| col + i);
+        start + from..start + to
+    }
+
+    /// The pointer moved to `p` with no button held: a card over another
+    /// word goes, and one shows once the pointer rests.
+    fn hover_move(&mut self, p: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != Mode::File {
+            return;
+        }
+        let at = self.offset_at(p, window, cx);
+        if self.hover.as_ref().is_some_and(|h| h.word.start <= at && at < h.word.end.max(h.word.start + 1)) {
+            return;
+        }
+        self.hide_hover(cx);
+        let generation = self.hover_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOVER_DELAY).await;
+            this.update(cx, |e, cx| {
+                if e.hover_gen == generation {
+                    e.show_hover(at, p, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn hide_hover(&mut self, cx: &mut Context<Self>) {
+        self.hover_gen += 1;
+        if self.hover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Shows the problems at `at` at once, then what the server says of the
+    /// word there when it answers.
+    fn show_hover(&mut self, at: usize, p: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let word = self.word_at(at, cx);
+        let problems: Vec<(Severity, String)> = self
+            .problems(cx)
+            .into_iter()
+            .filter(|(r, ..)| r.start <= at && at <= r.end.max(r.start + 1))
+            .map(|(_, s, m)| (s, m))
+            .collect();
+        if word.is_empty() && problems.is_empty() {
+            return;
+        }
+        self.hover = Some(HoverCard { word: if word.is_empty() { at..at } else { word.clone() }, at: p, problems, doc: None });
+        cx.notify();
+        let path = self.buffer.read(cx).path.clone();
+        let Some(client) = Lsp::global(cx).and_then(|lsp| lsp.read(cx).client(&path)) else { return };
+        if word.is_empty() {
+            return;
+        }
+        let position = yaat_lsp::to_position(&self.buffer.read(cx).buffer.text(), at, client.encoding());
+        let generation = self.hover_gen;
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(md)) = client.hover(&path, position).await else { return };
+            this.update(cx, |e, cx| {
+                if let Some(h) = e.hover.as_mut().filter(|_| e.hover_gen == generation) {
+                    let doc = yaat_core::markdown::parse(&md);
+                    h.doc = Some((md, doc));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks the language server where the symbol at `at` is defined and goes
+    /// there: in this file, the caret moves; in another, it opens.
+    fn definition_at(&mut self, at: usize, cx: &mut Context<Self>) {
+        let path = self.buffer.read(cx).path.clone();
+        let Some(client) = Lsp::global(cx).and_then(|lsp| lsp.read(cx).client(&path)) else { return };
+        let encoding = client.encoding();
+        let position = yaat_lsp::to_position(&self.buffer.read(cx).buffer.text(), at, encoding);
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = client.definition(&path, position).await else { return };
+            let Some(target) = found.into_iter().next() else { return };
+            this.update(cx, |e, cx| {
+                if target.path == path {
+                    e.go_to_position(target.range.start, encoding, cx);
+                } else {
+                    cx.emit(EditorEvent::OpenAt { path: target.path, at: target.range.start, encoding });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Puts the caret at a language server's `at` and brings it into view.
+    pub fn go_to_position(&mut self, at: Position, encoding: Encoding, cx: &mut Context<Self>) {
+        let b = &self.buffer.read(cx).buffer;
+        let offset = yaat_lsp::to_offset(&b.text(), at, encoding);
+        self.edit.set_selections(b, vec![Selection::caret(offset)]);
+        self.reveal_caret(cx);
+        cx.notify();
+    }
+
+    /// The hover card, drawn over everything and kept inside the window.
+    fn render_hover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let h = self.hover.as_ref().filter(|h| !h.problems.is_empty() || h.doc.is_some())?;
+        let t = self.theme;
+        let problems = h.problems.iter().map(|(s, message)| {
+            div()
+                .flex()
+                .gap(px(space::S6))
+                .child(div().flex_none().mt(px(space::S6)).size(px(metrics::DOT)).rounded_full().bg(severity_color(&t, *s)))
+                .child(div().min_w_0().text_color(t.text).child(message.clone()))
+        });
+        let doc = h.doc.as_ref().map(|(src, doc)| {
+            md_view::render(&Markdown { src, doc, theme: t, size: fonts::CAPTION, reveal: None, id: "hover".into(), select: None }, cx)
+        });
+        let card = div()
+            .max_w(px(HOVER_W))
+            .p(px(space::S10))
+            .flex()
+            .flex_col()
+            .gap(px(space::S8))
+            .rounded(px(t.style.row_radius))
+            .bg(t.glass_raised)
+            .border(px(t.style.border_width))
+            .border_color(t.hairline)
+            .shadow(yaat_ui::components::shadows(&t, t.style.raised_shadow, yaat_ui::components::ShadowSize::Raised))
+            .font_family(t.style.font_ui)
+            .text_size(px(fonts::CAPTION))
+            .children(problems)
+            .when(!h.problems.is_empty() && doc.is_some(), |d| d.child(div().h(px(1.)).bg(t.hairline)))
+            .children(doc)
+            .with_animation(
+                "hover-card",
+                gpui::Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
+                |d, p| d.opacity(p),
+            );
+        Some(gpui::deferred(gpui::anchored().position(h.at + point(px(0.), px(HOVER_GAP))).snap_to_window().child(card)).with_priority(1))
     }
 
     /// The scrollbar's thumb length and how far it travels, while lines run
@@ -976,6 +1240,9 @@ impl Editor {
         }
         if !self.dragging || e.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
+            if e.pressed_button.is_none() {
+                self.hover_move(e.position, window, cx);
+            }
             return;
         }
         let at = self.offset_at(e.position, window, cx);
@@ -1207,6 +1474,7 @@ impl Render for Editor {
         // Text right of the gutter, clipped to it and moved by the sideways
         // scroll; the gutter stays put.
         let scrolled = |text: gpui::Div| div().flex_1().min_w_0().h_full().overflow_hidden().child(text.left(px(-offset_x)));
+        let problems = self.problems_by_line(cx);
         let mut widest = 0f32;
         let rows: Vec<gpui::Div> = (first..last)
             .map(|r| {
@@ -1277,8 +1545,23 @@ impl Render for Editor {
                         let inline = if whole { fx.inline.get(ix).cloned().unwrap_or_default() } else { Vec::new() };
                         // A selection that takes the line break shows half a space past the end.
                         let past_w = self.font_size * 0.3;
+                        // A line with problems: its number in the worst one's colour, each underlined.
+                        let line_problems = problems.get(ix).filter(|_| whole);
+                        let underlines = line_problems.into_iter().flat_map(|(_, all)| all).map(|(r, s)| {
+                            let (left, right) = (x(r.start), x(r.end));
+                            div()
+                                .absolute()
+                                .bottom(px(UNDERLINE_INSET))
+                                .h(px(UNDERLINE_H))
+                                .left(px(left))
+                                .w(px((right - left).max(UNDERLINE_H)))
+                                .bg(severity_color(&t, *s))
+                        });
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
-                            .child(gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }))
+                            .child(
+                                gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() })
+                                    .when_some(line_problems, |d, (worst, _)| d.text_color(severity_color(&t, *worst))),
+                            )
                             .child(scrolled(
                                 div()
                                     .relative()
@@ -1297,6 +1580,7 @@ impl Render for Editor {
                                         let right = right.max(left) + if past { past_w } else { 0. };
                                         div().absolute().top(px(0.)).bottom(px(0.)).left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
+                                    .children(underlines)
                                     .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
                             ))
                     }
@@ -1358,6 +1642,12 @@ impl Render for Editor {
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !*hovered {
+                            this.hide_hover(cx);
+                        }
+                    }))
+                    .children(self.render_hover(cx))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
                     // Records where the lines area is, for hit tests.

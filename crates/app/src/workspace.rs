@@ -33,8 +33,9 @@ use crate::{
     agent_view::{self, AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
     appearance::{self, ThemeChoice},
     buffers::FileBuffer,
-    editor::Editor,
+    editor::{Editor, EditorEvent},
     file_tree::{FileTreeEvent, FileTreeView},
+    lsp::Lsp,
     project_switcher::{self, ProjectSwitcher, SwitcherEvent},
     terminal_view::{TerminalView, TerminalViewEvent},
     terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
@@ -506,6 +507,7 @@ impl Workspace {
             .map(|(id, r)| (id, PaneAnim::new(r, r, 1.)))
             .collect();
         project_switcher::remember(&root);
+        Lsp::install(root.clone(), cx);
         let mut this = Self {
             root,
             switcher: None,
@@ -753,7 +755,15 @@ impl Workspace {
             }
             TabKind::File(relative) => {
                 let buffer = self.buffer_for(self.root.join(relative), cx);
-                Item::Editor(cx.new(|cx| Editor::new(buffer, theme, cx)))
+                let editor = cx.new(|cx| Editor::new(buffer, theme, cx));
+                // Go to definition in another file opens it there.
+                let sub = cx.subscribe(&editor, |this, _, event, cx| {
+                    if let EditorEvent::OpenAt { path, at, encoding } = event {
+                        this.open_file_at(path, *at, *encoding, cx);
+                    }
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::Editor(editor)
             }
             TabKind::Agent => {
                 let root = self.root.clone();
@@ -850,6 +860,19 @@ impl Workspace {
     pub(crate) fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) {
         let kind = self.file_tab_kind(path, None, cx);
         let tab = self.layout.open(kind);
+        self.focus_tab = Some(tab);
+        self.changed(cx);
+    }
+
+    /// Opens `path` in the text editor with the caret at a language server's
+    /// position (`path` may lie outside the project: a library's source).
+    fn open_file_at(&mut self, path: &Path, at: yaat_lsp::Position, encoding: yaat_lsp::Encoding, cx: &mut Context<Self>) {
+        let kind = self.file_tab_kind(path, Some(""), cx);
+        let tab = self.layout.open(kind.clone());
+        self.ensure_item(tab, &kind, cx);
+        if let Some(Item::Editor(editor)) = self.items.get(&tab) {
+            editor.update(cx, |e, cx| e.go_to_position(at, encoding, cx));
+        }
         self.focus_tab = Some(tab);
         self.changed(cx);
     }
@@ -1533,6 +1556,7 @@ impl Workspace {
     /// The open buffer of a file, loaded on first use and shared by its tabs.
     fn buffer_for(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Entity<FileBuffer> {
         let buffer = self.buffers.entry(path.clone()).or_insert_with(|| cx.new(|_| FileBuffer::load(&path))).clone();
+        sync_lsp(&path, &buffer, false, cx);
         self.watch_unsaved(path, &buffer, cx);
         buffer
     }
@@ -1546,6 +1570,9 @@ impl Workspace {
         let watched = path.clone();
         let sub = cx.observe(buffer, move |this, buffer, cx| {
             let target = if buffer.read(cx).buffer.is_dirty() { 1. } else { 0. };
+            // Written to disk: it was unsaved and is no longer.
+            let saved = target == 0. && this.unsaved.get(&watched).is_some_and(|g| g.target == 1.);
+            sync_lsp(&watched, &buffer, saved, cx);
             let Some(g) = this.unsaved.get_mut(&watched) else { return };
             if g.target == target {
                 return;
@@ -2635,6 +2662,13 @@ impl Render for Workspace {
             .children(self.render_menus(cx))
             .children(self.switcher.as_ref().map(|(switcher, _)| switcher.clone()))
     }
+}
+
+/// Tells the language servers what `path`'s buffer holds now.
+fn sync_lsp(path: &Path, buffer: &Entity<FileBuffer>, saved: bool, cx: &mut App) {
+    let Some(lsp) = Lsp::global(cx) else { return };
+    let version = buffer.read(cx).buffer.version();
+    lsp.update(cx, |lsp, cx| lsp.sync(path, version, |cx| buffer.read(cx).buffer.text(), saved, cx));
 }
 
 /// Layouts are saved per project under `$XDG_STATE_HOME/yaat/layouts`,

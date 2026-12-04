@@ -229,7 +229,7 @@ impl Client {
                 let result = match message.get("error") {
                     // Cancelled, or asked while the server was still busy
                     // (indexing): no answer yet, not a failure.
-                    Some(e) if matches!(e["code"].as_i64(), Some(-32800 | -32801 | -32802)) => Ok(Value::Null),
+                    Some(e) if matches!(e["code"].as_i64(), Some(-32802..=-32800)) => Ok(Value::Null),
                     Some(e) => Err(e["message"].as_str().unwrap_or("error").to_string()),
                     None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
                 };
