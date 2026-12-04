@@ -36,6 +36,7 @@ use crate::{
     editor::Editor,
     file_tree::{FileTreeEvent, FileTreeView},
     terminal_view::{TerminalView, TerminalViewEvent},
+    terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     registry::{self, Module, Registry, RunCommand},
     sessions_view::{OpenAgent, SessionsEvent, SessionsView},
@@ -304,6 +305,7 @@ enum Item {
     Agent(Entity<AgentView>),
     Sessions(Entity<SessionsView>),
     Terminal(Entity<TerminalView>),
+    Terminals(Entity<TerminalsView>),
     Viewer(AnyView),
 }
 
@@ -315,6 +317,7 @@ impl Item {
             Item::Agent(e) => e.clone().into(),
             Item::Sessions(e) => e.clone().into(),
             Item::Terminal(e) => e.clone().into(),
+            Item::Terminals(e) => e.clone().into(),
             Item::Viewer(v) => v.clone(),
         }
     }
@@ -580,6 +583,7 @@ impl Workspace {
                 TabKind::Agent => "agent",
                 TabKind::Agents => "agents",
                 TabKind::Terminal => "terminal",
+                TabKind::Terminals => "terminals",
                 TabKind::Viewer { .. } => "viewer",
             };
             keys.set("tab.kind", kind);
@@ -767,6 +771,18 @@ impl Workspace {
                 self.subscriptions.insert(tab, sub);
                 Item::Terminal(view)
             }
+            TabKind::Terminals => {
+                let view = cx.new(|_| TerminalsView::new(theme));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    TerminalsEvent::Focus(tab) => {
+                        this.focus_tab = Some(*tab);
+                        this.activate_tab(*tab, cx);
+                    }
+                    TerminalsEvent::New => this.new_terminal(cx),
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::Terminals(view)
+            }
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
                 let (weak, full) = (workspace.clone(), self.root.join(path));
@@ -932,11 +948,16 @@ impl Workspace {
 
     /// The strip of view icons at the window's left edge.
     fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Lucide `folder` and `bot` (ISC).
+        // Lucide `folder`, `bot` and `square-terminal` (ISC).
         const FILES: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"#;
         const AGENTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
+        const TERMINALS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>"#;
         let t = self.theme;
-        let icons = [("activity-files", FILES, TabKind::FileTree), ("activity-agents", AGENTS, TabKind::Agents)];
+        let icons = [
+            ("activity-files", FILES, TabKind::FileTree),
+            ("activity-agents", AGENTS, TabKind::Agents),
+            ("activity-terminals", TERMINALS, TabKind::Terminals),
+        ];
         let (gap, pad) = (t.style.panel_gap, t.activity_pad());
         div()
             .pl(px(pad))
@@ -1176,6 +1197,7 @@ impl Workspace {
             TabKind::Agents => "Agents".into(),
             // A shell may title its tab (the running command, the folder).
             TabKind::Terminal => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Terminal".into()),
+            TabKind::Terminals => "Terminals".into(),
             // A viewer names its tab; until then, the file name.
             TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
                 path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()
@@ -2448,11 +2470,15 @@ impl Render for Workspace {
                 self.ensure_item(tab, &shown.tabs[&tab], cx);
             }
         }
-        if let Some(tab) = self.focus_tab.take()
-            && let Some(Item::Editor(editor)) = self.items.get(&tab)
-        {
-            let focus = editor.read(cx).focus_handle();
-            window.focus(&focus, cx);
+        if let Some(tab) = self.focus_tab.take() {
+            let focus = match self.items.get(&tab) {
+                Some(Item::Editor(editor)) => Some(editor.read(cx).focus_handle()),
+                Some(Item::Terminal(view)) => Some(view.read(cx).focus_handle()),
+                _ => None,
+            };
+            if let Some(focus) = focus {
+                window.focus(&focus, cx);
+            }
         }
         if let Some(tab) = self.focus_agent.take()
             && let Some(Item::Agent(view)) = self.items.get(&tab)
@@ -2481,10 +2507,27 @@ impl Render for Workspace {
                 },
             })
             .collect();
+        let terminals: Vec<OpenTerminal> = shown
+            .tabs
+            .iter()
+            .filter(|(_, k)| **k == TabKind::Terminal)
+            .map(|(&tab, kind)| OpenTerminal {
+                tab,
+                title: self.tab_title(tab, kind),
+                place: match shown.pane_of(tab).and_then(|p| shown.dock_of(p)) {
+                    Some(DockSide::Left) => "left",
+                    Some(DockSide::Right) => "right",
+                    Some(DockSide::Bottom) => "bottom",
+                    None => "editor",
+                }
+                .into(),
+            })
+            .collect();
         for item in self.items.values() {
             match item {
                 Item::Tree(tree) => tree.update(cx, |tree, cx| tree.set_selected(active_file.clone(), cx)),
                 Item::Sessions(view) => view.update(cx, |view, cx| view.set_open(agents.clone(), cx)),
+                Item::Terminals(view) => view.update(cx, |view, cx| view.set_open(terminals.clone(), cx)),
                 _ => {}
             }
         }
