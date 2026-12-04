@@ -51,6 +51,8 @@ pub enum MenuTarget {
     /// A file's text, in the tab shown.
     Editor(TabId),
     Entry { path: PathBuf, is_dir: bool },
+    /// A project or a folder of them in the Projects panel.
+    Project { path: PathBuf, is_project: bool },
     /// Selectable text (an agent transcript, a Markdown preview), in the tab shown.
     Text(TabId),
     /// A status bar item, by the menu it opens; it acts on the file shown.
@@ -65,6 +67,7 @@ impl MenuTarget {
             MenuTarget::Strip(_) => "pane.strip",
             MenuTarget::Editor(_) => "editor",
             MenuTarget::Entry { .. } => "file_tree.entry",
+            MenuTarget::Project { .. } => "projects.entry",
             MenuTarget::Text(_) => "text",
             MenuTarget::Status(menu) => menu,
         }

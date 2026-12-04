@@ -50,6 +50,8 @@ use crate::{
 const HOVER_DELAY: Duration = Duration::from_millis(450);
 /// The hover card's widest, and its gap below the pointer.
 const HOVER_W: f32 = 520.;
+/// Go to line's field, over the file's top right.
+const GO_TO_W: f32 = 280.;
 const HOVER_GAP: f32 = 14.;
 /// A problem's underline: its thickness, and how far above the row's bottom.
 const UNDERLINE_H: f32 = 1.5;
@@ -2089,7 +2091,7 @@ impl Render for Editor {
                             .absolute()
                             .top(px(space::S8))
                             .right(px(space::S16))
-                            .w(px(280.))
+                            .w(px(GO_TO_W))
                             .flex()
                             .items_center()
                             .gap(px(space::S8))

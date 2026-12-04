@@ -614,6 +614,9 @@ impl Workspace {
                 keys.set("resource.ext", ext.to_string_lossy().into_owned());
             }
         }
+        if let Some(menus::MenuTarget::Project { path, is_project }) = &self.menus.target {
+            keys.set("project.path", path.display().to_string()).set("project.is_project", *is_project);
+        }
         for (side, name) in [(DockSide::Left, "left"), (DockSide::Right, "right"), (DockSide::Bottom, "bottom")] {
             keys.set(format!("dock.{name}.visible"), l.dock_visible(side));
         }
@@ -736,6 +739,34 @@ impl Workspace {
             .children(left)
             .child(div().flex_1())
             .children(right)
+    }
+
+    /// Opens the project at `path` in a new window, or in this one in place
+    /// of this project, whose layout is saved first.
+    fn open_project(&mut self, path: &Path, new_window: bool, cx: &mut Context<Self>) {
+        if new_window {
+            project_switcher::open_in_new_window(path);
+        } else if path != self.root {
+            save_layout(&self.root, &self.layout);
+            self.switch_to = Some(path.to_path_buf());
+            cx.notify();
+        }
+    }
+
+    /// The Projects panel's menu: its project or folder.
+    pub fn open_target_project(&mut self, new_window: bool, cx: &mut Context<Self>) {
+        if let Some(menus::MenuTarget::Project { path, .. }) = self.menus.target.clone() {
+            self.open_project(&path, new_window, cx);
+        }
+    }
+
+    /// Searches the project folders again.
+    pub fn refresh_projects(&mut self, cx: &mut Context<Self>) {
+        for item in self.items.values() {
+            if let Item::Projects(view) = item {
+                view.update(cx, |view, cx| view.scan(cx));
+            }
+        }
     }
 
     /// Ctrl Alt P: shows the Projects panel and focuses its filter.
@@ -864,10 +895,10 @@ impl Workspace {
                 let sub = cx.subscribe(&view, |this, _, event, cx| match event {
                     // The project chosen opens in this window in place of
                     // this one, whose layout is saved first.
-                    ProjectsEvent::Open(path) => {
-                        save_layout(&this.root, &this.layout);
-                        this.switch_to = Some(path.clone());
-                        cx.notify();
+                    ProjectsEvent::Open { path, new_window } => this.open_project(path, *new_window, cx),
+                    ProjectsEvent::ContextMenu { path, is_project, position } => {
+                        let target = menus::MenuTarget::Project { path: path.clone(), is_project: *is_project };
+                        this.open_context_menu(target, *position, cx);
                     }
                     ProjectsEvent::Dismiss => {
                         this.refocus = true;
@@ -1276,7 +1307,7 @@ impl Workspace {
         match &self.menus.target {
             Some(menus::MenuTarget::Tab(tab) | menus::MenuTarget::Editor(tab) | menus::MenuTarget::Text(tab)) => Some(*tab),
             Some(menus::MenuTarget::Strip(pane)) => self.layout.panes.get(pane)?.active_tab(),
-            Some(menus::MenuTarget::Entry { .. }) => None,
+            Some(menus::MenuTarget::Entry { .. } | menus::MenuTarget::Project { .. }) => None,
             Some(menus::MenuTarget::Status(_)) | None => self.layout.panes[&self.layout.active_center].active_tab(),
         }
     }
@@ -1296,8 +1327,10 @@ impl Workspace {
     /// The file or folder a command acts on, and whether it is a folder: the
     /// right-clicked tree entry, else the target tab's file.
     fn target_path(&self) -> Option<(PathBuf, bool)> {
-        if let Some(menus::MenuTarget::Entry { path, is_dir }) = &self.menus.target {
-            return Some((path.clone(), *is_dir));
+        match &self.menus.target {
+            Some(menus::MenuTarget::Entry { path, is_dir }) => return Some((path.clone(), *is_dir)),
+            Some(menus::MenuTarget::Project { path, .. }) => return Some((path.clone(), true)),
+            _ => {}
         }
         let relative = self.layout.tabs.get(&self.target_tab()?)?.file()?;
         Some((self.root.join(relative), false))
@@ -1919,8 +1952,12 @@ impl Workspace {
         moving
     }
 
-    fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        // Each project's own colour, so windows tell apart at a glance.
+        let tint = registry::settings::<project_switcher::ProjectsSettings>(cx, None)
+            .title_bar_tint
+            .then(|| project_switcher::title_tint(&self.root, t.is_dark, window.is_window_active()));
         let title = match self.active_file() {
             Some(path) => path.strip_prefix(&self.root).unwrap_or(&path).display().to_string(),
             None => "Yaat".to_string(),
@@ -1936,6 +1973,7 @@ impl Workspace {
             .gap(px(metrics::GAP))
             // Flush, a `panel_border` wide rule parts the bar from the panels below.
             .when(t.style.flush(), |d| d.border_b(px(t.style.panel_border)).border_color(t.hairline))
+            .when_some(tint, |d, (bg, _)| d.bg(bg))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(div().size(px(DOT)).rounded_full().bg(t.accent))
             .child(self.render_menu_bar(cx))
@@ -1945,7 +1983,7 @@ impl Workspace {
                     .font_family(t.style.font_display)
                     .text_size(px(fonts::BODY))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text_muted),
+                    .text_color(tint.map_or(t.text_muted, |(_, fg)| fg)),
             )
             .child(div().flex_1())
             .children(cx.try_global::<AccountLimits>().map(|AccountLimits(l)| {
@@ -2731,7 +2769,7 @@ impl Render for Workspace {
             .text_color(t.text)
             .font_family(t.style.font_ui)
             .line_height(relative(1.4))
-            .child(self.render_titlebar(cx))
+            .child(self.render_titlebar(window, cx))
             .child(div().flex_1().min_h_0().flex().child(self.render_activity_bar(cx)).child(
                 div()
                     .id("main")
