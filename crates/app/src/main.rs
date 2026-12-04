@@ -15,6 +15,7 @@ mod settings;
 mod settings_view;
 mod markdown;
 mod markdown_view;
+mod project_switcher;
 mod terminal_view;
 mod terminals_view;
 mod text_select;
@@ -69,7 +70,7 @@ fn main() {
         }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &settings_view::SettingsModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &settings_view::SettingsModule, &project_switcher::ProjectsModule],
             settings::user_path().as_deref(),
             cx,
         );

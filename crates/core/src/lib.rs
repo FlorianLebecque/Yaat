@@ -5,6 +5,7 @@ pub mod editing;
 pub mod fresh;
 pub mod markdown;
 pub mod project;
+pub mod projects;
 pub mod review;
 pub mod settings;
 pub mod syntax;

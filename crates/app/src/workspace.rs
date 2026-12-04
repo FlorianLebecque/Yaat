@@ -35,6 +35,7 @@ use crate::{
     buffers::FileBuffer,
     editor::Editor,
     file_tree::{FileTreeEvent, FileTreeView},
+    project_switcher::{self, ProjectSwitcher, SwitcherEvent},
     terminal_view::{TerminalView, TerminalViewEvent},
     terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
@@ -422,6 +423,8 @@ const FLASH_TAU: f32 = 0.22;
 
 pub struct Workspace {
     root: PathBuf,
+    /// The project switcher, while open.
+    switcher: Option<(Entity<ProjectSwitcher>, Subscription)>,
     layout: Layout,
     /// Views of tabs shown so far. A moved tab keeps its view, so its state
     /// (scroll, agent session) survives the move.
@@ -502,8 +505,10 @@ impl Workspace {
             .flat_map(|region| layout.pane_rects(region))
             .map(|(id, r)| (id, PaneAnim::new(r, r, 1.)))
             .collect();
+        project_switcher::remember(&root);
         let mut this = Self {
             root,
+            switcher: None,
             layout,
             items: HashMap::new(),
             tab_titles: HashMap::new(),
@@ -673,6 +678,34 @@ impl Workspace {
         let tab = self.layout.open(kind);
         self.focus_tab = Some(tab);
         self.changed(cx);
+    }
+
+    /// Opens the project switcher. The project chosen opens in this window
+    /// in place of this one, whose layout is saved first.
+    pub fn open_project_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switcher.is_some() {
+            return;
+        }
+        let current = self.root.clone();
+        let switcher = cx.new(|cx| ProjectSwitcher::new(current, window, cx));
+        let subscription = cx.subscribe_in(&switcher, window, |this, _, event, window, cx| match event {
+            SwitcherEvent::Dismiss => {
+                this.switcher = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+            SwitcherEvent::Open(path) => {
+                save_layout(&this.root, &this.layout);
+                this.switcher = None;
+                let path = path.clone();
+                // Not while this workspace is being updated: once it is done.
+                window.defer(cx, move |window, cx| {
+                    window.replace_root(cx, |window, cx| Workspace::new(path, window, cx));
+                });
+            }
+        });
+        self.switcher = Some((switcher, subscription));
+        cx.notify();
     }
 
     /// Redraws and saves the layout once changes pause.
@@ -2600,6 +2633,7 @@ impl Render for Workspace {
                     .children(self.render_ghost()),
             ))
             .children(self.render_menus(cx))
+            .children(self.switcher.as_ref().map(|(switcher, _)| switcher.clone()))
     }
 }
 
