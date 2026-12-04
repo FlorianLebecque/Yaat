@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    agent_graph,
+    agent_graph, ask,
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
     registry::{self, Module, Registry},
@@ -311,8 +311,9 @@ enum EntryKind {
     /// `always`: the rules "Always" saves, joined; empty when none is offered.
     Permission { request_id: String, tool: SharedString, summary: SharedString, always: SharedString, state: PermState },
     /// Claude's AskUserQuestion: answered by allowing the call with `answers` added to `input`.
+    /// `others`: each question's "Other" field, while picked.
     /// `state`: Pending, Allowed (answered), Denied or Withdrawn.
-    Questions { request_id: String, input: Value, questions: Vec<Question>, state: PermState },
+    Questions { request_id: String, input: Value, questions: Vec<ask::Question>, others: Vec<Option<OtherField>>, state: PermState },
     Edit { path: SharedString, added: usize, removed: usize },
     Notice(SharedString),
 }
@@ -340,44 +341,11 @@ struct Task {
     output: Option<String>,
 }
 
-struct Question {
-    question: SharedString,
-    header: SharedString,
-    multi: bool,
-    /// Label and description.
-    options: Vec<(SharedString, SharedString)>,
-    picked: Vec<bool>,
-    /// The free-text answer, while "Other" is picked.
-    other: Option<(Entity<Editor>, Subscription)>,
-}
-
-impl Question {
-    fn parse(q: &Value) -> Self {
-        let s = |v: &Value| SharedString::from(v.as_str().unwrap_or_default().to_string());
-        let options: Vec<_> = q["options"].as_array().into_iter().flatten().map(|o| (s(&o["label"]), s(&o["description"]))).collect();
-        Self {
-            question: s(&q["question"]),
-            header: s(&q["header"]),
-            multi: q["multiSelect"].as_bool().unwrap_or(false),
-            picked: vec![false; options.len()],
-            options,
-            other: None,
-        }
-    }
-
-    /// The answer as Claude Code expects it: the picked labels (and the
-    /// "Other" text) joined by ", "; `None` while nothing is chosen.
-    fn answer(&self, cx: &App) -> Option<String> {
-        let mut parts: Vec<String> =
-            self.options.iter().zip(&self.picked).filter(|(_, p)| **p).map(|((l, _), _)| l.to_string()).collect();
-        if let Some((editor, _)) = &self.other {
-            let text = editor.read(cx).text(cx).trim().to_string();
-            if !text.is_empty() {
-                parts.push(text);
-            }
-        }
-        (!parts.is_empty()).then(|| parts.join(", "))
-    }
+/// A question's free-text answer: its field, whose text is copied into the
+/// question as it changes, and its subscriptions.
+struct OtherField {
+    editor: Entity<Editor>,
+    _subs: [Subscription; 2],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -777,21 +745,21 @@ impl AgentView {
         cx.notify();
     }
 
-    fn questions_mut(&mut self, ix: usize) -> Option<&mut Vec<Question>> {
+    /// A pending AskUserQuestion: its questions and their "Other" fields.
+    fn questions_mut(&mut self, ix: usize) -> Option<(&mut Vec<ask::Question>, &mut Vec<Option<OtherField>>)> {
         match &mut self.entries[ix].kind {
-            EntryKind::Questions { questions, state: PermState::Pending, .. } => Some(questions),
+            EntryKind::Questions { questions, others, state: PermState::Pending, .. } => Some((questions, others)),
             _ => None,
         }
     }
 
     /// Picks an option: the only one for a single choice, toggled for a multi.
     fn pick(&mut self, ix: usize, q: usize, opt: usize, cx: &mut Context<Self>) {
-        let Some(q) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) else { return };
-        if q.multi {
-            q.picked[opt] = !q.picked[opt];
-        } else {
-            q.picked.iter_mut().enumerate().for_each(|(i, p)| *p = i == opt);
-            q.other = None;
+        let Some((questions, others)) = self.questions_mut(ix) else { return };
+        let Some(question) = questions.get_mut(q) else { return };
+        question.pick(opt);
+        if question.other.is_none() {
+            others[q] = None;
         }
         cx.notify();
     }
@@ -799,39 +767,40 @@ impl AgentView {
     /// "Other": a text field for a free answer, focused; picking it again drops it.
     fn toggle_other(&mut self, ix: usize, q: usize, window: &mut Window, cx: &mut Context<Self>) {
         let theme = self.theme;
-        let Some(question) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) else { return };
-        if question.other.take().is_some() {
+        let Some((questions, others)) = self.questions_mut(ix) else { return };
+        let Some(question) = questions.get_mut(q) else { return };
+        if !question.toggle_other() {
+            others[q] = None;
             cx.notify();
             return;
         }
-        if !question.multi {
-            question.picked.iter_mut().for_each(|p| *p = false);
-        }
         let editor = cx.new(|cx| Editor::new_prompt(theme, cx));
-        let sub = cx.subscribe(&editor, move |this, _, event, cx| {
+        let submit = cx.subscribe(&editor, move |this, _, event, cx| {
             if let EditorEvent::Submit = event {
                 this.send_answers(ix, cx);
             }
         });
+        // The text goes into the question as it is typed, so the card knows when it is complete.
+        let typed = cx.observe(&editor, move |this, editor, cx| {
+            let text = editor.read(cx).text(cx);
+            if let Some(other) = this.questions_mut(ix).and_then(|(qs, _)| qs.get_mut(q)).and_then(|q| q.other.as_mut())
+                && *other != text
+            {
+                *other = text;
+                cx.notify();
+            }
+        });
         window.focus(&editor.read(cx).focus_handle(), cx);
-        if let Some(question) = self.questions_mut(ix).and_then(|qs| qs.get_mut(q)) {
-            question.other = Some((editor, sub));
+        if let Some((_, others)) = self.questions_mut(ix) {
+            others[q] = Some(OtherField { editor, _subs: [submit, typed] });
         }
         cx.notify();
     }
 
     /// Sends the answers once every question has one.
     fn send_answers(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let EntryKind::Questions { request_id, input, questions, state: PermState::Pending } = &self.entries[ix].kind else { return };
-        let Some(answers) = questions
-            .iter()
-            .map(|q| Some((q.question.to_string(), Value::String(q.answer(cx)?))))
-            .collect::<Option<serde_json::Map<_, _>>>()
-        else {
-            return;
-        };
-        let mut input = input.clone();
-        input["answers"] = Value::Object(answers);
+        let EntryKind::Questions { request_id, input, questions, state: PermState::Pending, .. } = &self.entries[ix].kind else { return };
+        let Some(input) = ask::answered(input, questions) else { return };
         let request_id = request_id.clone();
         let Some(session) = &self.session else { return };
         if session.respond_permission(&request_id, PermissionDecision::Allow { updated_input: Some(input), always: false }).is_ok()
@@ -1263,10 +1232,11 @@ impl AgentView {
                 }
             }
             AgentEvent::PermissionRequest(p) if p.tool_name == "AskUserQuestion" => {
-                let questions = p.input["questions"].as_array().into_iter().flatten().map(Question::parse).collect();
+                let questions = ask::parse(&p.input);
+                let others = questions.iter().map(|_| None).collect();
                 let ix = self.push(
                     p.agent_id.clone(),
-                    EntryKind::Questions { request_id: p.request_id.clone(), input: p.input, questions, state: PermState::Pending },
+                    EntryKind::Questions { request_id: p.request_id.clone(), input: p.input, questions, others, state: PermState::Pending },
                 );
                 self.permissions.insert(p.request_id, ix);
             }
@@ -1718,9 +1688,9 @@ impl AgentView {
                 .child(div().flex_1())
                 .child(div().text_color(t.text_muted).child(format!("+{added} −{removed}")))
                 .into_any_element(),
-            EntryKind::Questions { questions, state, .. } => {
+            EntryKind::Questions { questions, others, state, .. } => {
                 let pending = *state == PermState::Pending;
-                let complete = questions.iter().all(|q| q.answer(cx).is_some());
+                let complete = questions.iter().all(|q| q.answer().is_some());
                 let chip = |id: SharedString, picked: bool| {
                     div()
                         .id(id)
@@ -1751,14 +1721,14 @@ impl AgentView {
                     .border_1()
                     .border_color(if pending { t.accent_fill_strong } else { t.hairline })
                     .text_size(px(fonts::SECONDARY))
-                    .children(questions.iter().enumerate().map(|(qi, q)| {
+                    .children(questions.iter().zip(others).enumerate().map(|(qi, (q, other))| {
                         let title = div()
                             .flex()
                             .gap(px(space::S6))
                             .child(div().text_color(t.text_faint).child(q.header.clone()))
                             .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(q.question.clone()));
                         if !pending {
-                            let answer = q.answer(cx).unwrap_or_else(|| "–".into());
+                            let answer = q.answer().unwrap_or_else(|| "–".into());
                             return div().flex().flex_col().gap(px(space::S2)).child(title).child(div().text_color(t.text_muted).child(answer));
                         }
                         let options = q.options.iter().enumerate().map(|(oi, (label, description))| {
@@ -1786,7 +1756,7 @@ impl AgentView {
                                             .on_click(cx.listener(move |this, _, window, cx| this.toggle_other(ix, qi, window, cx))),
                                     ),
                             )
-                            .when_some(q.other.as_ref(), |d, (editor, _)| {
+                            .when_some(other.as_ref(), |d, OtherField { editor, .. }| {
                                 d.child(
                                     div()
                                         .px(px(metrics::GAP))
