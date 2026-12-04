@@ -11,11 +11,7 @@ use scroll_agent::claude::history::{self, StoredSession};
 use scroll_ui::{
     Theme,
     components::{PLUS_ICON, ScrollArea, icon_button},
-    theme::{
-        fonts,
-        metrics::{self, ROW_H},
-        space,
-    },
+    theme::{fonts, metrics, space},
 };
 
 use crate::layout::TabId;
@@ -46,7 +42,7 @@ impl EventEmitter<SessionsEvent> for SessionsView {}
 
 impl SessionsView {
     pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
-        let mut view = Self { root, open: Vec::new(), stored: Vec::new(), scroll: ScrollArea::new(ROW_H), theme };
+        let mut view = Self { root, open: Vec::new(), stored: Vec::new(), scroll: ScrollArea::new(theme.style.row_h), theme };
         view.reload(cx);
         view
     }
@@ -75,10 +71,10 @@ impl SessionsView {
 
     fn header(&self, label: &'static str) -> gpui::Div {
         div()
-            .h(px(ROW_H))
+            .h(px(self.theme.style.row_h))
             .pl(px(metrics::GAP))
             // A button's edge lines up with the rows' hover fill.
-            .pr(px(metrics::ROW_INSET))
+            .pr(px(self.theme.style.row_inset))
             .flex()
             .justify_between()
             .items_center()
@@ -91,10 +87,10 @@ impl SessionsView {
         let t = self.theme;
         div()
             .id(id)
-            .h(px(ROW_H))
-            .mx(px(metrics::ROW_INSET))
-            .px(px(metrics::GAP - metrics::ROW_INSET))
-            .rounded(px(metrics::ROW_RADIUS))
+            .h(px(t.style.row_h))
+            .mx(px(t.style.row_inset))
+            .px(px(metrics::GAP - t.style.row_inset))
+            .rounded(px(t.style.row_radius))
             .flex()
             .items_center()
             .gap(px(space::S8))
@@ -138,11 +134,11 @@ impl Render for SessionsView {
                 "sessions",
                 window,
                 div()
-                    .py(px(metrics::ROW_INSET))
+                    .py(px(self.theme.style.row_inset))
                     .flex()
                     .flex_col()
                     .child(self.header("Open").child(
-                        icon_button(&self.theme, "new-agent", PLUS_ICON, metrics::ICON_BUTTON_SMALL, false)
+                        icon_button(&self.theme, "new-agent", PLUS_ICON, self.theme.style.icon_button_small(), false)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionsEvent::New))),
                     ))
                     .children(open)
@@ -157,7 +153,7 @@ impl Render for SessionsView {
                 cx.notify();
             }))
             .size_full()
-            .font_family(fonts::UI)
+            .font_family(self.theme.style.font_ui)
             .text_size(px(fonts::BODY))
     }
 }
