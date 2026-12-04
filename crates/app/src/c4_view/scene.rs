@@ -4,6 +4,7 @@
 
 use gpui::{BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, Window, point, px, quad, size};
 use scroll_c4::{layout::Rect, parse::Style};
+use scroll_ui::Theme;
 
 use crate::graph_paint::{self, Stroke};
 
@@ -46,26 +47,27 @@ fn parse_hex(s: &str) -> Option<u32> {
 }
 
 /// A LikeC4 colour name (or a `color name #hex` from the specification, or
-/// a hex value) as a soft pastel that sits with Scroll's accent; `primary`
-/// is the accent itself.
-pub fn color(name: Option<&str>, custom: &[(String, String)], default: &str) -> Hsla {
+/// a hex value, which win as given) in the theme's palette: `primary` is the
+/// accent, the hues are the syntax colours nearest them, the greys the
+/// theme's quiet tones, so a diagram reads in every theme and mode.
+pub fn color(theme: &Theme, name: Option<&str>, custom: &[(String, String)], default: &str) -> Hsla {
     let name = name.unwrap_or(default);
     if let Some(hex) = custom.iter().find(|(n, _)| n == name).and_then(|(_, v)| parse_hex(v)).or_else(|| parse_hex(name)) {
         return rgb(hex, 1.);
     }
-    let hex = match name {
-        "primary" => 0xb4c5ff,
-        "blue" => 0x8fb4ff,
-        "secondary" | "sky" => 0x8fd3ff,
-        "indigo" => 0xa9a6ff,
-        "green" => 0x9fd98c,
-        "amber" => 0xe6c07b,
-        "red" => 0xf29e9e,
-        "slate" => 0x94a3b8,
-        "muted" => 0x8a909b,
-        _ => 0xa2a8b2, // gray, and names Scroll does not know
-    };
-    rgb(hex, 1.)
+    let s = &theme.syntax;
+    match name {
+        "primary" => theme.accent,
+        "blue" => s.function,
+        "secondary" | "sky" => s.r#type,
+        "indigo" => s.keyword,
+        "green" => s.string,
+        "amber" => s.attribute,
+        "red" => s.r#macro,
+        "slate" => s.property,
+        "muted" => s.punctuation,
+        _ => theme.text_muted, // gray, and names Scroll does not know
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,9 +307,17 @@ mod tests {
     #[test]
     fn colours_from_names_specification_and_hex() {
         let custom = vec![("brand".to_string(), "#ff0000".to_string())];
-        assert_eq!(color(Some("brand"), &custom, "primary"), rgb(0xff0000, 1.));
-        assert_eq!(color(Some("#0f0"), &[], "primary"), rgb(0x00ff00, 1.));
-        assert_eq!(color(None, &[], "primary"), rgb(0xb4c5ff, 1.));
-        assert_eq!(color(Some("nonsense"), &[], "primary"), rgb(0xa2a8b2, 1.));
+        for t in [Theme::glass(true), Theme::glass(false), Theme::solid(true), Theme::solid(false)] {
+            // Hex values, named in the specification or inline, win as given.
+            assert_eq!(color(&t, Some("brand"), &custom, "primary"), rgb(0xff0000, 1.));
+            assert_eq!(color(&t, Some("#0f0"), &[], "primary"), rgb(0x00ff00, 1.));
+            // Names take the theme's colours.
+            assert_eq!(color(&t, None, &[], "primary"), t.accent);
+            assert_eq!(color(&t, Some("green"), &[], "primary"), t.syntax.string);
+            assert_eq!(color(&t, Some("red"), &[], "primary"), t.syntax.r#macro);
+            assert_eq!(color(&t, Some("nonsense"), &[], "primary"), t.text_muted);
+        }
+        // Light mode is not dark mode's pastels.
+        assert_ne!(color(&Theme::glass(false), Some("blue"), &[], "primary"), color(&Theme::glass(true), Some("blue"), &[], "primary"));
     }
 }

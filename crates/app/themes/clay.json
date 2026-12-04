@@ -1,0 +1,145 @@
+// Clay: Claymorphism. Soft pastel surfaces, moulded shadows. Ported from ORMI apps/web/themes/clay.css.
+{
+  "extends": "solid",
+  "style": {
+    "panel_gap": 16,  // --frame-gutter 16px
+    "panel_radius": 20,  // --panel-radius 1.25rem
+    "raised_radius": 16,  // --radius 1rem
+    "row_inset": 6,  // a little more than --tabstrip-inset so rows stay concentric at a soft radius
+    "row_radius": 14,  // concentric: panel_radius - row_inset (fully round ends at row_h 28)
+    "small_radius": 6,  // --radius-pill is a full pill; ~radius/3 here
+    "row_h": 28,  // soft, roomy rows
+    "panel_border": 0,  // --panel-border-width 0: shaped by shadow, not outlined
+    "border_width": 0,  // --surface-border-color and --field-border-color are transparent
+    "panel_shadow": "soft",  // --panel-elevation: a lifted drop in --clay-drop
+    "raised_shadow": "soft"  // --elevation-overlay = --elevation-lg
+  },
+  "dark": {
+    // --background
+    "backdrop": "oklch(0.225 0.028 285)",
+    // --card: the clay panel
+    "editor": "oklch(0.265 0.032 285)",
+    // --sidebar: between card and page (the tab strip, card 45% into page, is close to it)
+    "glass": "oklch(0.245 0.03 285)",
+    "glass_raised": "oklch(0.285 0.034 285)",
+    // --muted
+    "card": "oklch(0.3 0.03 285)",
+    // --accent: a pink wash
+    "card_hover": "oklch(0.35 0.06 340)",
+    // --border
+    "hairline": "oklch(0.33 0.03 285)",
+    "highlight": "oklch(1 0 0 / 0)",
+    "text": "oklch(0.93 0.015 285)",
+    "text_muted": "oklch(0.73 0.03 285)",
+    // designed: a step below --muted-foreground
+    "text_faint": "oklch(0.62 0.03 285)",
+    // --primary: violet
+    "accent": "oklch(0.74 0.13 288)",
+    "accent_fill": "oklch(0.74 0.13 288 / 0.14)",
+    "accent_fill_strong": "oklch(0.74 0.13 288 / 0.24)",
+    // --warning-text
+    "warning": "oklch(0.82 0.16 82)",
+    // --clay-drop
+    "shadow": "oklch(0.08 0.02 285 / 0.6)",
+    // agent: peach, after --chart-4
+    "origin": { "user": "oklch(0.74 0.13 288)", "agent": "oklch(0.8 0.11 55)", "system": "oklch(0.93 0.015 285 / 0.7)" },
+    // designed: soft pastels from the chart hues (violet, mint, pink, butter, sky) and peach
+    "syntax": {
+      "keyword": "oklch(0.76 0.13 290)",
+      "function": "oklch(0.78 0.1 240)",
+      "type": "oklch(0.8 0.09 195)",
+      "string": "oklch(0.8 0.11 160)",
+      "constant": "oklch(0.8 0.11 55)",
+      "comment": "oklch(0.6 0.035 285)",
+      "macro": "oklch(0.76 0.13 345)",
+      "attribute": "oklch(0.76 0.1 320)",
+      "property": "oklch(0.86 0.05 270)",
+      "punctuation": "oklch(0.7 0.03 285)",
+      "escape": "oklch(0.84 0.12 85)",
+      "module": "oklch(0.78 0.08 215)",
+      "builtin_variable": "oklch(0.76 0.12 15)",
+      "parameter": "oklch(0.84 0.07 310)"
+    },
+    // designed: pastel versions of the ANSI hues
+    "ansi": [
+      "oklch(0.33 0.03 285)", // black
+      "oklch(0.7 0.14 20)", // red
+      "oklch(0.78 0.12 160)", // green
+      "oklch(0.84 0.12 85)", // yellow
+      "oklch(0.72 0.12 245)", // blue
+      "oklch(0.74 0.13 330)", // magenta
+      "oklch(0.78 0.1 200)", // cyan
+      "oklch(0.88 0.015 285)", // white
+      "oklch(0.5 0.03 285)", // bright black
+      "oklch(0.76 0.14 20)", // bright red
+      "oklch(0.84 0.12 160)", // bright green
+      "oklch(0.9 0.12 85)", // bright yellow
+      "oklch(0.79 0.12 245)", // bright blue
+      "oklch(0.8 0.13 330)", // bright magenta
+      "oklch(0.84 0.1 200)", // bright cyan
+      "oklch(0.96 0.01 285)" // bright white
+    ]
+  },
+  "light": {
+    // --background
+    "backdrop": "oklch(0.935 0.022 285)",
+    // --card
+    "editor": "oklch(0.955 0.017 285)",
+    // --sidebar
+    "glass": "oklch(0.945 0.02 285)",
+    "glass_raised": "oklch(0.962 0.015 285)",
+    // --muted (also the tab strip)
+    "card": "oklch(0.915 0.02 285)",
+    // --accent: a pink wash
+    "card_hover": "oklch(0.925 0.045 340)",
+    // --border
+    "hairline": "oklch(0.895 0.02 285)",
+    "highlight": "oklch(1 0 0 / 0)",
+    "text": "oklch(0.29 0.04 285)",
+    "text_muted": "oklch(0.49 0.035 285)",
+    "text_faint": "oklch(0.6 0.03 285)",
+    // --primary
+    "accent": "oklch(0.56 0.16 288)",
+    "accent_fill": "oklch(0.56 0.16 288 / 0.14)",
+    "accent_fill_strong": "oklch(0.56 0.16 288 / 0.24)",
+    // --warning-text
+    "warning": "oklch(0.52 0.13 70)",
+    // --clay-drop
+    "shadow": "oklch(0.45 0.08 285 / 0.22)",
+    "origin": { "user": "oklch(0.56 0.16 288)", "agent": "oklch(0.58 0.13 50)", "system": "oklch(0.29 0.04 285 / 0.7)" },
+    "syntax": {
+      "keyword": "oklch(0.52 0.15 290)",
+      "function": "oklch(0.5 0.11 245)",
+      "type": "oklch(0.52 0.08 195)",
+      "string": "oklch(0.52 0.1 160)",
+      "constant": "oklch(0.56 0.13 50)",
+      "comment": "oklch(0.66 0.03 285)",
+      "macro": "oklch(0.54 0.15 345)",
+      "attribute": "oklch(0.54 0.11 320)",
+      "property": "oklch(0.42 0.06 270)",
+      "punctuation": "oklch(0.52 0.03 285)",
+      "escape": "oklch(0.55 0.12 75)",
+      "module": "oklch(0.48 0.08 215)",
+      "builtin_variable": "oklch(0.54 0.14 15)",
+      "parameter": "oklch(0.44 0.08 310)"
+    },
+    "ansi": [
+      "oklch(0.29 0.04 285)", // black
+      "oklch(0.56 0.16 20)", // red
+      "oklch(0.56 0.11 160)", // green
+      "oklch(0.6 0.12 80)", // yellow
+      "oklch(0.52 0.12 245)", // blue
+      "oklch(0.54 0.14 330)", // magenta
+      "oklch(0.56 0.09 200)", // cyan
+      "oklch(0.64 0.02 285)", // white
+      "oklch(0.44 0.04 285)", // bright black
+      "oklch(0.64 0.16 20)", // bright red
+      "oklch(0.64 0.11 160)", // bright green
+      "oklch(0.68 0.12 80)", // bright yellow
+      "oklch(0.6 0.12 245)", // bright blue
+      "oklch(0.62 0.14 330)", // bright magenta
+      "oklch(0.64 0.09 200)", // bright cyan
+      "oklch(0.72 0.015 285)" // bright white
+    ]
+  }
+}

@@ -68,6 +68,7 @@ impl Renderer<'_, '_> {
                 };
                 div()
                     .when(*level <= 2, |d| d.mt(px(metrics::GAP * 0.6)))
+                    .font_family(t.style.font_display)
                     .font_weight(if *level <= 2 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .child(self.inline(text, size))
                     .into_any_element()
@@ -100,7 +101,7 @@ impl Renderer<'_, '_> {
             (Some(done), _) => div()
                 .mt(px(space::S4))
                 .size(px(space::S12))
-                .rounded(px(metrics::SMALL_RADIUS))
+                .rounded(px(t.style.small_radius))
                 .border_1()
                 .border_color(if done { t.accent } else { t.text_faint })
                 .when(done, |d| d.bg(t.accent))
@@ -164,7 +165,7 @@ impl Renderer<'_, '_> {
         // Code spans in the code font: a run per span, as highlights cannot change the family.
         if text.runs.iter().any(|r| r.style.code) {
             styled = styled.with_font_family_overrides(
-                text.runs.iter().filter(|r| r.style.code).map(|r| (r.range.clone(), SharedString::from(fonts::CODE))),
+                text.runs.iter().filter(|r| r.style.code).map(|r| (r.range.clone(), SharedString::from(t.style.font_code))),
             );
         }
         let body = div().text_size(px(size)).text_color(t.text);
@@ -235,11 +236,11 @@ impl Renderer<'_, '_> {
         div()
             .id(gpui::ElementId::Name(self.id()))
             .p(px(metrics::GAP))
-            .rounded(px(metrics::ROW_RADIUS))
+            .rounded(px(t.style.row_radius))
             .bg(t.card)
             .border_1()
             .border_color(t.hairline)
-            .font_family(fonts::CODE)
+            .font_family(t.style.font_code)
             .text_size(px(self.md.size * 0.9))
             .text_color(t.text)
             .overflow_x_scroll()
@@ -263,7 +264,7 @@ impl Renderer<'_, '_> {
         div()
             .flex()
             .flex_col()
-            .rounded(px(metrics::ROW_RADIUS))
+            .rounded(px(t.style.row_radius))
             .border_1()
             .border_color(t.hairline)
             .overflow_hidden()

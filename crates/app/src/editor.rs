@@ -46,7 +46,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorSettings {
-    pub font_family: String,
+    /// Unset: the theme's code font.
+    pub font_family: Option<String>,
     pub font_size: f32,
     /// Row height in pixels; scrolling snaps to it.
     pub line_height: f32,
@@ -57,7 +58,14 @@ pub struct EditorSettings {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: fonts::CODE.into(), font_size: fonts::CODE_SIZE, line_height: 22., motion: 1. }
+        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1. }
+    }
+}
+
+impl EditorSettings {
+    /// The code font: the one set, else the theme's.
+    pub fn font(&self, theme: &Theme) -> String {
+        self.font_family.clone().filter(|f| !f.trim().is_empty()).unwrap_or_else(|| theme.style.font_code.into())
     }
 }
 
@@ -66,7 +74,7 @@ impl scroll_core::settings::Settings for EditorSettings {
     const FIELDS: &'static [scroll_core::settings::Field] = {
         use scroll_core::settings::{Field, Kind};
         &[
-            Field { key: "font_family", title: "Font", help: "", kind: Kind::Text { placeholder: fonts::CODE } },
+            Field { key: "font_family", title: "Font", help: "", kind: Kind::Text { placeholder: "The theme's code font" } },
             Field {
                 key: "font_size",
                 title: "Font size",
@@ -377,7 +385,7 @@ impl Editor {
         editor.mode = Mode::Prompt;
         editor.line_h = 20.;
         editor.scroll.set_line_height(20.);
-        editor.font_family = fonts::UI.into();
+        editor.font_family = theme.style.font_ui.into();
         editor.font_size = fonts::BODY;
         editor
     }
@@ -450,7 +458,7 @@ impl Editor {
             area: Rc::new(Cell::new(Bounds::default())),
             dragging: false,
             marked: None,
-            font_family: defaults.font_family.into(),
+            font_family: defaults.font(&theme).into(),
             font_size: defaults.font_size,
             hunks: Vec::new(),
             spans: Vec::new(),
@@ -1021,12 +1029,13 @@ impl Editor {
                 .h(px(HUNK_BUTTON_H))
                 .flex()
                 .items_center()
-                .rounded(px(metrics::SMALL_RADIUS))
+                .rounded(px(t.style.small_radius))
                 .cursor_pointer()
                 .bg(t.card)
                 .hover(|d| d.bg(t.card_hover))
                 .text_color(t.text)
-                .child(label)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
         };
         let removed = h.base_lines.len();
         let added = h.current_lines.len();
@@ -1034,7 +1043,7 @@ impl Editor {
             .flex()
             .items_center()
             .gap(px(space::S6))
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::CAPTION))
             // Buttons first: a narrow pane clips the end of the row.
             .child(div().w(px(space::S4)).h(px(metrics::ICON)).rounded_full().bg(t.origin.agent))
@@ -1054,9 +1063,12 @@ impl Render for Editor {
             self.scroll.set_line_height(self.line_h);
             self.scroll.set_max(self.rows.len().saturating_sub(1) as f32 * self.line_h);
         }
-        if self.mode == Mode::File {
-            self.font_family = settings.font_family.clone().into();
-            self.font_size = settings.font_size;
+        match self.mode {
+            Mode::File => {
+                self.font_family = settings.font(&self.theme).into();
+                self.font_size = settings.font_size;
+            }
+            Mode::Prompt | Mode::Field => self.font_family = self.theme.style.font_ui.into(),
         }
         // A prompt rewraps when its width changes (first paint, resized pane).
         if self.mode == Mode::Prompt && self.area.get().size.width.as_f32() - self.gutter_w() - CARET_ROOM != self.wrap_w {
@@ -1064,6 +1076,7 @@ impl Render for Editor {
             self.set_rows(rows, cx);
         }
         let line_h = self.line_h;
+        let empty_prompt = self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty());
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
                 self.scroll.finish();
@@ -1392,7 +1405,7 @@ impl Render for Editor {
                     )
                     // An empty prompt shows what it is for, focused or not, under
                     // the caret; it fades in as the last letter fades out.
-                    .when(self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty()), |d| {
+                    .when(empty_prompt, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -1455,12 +1468,13 @@ impl Render for Editor {
                         .id(id)
                         .px(px(space::S10))
                         .py(px(space::S4))
-                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                        .rounded(px((t.style.row_radius - space::S2).max(t.style.small_radius)))
                         .cursor_pointer()
                         .bg(t.card)
                         .hover(|d| d.bg(t.card_hover))
                         .text_color(t.text)
-                        .child(label)
+                        .font_family(t.style.font_label)
+                        .child(t.style.label(label).into_owned())
                 };
                 d.child(
                     div()
@@ -1472,7 +1486,7 @@ impl Render for Editor {
                         .py(px(space::S6))
                         .border_t_1()
                         .border_color(t.hairline)
-                        .font_family(fonts::UI)
+                        .font_family(t.style.font_ui)
                         .text_size(px(fonts::SECONDARY))
                         .child(div().size(px(metrics::DOT)).rounded_full().bg(t.origin.agent))
                         .child(div().flex_1().text_color(t.text_muted).child(format!(

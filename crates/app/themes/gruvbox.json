@@ -1,0 +1,122 @@
+// Gruvbox for Scroll: dark = Gruvbox dark (medium), light = Gruvbox light (medium).
+// Palette, syntax groups and terminal colours: https://github.com/morhetz/gruvbox (colors/gruvbox.vim)
+// Treesitter mapping (property, parameter, self, module): https://github.com/ellisonleao/gruvbox.nvim (lua/gruvbox.lua)
+// Gruvbox is MIT/X11 licensed, by Pavel Pertsev (morhetz); gruvbox.nvim MIT, Copyright (c) 2021 NpX.
+// Dark uses the bright tones, light the faded ones, as gruvbox.vim does; no swaps were needed.
+{
+  "extends": "solid",
+  "dark": {
+    "backdrop": "#1d2021",
+    "glass": "#32302f",
+    "glass_raised": "#3c3836",
+    "editor": "#282828",
+    "card": "#ebdbb20d",
+    "card_hover": "#ebdbb217",
+    "hairline": "#504945",
+    "highlight": "#00000000",
+    "text": "#ebdbb2",
+    "text_muted": "#a89984",
+    "text_faint": "#928374",
+    "accent": "#fe8019",
+    "accent_fill": "#fe801924",
+    "accent_fill_strong": "#fe801938",
+    "warning": "#fabd2f",
+    "shadow": "#00000060",
+    "syntax": {
+      "keyword": "#fb4934",
+      "function": "#b8bb26",
+      "type": "#fabd2f",
+      "string": "#b8bb26",
+      "constant": "#d3869b",
+      "comment": "#928374",
+      "macro": "#8ec07c",
+      "attribute": "#8ec07c",
+      "property": "#83a598",
+      "punctuation": "#fe8019",
+      "escape": "#fe8019",
+      "module": "#ebdbb2",
+      "builtin_variable": "#fe8019",
+      "parameter": "#83a598"
+    },
+    "ansi": [
+      "#282828",
+      "#cc241d",
+      "#98971a",
+      "#d79921",
+      "#458588",
+      "#b16286",
+      "#689d6a",
+      "#a89984",
+      "#928374",
+      "#fb4934",
+      "#b8bb26",
+      "#fabd2f",
+      "#83a598",
+      "#d3869b",
+      "#8ec07c",
+      "#ebdbb2"
+    ],
+    "origin": {
+      "user": "#fe8019",
+      "agent": "#d79921",
+      "system": "#ebdbb2b3"
+    }
+  },
+  "light": {
+    "backdrop": "#ebdbb2",
+    "glass": "#f2e5bc",
+    "glass_raised": "#f9f5d7",
+    "editor": "#fbf1c7",
+    "card": "#3c38360a",
+    "card_hover": "#3c383614",
+    "hairline": "#d5c4a1",
+    "highlight": "#00000000",
+    "text": "#3c3836",
+    "text_muted": "#665c54",
+    "text_faint": "#928374",
+    "accent": "#af3a03",
+    "accent_fill": "#af3a0324",
+    "accent_fill_strong": "#af3a0338",
+    "warning": "#b57614",
+    "shadow": "#00000020",
+    "syntax": {
+      "keyword": "#9d0006",
+      "function": "#79740e",
+      "type": "#b57614",
+      "string": "#79740e",
+      "constant": "#8f3f71",
+      "comment": "#928374",
+      "macro": "#427b58",
+      "attribute": "#427b58",
+      "property": "#076678",
+      "punctuation": "#af3a03",
+      "escape": "#af3a03",
+      "module": "#3c3836",
+      "builtin_variable": "#af3a03",
+      "parameter": "#076678"
+    },
+    "ansi": [
+      "#fbf1c7",
+      "#cc241d",
+      "#98971a",
+      "#d79921",
+      "#458588",
+      "#b16286",
+      "#689d6a",
+      "#7c6f64",
+      "#928374",
+      "#9d0006",
+      "#79740e",
+      "#b57614",
+      "#076678",
+      "#8f3f71",
+      "#427b58",
+      "#3c3836"
+    ],
+    "origin": {
+      "user": "#af3a03",
+      "agent": "#d79921",
+      "system": "#3c38368c"
+    }
+  }
+}

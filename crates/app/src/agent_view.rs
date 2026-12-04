@@ -25,7 +25,7 @@ use scroll_agent::{
 };
 use scroll_ui::{
     Theme,
-    components::ScrollArea,
+    components::{ScrollArea, ShadowSize, shadows},
     motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -242,18 +242,18 @@ fn send_stop_icon(t: f32, size: f32, color: Hsla) -> impl IntoElement {
     .size(px(size))
 }
 
-/// A round, bare icon button.
-fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla) -> gpui::Stateful<gpui::Div> {
+/// A round, bare icon button `size` across.
+fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla, size: f32) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
-        .size(px(metrics::ROW_H))
+        .size(px(size))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
         .cursor_pointer()
-        .child(gpui::svg().data(icon).size(px((metrics::ROW_H * metrics::ICON_SCALE).round())).text_color(color))
+        .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(color))
 }
 
 const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
@@ -291,7 +291,7 @@ fn choice_row(t: &Theme, id: String, choice: Choice, label: SharedString, descri
         .border_1()
         .border_color(if picked { t.accent } else { t.text_faint });
     let mark = if multi {
-        mark.rounded(px(metrics::SMALL_RADIUS - 1.))
+        mark.rounded(px((t.style.small_radius - 1.).max(0.)))
             .when(picked, |d| d.bg(t.accent_fill_strong).child(gpui::svg().data(CHECK).size(px(CHOICE_CHECK)).text_color(t.accent)))
     } else {
         mark.rounded_full().when(picked, |d| d.child(div().size(px(metrics::DOT)).rounded_full().bg(t.accent)))
@@ -303,8 +303,8 @@ fn choice_row(t: &Theme, id: String, choice: Choice, label: SharedString, descri
         .gap(px(space::S10))
         .px(px(space::S10))
         .py(px(space::S6))
-        .rounded(px(metrics::ROW_RADIUS - 2.))
-        .border_1()
+        .rounded(px((t.style.row_radius - 2.).max(0.)))
+        .border(px(t.style.border_width))
         .border_color(if picked { t.accent } else if cursor { t.text_faint } else { t.hairline })
         .bg(match (picked, cursor) {
             (true, true) => t.accent_fill_strong,
@@ -1107,7 +1107,7 @@ impl AgentView {
             Some(task) if task.status == TaskStatus::Running => "The output shows when the command ends.".into(),
             _ => "No output.".into(),
         };
-        let body = div().font_family(fonts::CODE).text_size(px(fonts::CAPTION)).text_color(t.text_muted).child(text);
+        let body = div().font_family(t.style.font_code).text_size(px(fonts::CAPTION)).text_color(t.text_muted).child(text);
         self.page(ElementId::NamedInteger("command-output".into(), ti as u64), vec![body.into_any_element()])
     }
 
@@ -1221,7 +1221,7 @@ impl AgentView {
                 .gap(px(space::S6))
                 .px(px(space::S10))
                 .py(px(space::S8))
-                .rounded(px(metrics::ROW_RADIUS))
+                .rounded(px(t.style.row_radius))
                 .bg(t.card)
                 .border_1()
                 .border_color(t.hairline)
@@ -1240,10 +1240,11 @@ impl AgentView {
                         div()
                             .id(ElementId::NamedInteger("stop-command".into(), ti as u64))
                             .px(px(space::S6))
-                            .rounded(px(metrics::SMALL_RADIUS))
+                            .rounded(px(t.style.small_radius))
                             .text_color(t.text_faint)
                             .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                            .child("Stop")
+                            .font_family(t.style.font_label)
+                            .child(t.style.label("Stop").into_owned())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.stop_task(id.clone(), cx);
@@ -1629,7 +1630,7 @@ impl AgentView {
         let mode = div()
             .id("permission-mode")
             .px(px(space::S6))
-            .rounded(px(metrics::SMALL_RADIUS))
+            .rounded(px(t.style.small_radius))
             .cursor_pointer()
             .bg(t.card)
             .hover(|d| d.bg(t.card_hover))
@@ -1643,7 +1644,7 @@ impl AgentView {
             div()
                 .id(id)
                 .px(px(space::S6))
-                .rounded(px(metrics::SMALL_RADIUS))
+                .rounded(px(t.style.small_radius))
                 .cursor_pointer()
                 .bg(t.card)
                 .hover(|d| d.bg(t.card_hover))
@@ -1748,7 +1749,7 @@ impl AgentView {
                 .min_w_0()
                 .child(dot(state))
                 .child(div().flex_none().text_color(t.text_muted).child(name))
-                .child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_faint).child(summary))
+                .child(div().min_w_0().truncate().font_family(t.style.font_code).text_color(t.text_faint).child(summary))
         };
         div()
             .flex()
@@ -1761,7 +1762,7 @@ impl AgentView {
                     .px(px(space::S6))
                     .py(px(space::S4))
                     .mx(px(-space::S6))
-                    .rounded(px(metrics::ROW_RADIUS - 2.))
+                    .rounded(px((t.style.row_radius - 2.).max(0.)))
                     .cursor_pointer()
                     .hover(|d| d.bg(t.card))
                     .child(div().flex_1())
@@ -1782,7 +1783,7 @@ impl AgentView {
                         .gap(px(1.))
                         .child(row(*state, name.to_string(), summary.to_string()))
                         .when_some((*output).clone(), |d, out| {
-                            d.child(div().pl(px(metrics::DOT + space::S6)).truncate().font_family(fonts::CODE).text_color(t.text_faint).child(out))
+                            d.child(div().pl(px(metrics::DOT + space::S6)).truncate().font_family(t.style.font_code).text_color(t.text_faint).child(out))
                         })
                 })))
             })
@@ -1819,7 +1820,7 @@ impl AgentView {
                 .flex()
                 .flex_col()
                 .gap(px(space::S6))
-                .rounded(px(metrics::ROW_RADIUS))
+                .rounded(px(t.style.row_radius))
                 .bg(t.card)
                 .text_color(t.text)
                 .when(!files.is_empty(), |d| d.child(self.render_files(files.iter().cloned(), None, cx)))
@@ -1852,7 +1853,7 @@ impl AgentView {
                     .gap(px(space::S4))
                     .px(px(space::S10))
                     .py(px(space::S8))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(t.card)
                     .border_1()
                     .border_color(t.hairline)
@@ -1891,11 +1892,11 @@ impl AgentView {
                 .gap(px(space::S8))
                 .px(px(space::S8))
                 .py(px(space::S6))
-                .rounded(px(metrics::ROW_RADIUS))
+                .rounded(px(t.style.row_radius))
                 .bg(t.accent_fill)
                 .text_size(px(fonts::SECONDARY))
                 .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child("Edited"))
-                .child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_muted).child(path.clone()))
+                .child(div().min_w_0().truncate().font_family(t.style.font_code).text_color(t.text_muted).child(path.clone()))
                 .child(div().flex_1())
                 .child(div().text_color(t.text_muted).child(format!("+{added} −{removed}")))
                 .into_any_element(),
@@ -1918,9 +1919,9 @@ impl AgentView {
                     .gap(px(space::S16))
                     .p(px(metrics::GAP + space::S2))
                     .min_w_0()
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(if pending { t.glass_raised } else { t.card })
-                    .border_1()
+                    .border(px(t.style.border_width))
                     .border_color(if keyed { t.accent } else if pending { t.accent_fill_strong } else { t.hairline })
                     .text_size(px(fonts::SECONDARY))
                     // One block per question: its chip, the question, then its options as rows.
@@ -1934,14 +1935,15 @@ impl AgentView {
                                 d.child(
                                     div()
                                         .px(px(space::S6))
-                                        .rounded(px(metrics::SMALL_RADIUS))
+                                        .rounded(px(t.style.small_radius))
                                         .bg(t.card)
-                                        .border_1()
+                                        .border(px(t.style.border_width))
                                         .border_color(t.hairline)
                                         .text_size(px(fonts::CAPTION))
+                                        .font_family(t.style.font_label)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.text_muted)
-                                        .child(q.header.clone()),
+                                        .child(t.style.label(&q.header).into_owned()),
                                 )
                             })
                             .child(
@@ -1992,9 +1994,9 @@ impl AgentView {
                                             div()
                                                 .ml(px(space::S10 + CHOICE_MARK + space::S10))
                                                 .px(px(metrics::GAP))
-                                                .rounded(px(metrics::ROW_RADIUS - 2.))
+                                                .rounded(px((t.style.row_radius - 2.).max(0.)))
                                                 .bg(t.card)
-                                                .border_1()
+                                                .border(px(t.style.border_width))
                                                 .border_color(t.accent_fill_strong)
                                                 .child(editor.clone()),
                                         )
@@ -2018,14 +2020,15 @@ impl AgentView {
                                         .gap(px(space::S6))
                                         .px(px(space::S12))
                                         .py(px(space::S4))
-                                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                                        .rounded(px((t.style.row_radius - 2.).max(0.)))
                                         .bg(if complete { t.accent_fill_strong } else { t.card })
                                         .text_color(if complete { t.text } else { t.text_faint })
                                         .when(complete, |d| {
                                             d.cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, _, cx| this.send_answers(ix, cx)))
                                         })
-                                        .child("Submit")
+                                        .font_family(t.style.font_label)
+                                        .child(t.style.label("Submit").into_owned())
                                         .child(div().text_color(t.text_faint).child(registry::pretty_keys(SUBMIT_KEY))),
                                 )
                                 .child(
@@ -2033,12 +2036,13 @@ impl AgentView {
                                         .id(ElementId::NamedInteger("q-decline".into(), e.id))
                                         .px(px(space::S12))
                                         .py(px(space::S4))
-                                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                                        .rounded(px((t.style.row_radius - 2.).max(0.)))
                                         .cursor_pointer()
                                         .bg(t.card)
                                         .hover(|d| d.bg(t.card_hover))
                                         .text_color(t.text)
-                                        .child("Decline")
+                                        .font_family(t.style.font_label)
+                                        .child(t.style.label("Decline").into_owned())
                                         .on_click(cx.listener(move |this, _, _, cx| this.decline_questions(ix, cx))),
                                 )
                                 .when(!complete, |d| {
@@ -2065,12 +2069,12 @@ impl AgentView {
                         .gap(px(space::S6))
                         .px(px(space::S12))
                         .py(px(space::S4))
-                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                        .rounded(px((t.style.row_radius - 2.).max(0.)))
                         .cursor_pointer()
                         .bg(if primary { t.accent_fill_strong } else { t.card })
                         .hover(|d| d.bg(if primary { t.accent_fill_strong } else { t.card_hover }))
                         .text_color(t.text)
-                        .child(label)
+                        .child(div().font_family(t.style.font_label).child(t.style.label(label).into_owned()))
                         .child(div().text_color(t.text_faint).child(registry::pretty_keys(key)))
                         .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), answer, cx)))
                 };
@@ -2086,7 +2090,7 @@ impl AgentView {
                     .flex_col()
                     .gap(px(space::S8))
                     .p(px(metrics::GAP))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(if pending { t.glass_raised } else { t.card })
                     .border_1()
                     .border_color(if pending { t.accent_fill_strong } else { t.hairline })
@@ -2098,7 +2102,7 @@ impl AgentView {
                             .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(format!("Allow {tool}?")))
                             .when_some(status, |d, s| d.child(div().flex_1()).child(div().text_color(t.text_faint).child(s))),
                     )
-                    .child(div().font_family(fonts::CODE).text_color(t.text_muted).child(summary.clone()))
+                    .child(div().font_family(t.style.font_code).text_color(t.text_muted).child(summary.clone()))
                     .when(pending, |d| {
                         d.child(
                             div()
@@ -2110,7 +2114,7 @@ impl AgentView {
                                 .child(button("deny", "Deny", "alt-n", false, PermState::Denied))
                                 // What "Always" saves.
                                 .when(!always.is_empty(), |d| {
-                                    d.child(div().min_w_0().truncate().font_family(fonts::CODE).text_color(t.text_faint).child(always.clone()))
+                                    d.child(div().min_w_0().truncate().font_family(t.style.font_code).text_color(t.text_faint).child(always.clone()))
                                 }),
                         )
                     })
@@ -2192,7 +2196,7 @@ impl AgentView {
                         .gap(px(space::S6))
                         .px(px(space::S8))
                         .py(px(space::S4))
-                        .rounded(px(metrics::ROW_RADIUS))
+                        .rounded(px(t.style.row_radius))
                         .bg(t.card)
                         .child(div().size(px(metrics::DOT)).rounded_full().bg(t.accent))
                         .child(div().text_color(t.text_muted).child(kind))
@@ -2205,11 +2209,12 @@ impl AgentView {
                             div()
                                 .id(ElementId::NamedInteger("stop-task".into(), i as u64))
                                 .px(px(space::S6))
-                                .rounded(px(metrics::SMALL_RADIUS))
+                                .rounded(px(t.style.small_radius))
                                 .cursor_pointer()
                                 .text_color(t.text_faint)
                                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                                .child("Stop")
+                                .font_family(t.style.font_label)
+                                .child(t.style.label("Stop").into_owned())
                                 .on_click(cx.listener(move |this, _, _, cx| this.stop_task(id.clone(), cx))),
                         )
                 })),
@@ -2226,7 +2231,7 @@ impl AgentView {
                 .gap(px(space::S6))
                 .px(px(space::S8))
                 .py(px(space::S2))
-                .rounded(px(metrics::ROW_RADIUS - 2.))
+                .rounded(px((t.style.row_radius - 2.).max(0.)))
                 .bg(t.accent_fill)
                 .text_color(t.text_muted)
                 .child(name)
@@ -2270,9 +2275,9 @@ impl AgentView {
                         }
                     }))
                     .px(px(metrics::GAP))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(t.card)
-                    .border_1()
+                    .border(px(t.style.border_width))
                     .border_color(if focused { t.accent_fill_strong } else { t.hairline })
                     // Files dropped from a file manager attach like pasted ones.
                     .drag_over::<ExternalPaths>(move |d, _, _, _| d.border_color(t.accent))
@@ -2288,7 +2293,7 @@ impl AgentView {
                             .gap(px(space::S4))
                             .pb(px(space::S6))
                             .child(
-                                icon_button("attach", ATTACH, t.text_muted)
+                                icon_button("attach", ATTACH, t.text_muted, t.style.row_h)
                                     .hover(|d| d.bg(t.card_hover))
                                     .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                             )
@@ -2297,7 +2302,7 @@ impl AgentView {
                                 div()
                                     .id("send-stop")
                                     .flex_none()
-                                    .size(px(metrics::ROW_H))
+                                    .size(px(t.style.row_h))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2397,10 +2402,10 @@ impl AgentView {
                     .id(ElementId::NamedInteger("slash".into(), i as u64))
                     .flex()
                     .items_center()
-                    .gap(px(metrics::ROW_INSET * 2.))
-                    .h(px(metrics::ROW_H))
-                    .px(px(metrics::ROW_INSET * 2.))
-                    .rounded(px(metrics::ROW_RADIUS - metrics::ROW_INSET))
+                    .gap(px(t.style.row_inset * 2.))
+                    .h(px(t.style.row_h))
+                    .px(px(t.style.row_inset * 2.))
+                    .rounded(px((t.style.raised_radius - t.style.row_inset).max(0.)))
                     .cursor_pointer()
                     .hover(|d| d.bg(t.card_hover))
                     .when(i == selected, |d| d.bg(t.accent_fill))
@@ -2414,14 +2419,16 @@ impl AgentView {
             .collect();
         Some(
             div()
-                .mb(px(metrics::PANEL_GAP))
-                .p(px(metrics::ROW_INSET))
+                // Apart from the prompt box even where panels lie flush.
+                .mb(px(t.style.panel_gap.max(space::S6)))
+                .p(px(t.style.row_inset))
                 .flex()
                 .flex_col()
-                .rounded(px(metrics::ROW_RADIUS))
+                .rounded(px(t.style.raised_radius))
                 .bg(t.glass_raised)
-                .border_1()
+                .border(px(t.style.border_width))
                 .border_color(t.hairline)
+                .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
                 .text_size(px(fonts::SECONDARY))
                 .children(rows),
         )
@@ -2464,7 +2471,7 @@ impl Render for AgentView {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .key_context("Agent")
             .child(self.render_header(cx))

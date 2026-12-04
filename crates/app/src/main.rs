@@ -15,15 +15,15 @@ mod settings_view;
 mod markdown;
 mod markdown_view;
 mod terminal_view;
+mod themes;
 mod mermaid;
 mod viewers;
 mod workspace;
 mod zoom;
 
-use gpui::{
-    App, Bounds, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, prelude::*, px, size,
-};
+use std::borrow::Cow;
+
+use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
 use agent_view::AgentModule;
 use appearance::AppearanceModule;
@@ -35,12 +35,35 @@ use registry::Registry;
 use terminal_view::TerminalModule;
 use workspace::{Workspace, WorkspaceModule};
 
+/// The typefaces Scroll bundles for its themes (`assets/fonts/`, SIL OFL,
+/// static weights: GPUI picks a face by weight and applies no variation axes).
+/// Inter and JetBrains Mono come from the system.
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/ChakraPetch-Regular.ttf"),
+    include_bytes!("../assets/fonts/ChakraPetch-Medium.ttf"),
+    include_bytes!("../assets/fonts/ChakraPetch-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/ChakraPetch-Bold.ttf"),
+    include_bytes!("../assets/fonts/NunitoSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/NunitoSans-Medium.ttf"),
+    include_bytes!("../assets/fonts/NunitoSans-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/NunitoSans-Bold.ttf"),
+    include_bytes!("../assets/fonts/Righteous-Regular.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-Regular.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-Medium.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/SpaceGrotesk-Bold.ttf"),
+];
+
 /// Initial window size.
 const WINDOW_W: f32 = 1280.;
 const WINDOW_H: f32 = 800.;
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        // Before any window, so the first frame finds the themes' fonts.
+        if let Err(e) = cx.text_system().add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect()) {
+            eprintln!("scroll: cannot load the bundled fonts: {e:#}");
+        }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
             &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule, &settings_view::SettingsModule],
@@ -58,10 +81,12 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // Transparent + compositor blur. On Hyprland, any transparent
-                // window is blurred per `decoration:blur`; KDE honours the
-                // blur protocol; GNOME shows plain transparency.
-                window_background: WindowBackgroundAppearance::Blurred,
+                // The theme's: transparent + compositor blur for translucent
+                // styles (Hyprland blurs any transparent window per
+                // `decoration:blur`; KDE honours the blur protocol; GNOME
+                // shows plain transparency), else opaque. A theme switch
+                // changes it (`appearance::step`).
+                window_background: appearance::startup_background(cx),
                 // We draw our own title bar.
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("scroll".into()),

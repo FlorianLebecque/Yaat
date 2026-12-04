@@ -1,0 +1,123 @@
+// Catppuccin for Scroll: dark = Mocha, light = Latte.
+// Palette and ANSI colours: https://github.com/catppuccin/palette (palette.json, ansiColors)
+// Syntax mapping: https://github.com/catppuccin/nvim (lua/catppuccin/groups/syntax.lua, treesitter.lua)
+// Catppuccin is MIT licensed, Copyright (c) 2021 Catppuccin. https://catppuccin.com
+// Both flavours use the same roles: muted subtext0, faint overlay1, comments overlay2; macro is
+// pink, as catppuccin/nvim's @function.macro (its Macro group, mauve, is the keyword colour).
+{
+  "extends": "solid",
+  "dark": {
+    "backdrop": "#11111b",
+    "glass": "#181825",
+    "glass_raised": "#313244",
+    "editor": "#1e1e2e",
+    "card": "#cdd6f40d",
+    "card_hover": "#cdd6f417",
+    "hairline": "#313244",
+    "highlight": "#00000000",
+    "text": "#cdd6f4",
+    "text_muted": "#a6adc8",
+    "text_faint": "#7f849c",
+    "accent": "#cba6f7",
+    "accent_fill": "#cba6f724",
+    "accent_fill_strong": "#cba6f738",
+    "warning": "#f9e2af",
+    "shadow": "#00000060",
+    "syntax": {
+      "keyword": "#cba6f7",
+      "function": "#89b4fa",
+      "type": "#f9e2af",
+      "string": "#a6e3a1",
+      "constant": "#fab387",
+      "comment": "#9399b2",
+      "macro": "#f5c2e7",
+      "attribute": "#fab387",
+      "property": "#b4befe",
+      "punctuation": "#9399b2",
+      "escape": "#f5c2e7",
+      "module": "#f9e2af",
+      "builtin_variable": "#f38ba8",
+      "parameter": "#eba0ac"
+    },
+    "ansi": [
+      "#45475a",
+      "#f38ba8",
+      "#a6e3a1",
+      "#f9e2af",
+      "#89b4fa",
+      "#f5c2e7",
+      "#94e2d5",
+      "#a6adc8",
+      "#585b70",
+      "#f37799",
+      "#89d88b",
+      "#ebd391",
+      "#74a8fc",
+      "#f2aede",
+      "#6bd7ca",
+      "#bac2de"
+    ],
+    "origin": {
+      "user": "#cba6f7",
+      "agent": "#fab387",
+      "system": "#cdd6f4b3"
+    }
+  },
+  "light": {
+    "backdrop": "#dce0e8",
+    "glass": "#e6e9ef",
+    "glass_raised": "#ccd0da",
+    "editor": "#eff1f5",
+    "card": "#4c4f690a",
+    "card_hover": "#4c4f6914",
+    "hairline": "#ccd0da",
+    "highlight": "#00000000",
+    "text": "#4c4f69",
+    "text_muted": "#6c6f85",
+    "text_faint": "#8c8fa1",
+    "accent": "#8839ef",
+    "accent_fill": "#8839ef24",
+    "accent_fill_strong": "#8839ef38",
+    "warning": "#df8e1d",
+    "shadow": "#00000020",
+    "syntax": {
+      "keyword": "#8839ef",
+      "function": "#1e66f5",
+      "type": "#df8e1d",
+      "string": "#40a02b",
+      "constant": "#fe640b",
+      "comment": "#7c7f93",
+      "macro": "#ea76cb",
+      "attribute": "#fe640b",
+      "property": "#7287fd",
+      "punctuation": "#7c7f93",
+      "escape": "#ea76cb",
+      "module": "#df8e1d",
+      "builtin_variable": "#d20f39",
+      "parameter": "#e64553"
+    },
+    "ansi": [
+      "#5c5f77",
+      "#d20f39",
+      "#40a02b",
+      "#df8e1d",
+      "#1e66f5",
+      "#ea76cb",
+      "#179299",
+      "#acb0be",
+      "#6c6f85",
+      "#de293e",
+      "#49af3d",
+      "#eea02d",
+      "#456eff",
+      "#fe85d8",
+      "#2d9fa8",
+      "#bcc0cc"
+    ],
+    "origin": {
+      "user": "#8839ef",
+      "agent": "#fe640b",
+      "system": "#4c4f698c"
+    }
+  }
+}

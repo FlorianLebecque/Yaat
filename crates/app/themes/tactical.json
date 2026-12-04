@@ -1,0 +1,149 @@
+// Tactical: Dark cockpit. Dim chrome, colour kept for status. Ported from ORMI apps/web/themes/tactical.css.
+{
+  "extends": "solid",
+  "style": {
+    "panel_gap": 0,  // --frame-gutter 0: tiled like a multi-function display
+    "panel_radius": 0,
+    "raised_radius": 0,  // --radius 0: square
+    "row_inset": 0,  // --tabstrip-inset 0: tabs flush with the panel edge
+    "row_radius": 0,
+    "small_radius": 1,  // --radius-pill 1px
+    "panel_border": 1,  // --panel-border-width is 0 but --splitter-line and --frame-outline draw one 1 px dim rule
+    "border_width": 1,
+    "panel_shadow": "none",  // no shadows: a dark cockpit has no light source
+    "raised_shadow": "none",
+    "font_ui": "Inter",
+    "font_display": "Inter",
+    "font_label": "JetBrains Mono",  // --font-label: labels, tab titles and figures in mono
+    "label_caps": true,  // --label-transform: uppercase
+    "font_code": "JetBrains Mono"
+  },
+  "dark": {
+    // --background: near-black with a faint green cast
+    "backdrop": "oklch(0.135 0.008 160)",
+    // --card / --panel-background: a lightness step of 0.025 above the page
+    "editor": "oklch(0.16 0.009 160)",
+    // --tabstrip-background and --navbar-background = --background: chrome is dimmed
+    "glass": "oklch(0.135 0.008 160)",
+    "glass_raised": "oklch(0.18 0.01 160)",
+    // --muted
+    "card": "oklch(0.195 0.01 160)",
+    // --accent
+    "card_hover": "oklch(0.225 0.018 180)",
+    // --border: a few steps above the page and no more
+    "hairline": "oklch(0.245 0.012 160)",
+    "highlight": "oklch(1 0 0 / 0)",
+    "text": "oklch(0.82 0.03 150)",
+    "text_muted": "oklch(0.64 0.025 155)",
+    // --tab-title-color: --muted-foreground 80% into --background (colour-mixed by hand)
+    "text_faint": "oklch(0.539 0.0216 156)",
+    // --primary: restrained teal, a selection, not a signal
+    "accent": "oklch(0.64 0.065 190)",
+    "accent_fill": "oklch(0.64 0.065 190 / 0.14)",
+    "accent_fill_strong": "oklch(0.64 0.065 190 / 0.24)",
+    // --warning-text: amber caution
+    "warning": "oklch(0.8 0.165 78)",
+    // no shadows in this preset
+    "shadow": "oklch(0 0 0 / 0.3)",
+    // agent: a muted sand, kept off the status hues
+    "origin": { "user": "oklch(0.64 0.065 190)", "agent": "oklch(0.72 0.07 70)", "system": "oklch(0.82 0.03 150 / 0.7)" },
+    // designed: green-greys by lightness, teal for keywords and types, olive drab for literals; status hues stay for status
+    "syntax": {
+      "keyword": "oklch(0.7 0.06 190)",
+      "function": "oklch(0.88 0.025 150)",
+      "type": "oklch(0.76 0.04 185)",
+      "string": "oklch(0.74 0.05 100)",
+      "constant": "oklch(0.8 0.055 95)",
+      "comment": "oklch(0.5 0.018 155)",
+      "macro": "oklch(0.66 0.05 195)",
+      "attribute": "oklch(0.62 0.02 155)",
+      "property": "oklch(0.78 0.025 150)",
+      "punctuation": "oklch(0.6 0.015 155)",
+      "escape": "oklch(0.82 0.07 100)",
+      "module": "oklch(0.72 0.03 175)",
+      "builtin_variable": "oklch(0.7 0.045 195)",
+      "parameter": "oklch(0.76 0.02 140)"
+    },
+    // designed: the MIL-STD status hues (red, green, amber, cyan), blue and magenta toned to match
+    "ansi": [
+      "oklch(0.25 0.012 160)", // black
+      "oklch(0.63 0.2 27)", // red
+      "oklch(0.74 0.18 145)", // green
+      "oklch(0.8 0.165 78)", // yellow
+      "oklch(0.66 0.12 250)", // blue
+      "oklch(0.66 0.14 330)", // magenta
+      "oklch(0.8 0.11 212)", // cyan
+      "oklch(0.82 0.03 150)", // white
+      "oklch(0.45 0.015 160)", // bright black
+      "oklch(0.7 0.2 27)", // bright red
+      "oklch(0.8 0.18 145)", // bright green
+      "oklch(0.86 0.165 85)", // bright yellow
+      "oklch(0.73 0.12 250)", // bright blue
+      "oklch(0.73 0.14 330)", // bright magenta
+      "oklch(0.86 0.11 212)", // bright cyan
+      "oklch(0.92 0.02 150)" // bright white
+    ]
+  },
+  "light": {
+    // --background: the daylight briefing sheet
+    "backdrop": "oklch(0.93 0.004 150)",
+    // --card
+    "editor": "oklch(0.965 0.003 150)",
+    // --tabstrip-background = --background
+    "glass": "oklch(0.93 0.004 150)",
+    "glass_raised": "oklch(0.975 0.003 150)",
+    // --muted
+    "card": "oklch(0.9 0.005 150)",
+    // --accent
+    "card_hover": "oklch(0.87 0.025 190)",
+    // --border
+    "hairline": "oklch(0.8 0.007 150)",
+    "highlight": "oklch(1 0 0 / 0)",
+    "text": "oklch(0.2 0.01 150)",
+    "text_muted": "oklch(0.44 0.014 155)",
+    // --tab-title-color: --muted-foreground 80% into --background
+    "text_faint": "oklch(0.538 0.012 154)",
+    // --primary
+    "accent": "oklch(0.44 0.07 195)",
+    "accent_fill": "oklch(0.44 0.07 195 / 0.14)",
+    "accent_fill_strong": "oklch(0.44 0.07 195 / 0.24)",
+    // --warning-text
+    "warning": "oklch(0.5 0.12 68)",
+    "shadow": "oklch(0 0 0 / 0.3)",
+    "origin": { "user": "oklch(0.44 0.07 195)", "agent": "oklch(0.5 0.08 65)", "system": "oklch(0.2 0.01 150 / 0.7)" },
+    "syntax": {
+      "keyword": "oklch(0.42 0.07 195)",
+      "function": "oklch(0.22 0.012 150)",
+      "type": "oklch(0.4 0.05 185)",
+      "string": "oklch(0.45 0.07 100)",
+      "constant": "oklch(0.43 0.07 95)",
+      "comment": "oklch(0.6 0.012 155)",
+      "macro": "oklch(0.46 0.06 195)",
+      "attribute": "oklch(0.5 0.015 155)",
+      "property": "oklch(0.32 0.015 150)",
+      "punctuation": "oklch(0.5 0.012 155)",
+      "escape": "oklch(0.42 0.09 100)",
+      "module": "oklch(0.38 0.03 175)",
+      "builtin_variable": "oklch(0.45 0.05 195)",
+      "parameter": "oklch(0.36 0.015 140)"
+    },
+    "ansi": [
+      "oklch(0.2 0.01 150)", // black
+      "oklch(0.52 0.21 27)", // red
+      "oklch(0.5 0.15 148)", // green
+      "oklch(0.55 0.13 75)", // yellow
+      "oklch(0.5 0.13 250)", // blue
+      "oklch(0.5 0.15 330)", // magenta
+      "oklch(0.5 0.1 215)", // cyan
+      "oklch(0.56 0.01 150)", // white
+      "oklch(0.4 0.01 150)", // bright black
+      "oklch(0.6 0.2 27)", // bright red
+      "oklch(0.58 0.15 148)", // bright green
+      "oklch(0.62 0.13 78)", // bright yellow
+      "oklch(0.58 0.13 250)", // bright blue
+      "oklch(0.58 0.15 330)", // bright magenta
+      "oklch(0.58 0.1 215)", // bright cyan
+      "oklch(0.66 0.008 150)" // bright white
+    ]
+  }
+}

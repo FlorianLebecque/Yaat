@@ -13,7 +13,7 @@ use gpui::{
 use scroll_ui::{
     menu::{self, Menu, MenuRow, PanelBounds, RowBounds},
     motion,
-    theme::{fonts, metrics, space},
+    theme::{fonts, space},
 };
 
 use super::{Origin, TITLEBAR_H, Workspace};
@@ -397,11 +397,12 @@ impl Workspace {
             div()
                 .id(ElementId::NamedInteger("menu-bar".into(), ix as u64))
                 .relative()
-                .h(px(metrics::ROW_H))
+                .h(px(t.style.row_h))
                 .px(px(space::S10))
                 .flex()
                 .items_center()
-                .rounded(px(metrics::ROW_RADIUS - 2.))
+                .rounded(px((t.style.row_radius - 2.).max(0.)))
+                .font_family(t.style.font_label)
                 .text_size(px(fonts::BODY))
                 .text_color(if open { t.text } else { t.text_muted })
                 .when(open, |d| d.bg(t.accent_fill))
@@ -411,7 +412,7 @@ impl Workspace {
                         .absolute()
                         .size_full(),
                 )
-                .child(entry.title)
+                .child(t.style.label(&entry.title).into_owned())
                 // Not a window drag: the title bar's own handler must not see it.
                 .on_mouse_down(
                     MouseButton::Left,

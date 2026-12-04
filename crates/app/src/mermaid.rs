@@ -100,7 +100,7 @@ pub fn render(src: &str, theme: Theme, cx: &mut App) -> AnyElement {
         Some(State::Pending) => (cache.closest(src), true),
         None => {
             let closest = cache.closest(src);
-            start_layout(src.to_string(), diagram, cx);
+            start_layout(src.to_string(), diagram, theme.style.font_ui, cx);
             (closest, true)
         }
     };
@@ -110,7 +110,9 @@ pub fn render(src: &str, theme: Theme, cx: &mut App) -> AnyElement {
     }
 }
 
-fn start_layout(src: String, diagram: Diagram, cx: &mut App) {
+/// Lays `src` out in the background, its labels measured in `font_ui` (the
+/// family `draw` sets them in).
+fn start_layout(src: String, diagram: Diagram, font_ui: &'static str, cx: &mut App) {
     let cache = cx.default_global::<Cache>();
     cache.states.insert(src.clone(), State::Pending);
     cache.order.push(src.clone());
@@ -119,7 +121,7 @@ fn start_layout(src: String, diagram: Diagram, cx: &mut App) {
         cache.states.remove(&old);
     }
     let text = cx.text_system().clone();
-    let font_id = text.resolve_font(&font(fonts::UI));
+    let font_id = text.resolve_font(&font(font_ui));
     let task = cx.background_executor().spawn(async move {
         // Sums glyph advances: labels are short, kerning is noise here.
         let measure = |s: &str| {
@@ -159,12 +161,12 @@ fn source_with_note(src: &str, note: &str, t: Theme) -> AnyElement {
         .flex_col()
         .gap(px(space::S6))
         .p(px(metrics::GAP))
-        .rounded(px(metrics::ROW_RADIUS))
+        .rounded(px(t.style.row_radius))
         .bg(t.card)
         .border_1()
         .border_color(t.hairline)
         .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(note.to_string()))
-        .child(div().font_family(fonts::CODE).text_size(px(fonts::SECONDARY)).text_color(t.text_muted).children(
+        .child(div().font_family(t.style.font_code).text_size(px(fonts::SECONDARY)).text_color(t.text_muted).children(
             src.trim_end().lines().map(|l| div().whitespace_nowrap().child(l.to_string())),
         ))
         .into_any_element()
@@ -190,7 +192,7 @@ fn draw(drawn: &Arc<Drawn>, t: Theme, alpha: f32) -> AnyElement {
                 .w(px(w + 2. * PAD))
                 .h(px(h + 2. * PAD))
                 .opacity(alpha)
-                .font_family(fonts::UI)
+                .font_family(t.style.font_ui)
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(LINE_H))
                 .child(
@@ -209,8 +211,9 @@ fn draw(drawn: &Arc<Drawn>, t: Theme, alpha: f32) -> AnyElement {
         .into_any_element()
 }
 
-/// Centred text, lines from `\n`, its box centred on `at`.
-fn label(text: &str, at: (f32, f32), color: Hsla, backing: Option<Hsla>) -> AnyElement {
+/// Centred text, lines from `\n`, its box centred on `at`; `backing` is a
+/// fill behind it and that fill's corner radius.
+fn label(text: &str, at: (f32, f32), color: Hsla, backing: Option<(Hsla, f32)>) -> AnyElement {
     let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
     let h = lines.len() as f32 * LINE_H;
     div()
@@ -227,8 +230,7 @@ fn label(text: &str, at: (f32, f32), color: Hsla, backing: Option<Hsla>) -> AnyE
                 .flex_col()
                 .items_center()
                 .px(px(space::S2))
-                .rounded(px(metrics::SMALL_RADIUS))
-                .when_some(backing, |d, b| d.bg(b))
+                .when_some(backing, |d, (fill, radius)| d.bg(fill).rounded(px(radius)))
                 .text_color(color)
                 .children(lines.into_iter().map(|l| div().whitespace_nowrap().child(l))),
         )
@@ -243,7 +245,7 @@ fn flow_labels(l: &FlowLayout, t: Theme) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = l.nodes.iter().map(|n| label(&n.label, centre(&n.rect), t.text, None)).collect();
     out.extend(l.subgraphs.iter().filter_map(|s| s.title_at.map(|at| label(&s.title, at, t.text_muted, None))));
     out.extend(l.edges.iter().filter_map(|e| match e.path.label_at {
-        Some(at) if e.style != LineStyle::Invisible => Some(label(&e.path.label.join("\n"), at, t.text_muted, Some(t.editor))),
+        Some(at) if e.style != LineStyle::Invisible => Some(label(&e.path.label.join("\n"), at, t.text_muted, Some((t.editor, t.style.small_radius)))),
         _ => None,
     }));
     out

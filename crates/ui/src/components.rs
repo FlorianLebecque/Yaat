@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
 
-use crate::{Theme, scroll::SmoothScroll, theme::metrics};
+use crate::{Shadow, Theme, scroll::SmoothScroll, theme::metrics};
 
 /// A view of content of any height that scrolls like the editor: the same
 /// `SmoothScroll` glide and line snapping. Views whose rows are not fixed
@@ -80,8 +80,8 @@ impl ScrollArea {
 /// Lucide `plus` (ISC).
 pub const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;
 
-/// A square button with one centred SVG icon. `size` is one of the
-/// `metrics::ICON_BUTTON*` tokens; the icon scales with it. `lit`: active.
+/// A square button with one centred SVG icon. `size` is `metrics::ICON_BUTTON`
+/// or `Style::icon_button_small`; the icon scales with it. `lit`: active.
 pub fn icon_button(theme: &Theme, id: impl Into<ElementId>, icon: &'static [u8], size: f32, lit: bool) -> Stateful<Div> {
     let t = *theme;
     div()
@@ -91,32 +91,64 @@ pub fn icon_button(theme: &Theme, id: impl Into<ElementId>, icon: &'static [u8],
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(metrics::ROW_RADIUS.min(size / 3.)))
+        .rounded(px(t.style.row_radius.min(size / 3.)))
         .cursor_pointer()
         .hover(move |d| d.bg(t.card_hover))
         .when(lit, |d| d.bg(t.accent_fill))
         .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(if lit { t.text } else { t.text_muted }))
 }
 
-/// A glass island: translucent fill, 1 px hairline, dark-mode top highlight,
-/// neutral shadow, panel radius. Children go inside with `.child(..)`.
+/// How big a soft shadow is: a panel's or a raised surface's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShadowSize {
+    /// About `shadow_md`.
+    Panel,
+    /// About `shadow_lg`: menus, popovers, modals.
+    Raised,
+}
+
+/// The box shadows for `shadow` on `theme`, for `.shadow(…)`: `Soft` at the
+/// given size, the hue of `theme.shadow` at the faint alpha of GPUI's
+/// `shadow_md`/`shadow_lg` (so glass looks as before); `Hard` one unblurred
+/// offset copy in `theme.shadow`; `None` empty.
+pub fn shadows(theme: &Theme, shadow: Shadow, size: ShadowSize) -> Vec<gpui::BoxShadow> {
+    let soft = |y: f32, blur: f32, spread: f32| gpui::BoxShadow {
+        color: gpui::Hsla { a: 0.1, ..theme.shadow },
+        offset: gpui::point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    match (shadow, size) {
+        (Shadow::None, _) => Vec::new(),
+        (Shadow::Soft, ShadowSize::Panel) => vec![soft(4., 6., -1.), soft(2., 4., -2.)],
+        (Shadow::Soft, ShadowSize::Raised) => vec![soft(10., 15., -3.), soft(4., 6., -4.)],
+        (Shadow::Hard { x, y }, _) => vec![gpui::BoxShadow {
+            color: theme.shadow,
+            offset: gpui::point(px(x), px(y)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: false,
+        }],
+    }
+}
+
+/// A glass island: the theme's panel fill, `panel_border` outline, panel
+/// radius and panel shadow, and the top highlight where the style has one.
+/// Children go inside with `.child(..)`. Its own shadow is not clipped by its
+/// `overflow_hidden`, only by an ancestor's.
 pub fn glass(theme: &Theme) -> Div {
+    let radius = theme.style.panel_radius;
     div()
         .relative()
-        .rounded(px(metrics::PANEL_RADIUS))
+        .rounded(px(radius))
         .bg(theme.glass)
-        .border_1()
+        .border(px(theme.style.panel_border))
         .border_color(theme.hairline)
-        .shadow_md()
         .overflow_hidden()
-        .child(
+        .shadow(shadows(theme, theme.style.panel_shadow, ShadowSize::Panel))
+        .when(theme.style.highlight(), |d| {
             // Top highlight: a brighter 1 px line just inside the edge.
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(metrics::PANEL_RADIUS))
-                .right(px(metrics::PANEL_RADIUS))
-                .h(px(1.))
-                .bg(theme.highlight),
-        )
+            d.child(div().absolute().top(px(0.)).left(px(radius)).right(px(radius)).h(px(1.)).bg(theme.highlight))
+        })
 }

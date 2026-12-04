@@ -1,0 +1,111 @@
+// Retro Arcade: Memphis. Ink-outlined slabs on a confetti page. Ported from ORMI apps/web/themes/retro-arcade.css.
+// Square slabs floating in a 16px gutter on a blush page, outlined in ink and
+// casting a flat teal offset; rounded menus and chips sit on them. Syntax is
+// the confetti: blue, coral, mint, lemon and lilac, deepened on cream paper.
+{
+  "extends": "solid",
+  "style": {
+    "panel_gap": 16,          // --frame-gutter: 16px, room for the confetti and the offset
+    "panel_radius": 0,        // --panel-radius: 0px, square slabs
+    "raised_radius": 12,      // --radius: 0.75rem, the round objects on the slabs
+    "row_inset": 0,           // --tabstrip-inset: 0px
+    "row_radius": 0,          // --radius-inner: max(0, 0 - 2 - 0)
+    "small_radius": 4,        // pills stay pills in ORMI; ~radius / 3 here
+    "panel_border": 2,        // --panel-border-width: 2px, in ink
+    "border_width": 2,        // --border-width: 2px
+    "panel_shadow": { "x": 6, "y": 6 },  // --panel-elevation: 6px 6px 0 teal
+    "raised_shadow": { "x": 6, "y": 6 }, // --elevation-overlay = --elevation-lg
+    "font_display": "Righteous",
+    "font_label": "Righteous"
+  },
+  "dark": {
+    "backdrop": "oklch(0.2 0.045 275)",         // --background, ink navy
+    "editor": "oklch(0.245 0.045 275)",         // --card
+    "glass": "oklch(0.3 0.065 300)",            // --tabstrip-background, plum
+    "glass_raised": "oklch(0.27 0.045 275)",    // --popover
+    "card": "oklch(0.38 0.09 300 / 0.5)",       // --secondary, lilac
+    "card_hover": "oklch(0.36 0.07 175)",       // --accent, mint
+    "hairline": "oklch(0.86 0.02 95)",          // --memphis-ink
+    "highlight": "#00000000",
+    "text": "oklch(0.95 0.015 95)",
+    "text_muted": "oklch(0.78 0.025 275)",
+    "text_faint": "oklch(0.62 0.03 275)",
+    "accent": "oklch(0.68 0.16 258)",           // --primary
+    "accent_fill": "oklch(0.68 0.16 258 / 0.14)",
+    "accent_fill_strong": "oklch(0.68 0.16 258 / 0.24)",
+    "warning": "oklch(0.87 0.16 98)",
+    "shadow": "oklch(0.55 0.11 192)",           // --memphis-offset, a colour not a shade
+    "origin": {
+      "user": "oklch(0.68 0.16 258)",
+      "agent": "oklch(0.74 0.14 30)",           // coral
+      "system": "oklch(0.95 0.015 95 / 0.7)"
+    },
+    "syntax": {
+      "keyword": "oklch(0.72 0.15 258)",
+      "function": "oklch(0.76 0.13 30)",
+      "type": "oklch(0.8 0.11 170)",
+      "string": "oklch(0.88 0.14 100)",
+      "constant": "oklch(0.76 0.13 300)",
+      "comment": "oklch(0.6 0.04 275)",
+      "macro": "oklch(0.74 0.16 350)",
+      "attribute": "oklch(0.85 0.12 90)",
+      "property": "oklch(0.86 0.04 258)",
+      "punctuation": "oklch(0.7 0.03 275)",
+      "escape": "oklch(0.74 0.16 350)",
+      "module": "oklch(0.76 0.1 192)",
+      "builtin_variable": "oklch(0.74 0.16 350)",
+      "parameter": "oklch(0.84 0.09 60)"
+    },
+    "ansi": [
+      "oklch(0.32 0.04 275)", "oklch(0.66 0.19 25)", "oklch(0.74 0.15 152)", "oklch(0.87 0.15 98)",
+      "oklch(0.68 0.16 258)", "oklch(0.72 0.17 330)", "oklch(0.76 0.11 200)", "oklch(0.86 0.02 95)",
+      "oklch(0.52 0.04 275)", "oklch(0.76 0.14 30)", "oklch(0.82 0.12 165)", "oklch(0.92 0.12 100)",
+      "oklch(0.78 0.12 258)", "oklch(0.8 0.13 330)", "oklch(0.84 0.09 192)", "oklch(0.97 0.012 95)"
+    ]
+  },
+  "light": {
+    "backdrop": "oklch(0.945 0.028 15)",        // blush laminate
+    "editor": "oklch(0.99 0.012 95)",           // cream
+    "glass": "oklch(0.965 0.045 102)",          // pale lemon tab strip
+    "glass_raised": "oklch(0.99 0.012 95)",
+    "card": "oklch(0.88 0.065 300 / 0.5)",      // lilac
+    "card_hover": "oklch(0.9 0.08 170)",        // mint
+    "hairline": "oklch(0.2 0.03 275)",          // ink
+    "highlight": "#00000000",
+    "text": "oklch(0.2 0.03 275)",
+    "text_muted": "oklch(0.44 0.03 275)",
+    "text_faint": "oklch(0.56 0.03 275)",
+    "accent": "oklch(0.5 0.22 262)",
+    "accent_fill": "oklch(0.5 0.22 262 / 0.14)",
+    "accent_fill_strong": "oklch(0.5 0.22 262 / 0.24)",
+    "warning": "oklch(0.49 0.11 85)",
+    "shadow": "oklch(0.66 0.12 192)",           // teal offset
+    "origin": {
+      "user": "oklch(0.5 0.22 262)",
+      "agent": "oklch(0.6 0.17 30)",
+      "system": "oklch(0.2 0.03 275 / 0.7)"
+    },
+    "syntax": {
+      "keyword": "oklch(0.5 0.22 262)",
+      "function": "oklch(0.55 0.18 28)",
+      "type": "oklch(0.5 0.1 175)",
+      "string": "oklch(0.5 0.11 95)",
+      "constant": "oklch(0.5 0.18 300)",
+      "comment": "oklch(0.64 0.03 275)",
+      "macro": "oklch(0.55 0.2 350)",
+      "attribute": "oklch(0.5 0.11 80)",
+      "property": "oklch(0.38 0.07 262)",
+      "punctuation": "oklch(0.46 0.03 275)",
+      "escape": "oklch(0.55 0.2 350)",
+      "module": "oklch(0.47 0.09 192)",
+      "builtin_variable": "oklch(0.55 0.2 350)",
+      "parameter": "oklch(0.52 0.13 50)"
+    },
+    "ansi": [
+      "oklch(0.2 0.03 275)", "oklch(0.55 0.2 25)", "oklch(0.5 0.13 150)", "oklch(0.52 0.11 90)",
+      "oklch(0.5 0.22 262)", "oklch(0.52 0.2 330)", "oklch(0.52 0.1 200)", "oklch(0.52 0.03 275)",
+      "oklch(0.4 0.03 275)", "oklch(0.6 0.19 28)", "oklch(0.56 0.14 160)", "oklch(0.58 0.12 95)",
+      "oklch(0.58 0.18 262)", "oklch(0.58 0.18 330)", "oklch(0.58 0.1 192)", "oklch(0.6 0.02 275)"
+    ]
+  }
+}

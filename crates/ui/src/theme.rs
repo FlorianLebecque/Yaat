@@ -1,7 +1,8 @@
 //! Design tokens from the shared Interfaces design (Stele: project/interfaces/design),
 //! as Scroll applies them (project/scroll/architecture/design-follows-interfaces).
-//! Dark and light, chosen by the `appearance.theme` setting. The accent is fixed
-//! until Scroll reads the wallpaper palette.
+//! A theme is a design language (`Style`: shape, borders, shadows, type) and the colours
+//! painted with it, in a dark and a light variant. Built in: Glass (the
+//! Interfaces look) and Solid (opaque, flush, flat).
 
 use gpui::{Hsla, Rgba, rgb};
 
@@ -13,6 +14,7 @@ fn alpha(hex: u32, a: f32) -> Hsla {
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub is_dark: bool,
+    pub style: Style,
     /// Window tint between glass islands, over the compositor blur.
     pub backdrop: Hsla,
     /// Glass panels: sidebar, agent panel, title bar.
@@ -45,6 +47,164 @@ pub struct Theme {
     /// The terminal's 16 ANSI colours, from the syntax hues.
     pub ansi: [Hsla; 16],
     pub origin: Origins,
+}
+
+/// The built-in styles' typefaces.
+const FONT_UI: &str = "Inter";
+const FONT_CODE: &str = "JetBrains Mono";
+
+/// How a surface is lifted off what is under it, in `Theme::shadow`'s colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shadow {
+    None,
+    /// A blurred drop shadow.
+    Soft,
+    /// A solid copy of the surface offset by (x, y), no blur (neo-brutalism, Memphis).
+    Hard { x: f32, y: f32 },
+}
+
+impl Shadow {
+    /// Part way from `self` to `to`: hard offsets slide, anything else flips halfway.
+    pub fn mix(self, to: Self, t: f32) -> Self {
+        match (self, to) {
+            (Shadow::Hard { x, y }, Shadow::Hard { x: x2, y: y2 }) => Shadow::Hard { x: x + (x2 - x) * t, y: y + (y2 - y) * t },
+            _ if t < 0.5 => self,
+            _ => to,
+        }
+    }
+}
+
+/// The design language: how surfaces are shaped, separated and raised,
+/// apart from their colours. Views read sizes from here, not from consts, so
+/// a theme can change them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    /// The window shows the desktop through the compositor blur, or is opaque.
+    pub translucent: bool,
+    /// Between panels, and between panels and the window edge. Zero lays the
+    /// panels flush, split by hairlines (`flush`).
+    pub panel_gap: f32,
+    pub panel_radius: f32,
+    /// Menus, popovers and modals.
+    pub raised_radius: f32,
+    /// A row's inset from its panel's edge; concentric styles keep
+    /// `row_radius = panel_radius - row_inset`.
+    pub row_inset: f32,
+    pub row_radius: f32,
+    /// Small elements: badges, chips, tags, inline code.
+    pub small_radius: f32,
+    /// List rows and the headers above them.
+    pub row_h: f32,
+    /// Outline width of each panel; with `panel_gap` 0, panels share one
+    /// divider this wide (0: none).
+    pub panel_border: f32,
+    /// Outline of raised surfaces, fields and buttons.
+    pub border_width: f32,
+    pub panel_shadow: Shadow,
+    /// Menus, popovers and modals.
+    pub raised_shadow: Shadow,
+    pub font_ui: &'static str,
+    pub font_code: &'static str,
+    /// Panel titles and headings.
+    pub font_display: &'static str,
+    /// Tab titles, section labels, buttons.
+    pub font_label: &'static str,
+    /// Labels set in capitals.
+    pub label_caps: bool,
+}
+
+impl Style {
+    /// Frosted islands with concentric corners (Interfaces design).
+    pub fn glass() -> Self {
+        Self {
+            translucent: true,
+            panel_gap: 6.,
+            panel_radius: 14.,
+            raised_radius: 14.,
+            row_inset: 4.,
+            row_radius: 10.,
+            small_radius: 4.,
+            row_h: 26.,
+            panel_border: 1.,
+            border_width: 1.,
+            panel_shadow: Shadow::Soft,
+            raised_shadow: Shadow::Soft,
+            font_ui: FONT_UI,
+            font_code: FONT_CODE,
+            font_display: FONT_UI,
+            font_label: FONT_UI,
+            label_caps: false,
+        }
+    }
+
+    /// Opaque panels laid flush, split by hairlines; small corners, no shadows.
+    pub fn solid() -> Self {
+        Self {
+            translucent: false,
+            panel_gap: 0.,
+            panel_radius: 0.,
+            raised_radius: 8.,
+            row_inset: 4.,
+            row_radius: 4.,
+            small_radius: 3.,
+            row_h: 24.,
+            panel_border: 1.,
+            border_width: 1.,
+            panel_shadow: Shadow::None,
+            raised_shadow: Shadow::None,
+            font_ui: FONT_UI,
+            font_code: FONT_CODE,
+            font_display: FONT_UI,
+            font_label: FONT_UI,
+            label_caps: false,
+        }
+    }
+
+    /// Panels touch, so a hairline splits them instead of a gap.
+    pub fn flush(&self) -> bool {
+        self.panel_gap < 0.5
+    }
+
+    /// The dark-mode top highlight, on soft-shadowed glass only.
+    pub fn highlight(&self) -> bool {
+        self.panel_shadow == Shadow::Soft
+    }
+
+    /// A label's text as drawn: in capitals with `label_caps`. Anything that
+    /// measures a label measures this.
+    pub fn label<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.label_caps { text.to_uppercase().into() } else { text.into() }
+    }
+
+    /// An icon button inside a row, inset from its edges.
+    pub fn icon_button_small(&self) -> f32 {
+        self.row_h - self.row_inset
+    }
+
+    /// A style part way from `self` to `to`: sizes slide, switches flip halfway.
+    pub fn mix(&self, to: &Self, t: f32) -> Self {
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        let pick = if t < 0.5 { self } else { to };
+        Self {
+            translucent: pick.translucent,
+            panel_gap: l(self.panel_gap, to.panel_gap),
+            panel_radius: l(self.panel_radius, to.panel_radius),
+            raised_radius: l(self.raised_radius, to.raised_radius),
+            row_inset: l(self.row_inset, to.row_inset),
+            row_radius: l(self.row_radius, to.row_radius),
+            small_radius: l(self.small_radius, to.small_radius),
+            row_h: l(self.row_h, to.row_h),
+            panel_border: l(self.panel_border, to.panel_border),
+            border_width: l(self.border_width, to.border_width),
+            panel_shadow: self.panel_shadow.mix(to.panel_shadow, t),
+            raised_shadow: self.raised_shadow.mix(to.raised_shadow, t),
+            font_ui: pick.font_ui,
+            font_code: pick.font_code,
+            font_display: pick.font_display,
+            font_label: pick.font_label,
+            label_caps: pick.label_caps,
+        }
+    }
 }
 
 /// Who did something: tints the brief flash that marks every change
@@ -127,11 +287,14 @@ const ACCENT: u32 = 0xb4c5ff;
 const GLASS_LIGHT: u32 = 0xfafafb;
 /// The same hue as `ACCENT` at Material tone 40 (design/accent).
 const ACCENT_LIGHT: u32 = 0x4a5c92;
+const SOLID_ACCENT: u32 = 0x7aa2ff;
+const SOLID_ACCENT_LIGHT: u32 = 0x2f5fd0;
 
 impl Theme {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
+            style: Style::glass(),
             backdrop: alpha(GLASS, 0.30),
             glass: alpha(GLASS, 0.62),
             glass_raised: alpha(GLASS, 0.93),
@@ -163,6 +326,7 @@ impl Theme {
     pub fn light() -> Self {
         Self {
             is_dark: false,
+            style: Style::glass(),
             // Above dark's 0.30: over a dark wallpaper, thinner light glass
             // turns mid-grey and the title bar's dark text loses contrast.
             backdrop: alpha(GLASS_LIGHT, 0.66),
@@ -192,6 +356,62 @@ impl Theme {
                 system: alpha(0x000000, 0.55),
                 agent: alpha(0xc0602a, 1.),
             },
+        }
+    }
+}
+
+impl Theme {
+    /// Glass in dark or light.
+    pub fn glass(dark: bool) -> Self {
+        if dark { Self::dark() } else { Self::light() }
+    }
+
+    /// Solid in dark or light: graphite surfaces, the editor a step darker
+    /// than the chrome around it, a clear blue accent.
+    pub fn solid(dark: bool) -> Self {
+        if dark {
+            let base = Self::dark();
+            Self {
+                style: Style::solid(),
+                backdrop: alpha(0x0f1012, 1.),
+                glass: alpha(0x17181b, 1.),
+                glass_raised: alpha(0x1f2024, 1.),
+                editor: alpha(0x121315, 1.),
+                card: alpha(0xffffff, 0.05),
+                card_hover: alpha(0xffffff, 0.085),
+                hairline: alpha(0xffffff, 0.085),
+                highlight: alpha(0xffffff, 0.),
+                text: alpha(0xe4e6ea, 1.),
+                text_muted: alpha(0x9ba0a9, 1.),
+                text_faint: alpha(0x60656e, 1.),
+                accent: alpha(SOLID_ACCENT, 1.),
+                accent_fill: alpha(SOLID_ACCENT, 0.14),
+                accent_fill_strong: alpha(SOLID_ACCENT, 0.22),
+                shadow: alpha(0x000000, 0.45),
+                origin: Origins { user: alpha(SOLID_ACCENT, 1.), ..base.origin },
+                ..base
+            }
+        } else {
+            let base = Self::light();
+            Self {
+                style: Style::solid(),
+                backdrop: alpha(0xe6e7ea, 1.),
+                glass: alpha(0xf3f4f6, 1.),
+                glass_raised: alpha(0xffffff, 1.),
+                editor: alpha(0xffffff, 1.),
+                card: alpha(0x000000, 0.04),
+                card_hover: alpha(0x000000, 0.07),
+                hairline: alpha(0x000000, 0.11),
+                text: alpha(0x1b1e23, 1.),
+                text_muted: alpha(0x4a505a, 1.),
+                text_faint: alpha(0x6b727d, 1.),
+                accent: alpha(SOLID_ACCENT_LIGHT, 1.),
+                accent_fill: alpha(SOLID_ACCENT_LIGHT, 0.10),
+                accent_fill_strong: alpha(SOLID_ACCENT_LIGHT, 0.16),
+                shadow: alpha(0x000000, 0.12),
+                origin: Origins { user: alpha(SOLID_ACCENT_LIGHT, 1.), ..base.origin },
+                ..base
+            }
         }
     }
 }
@@ -231,6 +451,7 @@ impl Theme {
         let m = |a: Hsla, b: Hsla| mix(a, b, t);
         Self {
             is_dark: if t < 0.5 { self.is_dark } else { to.is_dark },
+            style: self.style.mix(&to.style, t),
             backdrop: m(self.backdrop, to.backdrop),
             glass: m(self.glass, to.glass),
             glass_raised: m(self.glass_raised, to.glass_raised),
@@ -261,34 +482,26 @@ impl Theme {
 /// The theme in use, for views to read as they render.
 impl gpui::Global for Theme {}
 
-/// Spacing grid and concentric radii: outer radius = inner radius + inset.
+/// Sizes no theme changes. Those a theme does (panel gap, radii, row height,
+/// typefaces) are in `Style`, read through `Theme::style`.
 pub mod metrics {
+    /// Padding inside a panel.
     pub const GAP: f32 = 10.;
-    /// Between panels, and between panels and the window edge: tighter than
-    /// `GAP` (padding inside a panel), still wide enough to grab a resize handle.
-    pub const PANEL_GAP: f32 = 6.;
-    pub const PANEL_RADIUS: f32 = 14.;
-    pub const ROW_INSET: f32 = 4.;
-    pub const ROW_RADIUS: f32 = PANEL_RADIUS - ROW_INSET;
-    /// List rows and the headers above them.
-    pub const ROW_H: f32 = 26.;
     /// A square icon button: the activity bar's.
     pub const ICON_BUTTON: f32 = 32.;
-    /// An icon button inside a row, inset from its edges.
-    pub const ICON_BUTTON_SMALL: f32 = ROW_H - ROW_INSET;
     /// Icons fill this share of their button.
     pub const ICON_SCALE: f32 = 0.5625;
-    /// Small elements: badges, chips, tags, inline code.
-    pub const SMALL_RADIUS: f32 = 4.;
     /// Inline icons beside text.
     pub const ICON: f32 = 16.;
     /// Status dots.
     pub const DOT: f32 = 6.;
+    /// The grab area of a resize handle between flush panels, centred on the hairline.
+    pub const HANDLE: f32 = 6.;
 }
 
 /// The spacing scale: every padding, margin and gap is one of these (or a
-/// sum or difference of them). `GAP`, `PANEL_GAP` and `ROW_INSET` in
-/// `metrics` are named steps of it.
+/// sum or difference of them). `metrics::GAP` and the built-in styles'
+/// panel gap and row inset are named steps of it.
 pub mod space {
     pub const S2: f32 = 2.;
     pub const S4: f32 = 4.;
@@ -300,9 +513,8 @@ pub mod space {
     pub const S24: f32 = 24.;
 }
 
+/// Type sizes; the typefaces are the theme's (`Style::font_ui`, `font_code`).
 pub mod fonts {
-    pub const UI: &str = "Inter";
-    pub const CODE: &str = "JetBrains Mono";
     /// Labels and body.
     pub const BODY: f32 = 14.;
     /// Secondary text.
@@ -337,5 +549,31 @@ mod tests {
         // Halfway is between the two, not off through another hue.
         let mid = dark.mix(&light, 0.5).editor.to_rgb();
         assert!(mid.r > dark.editor.to_rgb().r && mid.r < light.editor.to_rgb().r);
+        // The style slides and flips with the colours.
+        let (glass, solid) = (Theme::glass(true), Theme::solid(true));
+        assert_eq!(glass.mix(&solid, 0.).style, Style::glass());
+        assert_eq!(glass.mix(&solid, 1.).style.panel_gap, Style::solid().panel_gap);
+        let early = glass.mix(&solid, 0.25).style;
+        assert!(early.panel_gap > 0. && early.panel_gap < 6. && early.translucent);
+        assert!(!glass.mix(&solid, 0.75).style.translucent);
+    }
+
+    #[test]
+    fn shadows_mix() {
+        let (a, b) = (Shadow::Hard { x: 0., y: 2. }, Shadow::Hard { x: 4., y: 6. });
+        assert_eq!(a.mix(b, 0.5), Shadow::Hard { x: 2., y: 4. });
+        assert_eq!(Shadow::Soft.mix(Shadow::None, 0.4), Shadow::Soft);
+        assert_eq!(Shadow::Soft.mix(Shadow::None, 0.6), Shadow::None);
+        let (glass, solid) = (Style::glass(), Style::solid());
+        assert_eq!(glass.mix(&solid, 0.25).panel_shadow, Shadow::Soft);
+        assert_eq!(glass.mix(&solid, 0.75).raised_shadow, Shadow::None);
+        assert!(glass.highlight() && !solid.highlight());
+    }
+
+    #[test]
+    fn labels_take_capitals_when_asked() {
+        let caps = Style { label_caps: true, ..Style::solid() };
+        assert_eq!(caps.label("Open tabs"), "OPEN TABS");
+        assert_eq!(Style::glass().label("Open tabs"), "Open tabs");
     }
 }

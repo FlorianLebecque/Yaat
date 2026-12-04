@@ -11,12 +11,13 @@ use gpui::{
     SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
-use crate::{Theme, motion, theme::{fonts, space}};
+use crate::{
+    Theme,
+    components::{ShadowSize, shadows},
+    motion,
+    theme::{fonts, space},
+};
 
-pub const ROW_H: f32 = 26.;
-const INSET: f32 = 4.;
-const RADIUS: f32 = 10.;
-const ROW_RADIUS: f32 = RADIUS - INSET;
 const MIN_W: f32 = 220.;
 /// How far from the window edge a menu keeps.
 const MARGIN: f32 = 8.;
@@ -61,11 +62,12 @@ impl Menu {
     /// flipped or shifted to stay on screen. `closing` plays it out.
     pub fn render(self, theme: &Theme, anchor: Point<Pixels>, closing: bool) -> AnyElement {
         let t = *theme;
+        let inset = t.style.row_inset;
         let mut ix = 0;
-        let mut body = div().flex().flex_col().p(px(INSET));
+        let mut body = div().flex().flex_col().p(px(inset));
         for (g, group) in self.groups.iter().enumerate() {
             if g > 0 {
-                body = body.child(div().my(px(INSET)).mx(px(INSET * 2.)).h(px(1.)).bg(t.hairline));
+                body = body.child(div().my(px(inset)).mx(px(inset * 2.)).h(px(1.)).bg(t.hairline));
             }
             for row in group {
                 body = body.child(self.row(&t, ix, row));
@@ -76,12 +78,12 @@ impl Menu {
         let panel = div()
             .id(self.id.clone())
             .min_w(px(MIN_W))
-            .rounded(px(RADIUS))
+            .rounded(px(t.style.raised_radius))
             .bg(t.glass_raised)
-            .border_1()
+            .border(px(t.style.border_width))
             .border_color(t.hairline)
-            .shadow_lg()
-            .font_family(fonts::UI)
+            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             // Clicks and hovers stop here instead of reaching what is under.
             .occlude()
@@ -112,12 +114,13 @@ impl Menu {
         div()
             .id(ix)
             .relative()
-            .h(px(ROW_H))
+            .h(px(t.style.row_h))
             .px(px(space::S10))
             .flex()
             .items_center()
             .gap(px(space::S24))
-            .rounded(px(ROW_RADIUS))
+            // Concentric with the panel.
+            .rounded(px((t.style.raised_radius - t.style.row_inset).max(0.)))
             .text_color(if row.enabled { t.text } else { t.text_faint })
             .when(lit, |d| d.bg(t.accent_fill))
             .when(chosen, |d| d.bg(t.accent_fill_strong))

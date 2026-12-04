@@ -55,6 +55,8 @@ const STEP_BUTTON_W: f32 = 26.;
 const STEP_BUTTON_H: f32 = 24.;
 /// The shown number's minimum width, so the buttons don't jump as it changes.
 const NUMBER_W: f32 = 52.;
+/// A choice with more options than this sits under its title, not beside it.
+const WIDE_CHOICE: usize = 4;
 /// A changed row's flash, in the user's tint.
 const FLASH: std::time::Duration = std::time::Duration::from_millis(700);
 
@@ -219,7 +221,7 @@ impl SettingsView {
                 .id(label)
                 .px(px(space::S12))
                 .py(px(space::S4))
-                .rounded(px(metrics::ROW_RADIUS - 4.))
+                .rounded(px(pill_radius(&t)))
                 .text_color(if on { t.text } else { t.text_muted })
                 .when(on, |d| d.bg(t.accent_fill_strong))
                 .when(!on, |d| {
@@ -227,7 +229,8 @@ impl SettingsView {
                         .hover(|d| d.bg(t.card_hover))
                         .on_click(move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: command.into() }), cx))
                 })
-                .child(label)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
         };
         let json = if self.source == Source::User { "settings.edit_user_json" } else { "settings.edit_project_json" };
         let path = self.buffer.as_ref().map(|b| b.read(cx).path.display().to_string()).unwrap_or_default();
@@ -240,12 +243,18 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(space::S12))
-                    .child(div().text_size(px(fonts::HEADING)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+                    .child(
+                        div()
+                            .font_family(t.style.font_display)
+                            .text_size(px(fonts::HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Settings"),
+                    )
                     .child(
                         div()
                             .flex()
-                            .p(px(metrics::ROW_INSET))
-                            .rounded(px(metrics::ROW_RADIUS))
+                            .p(px(t.style.row_inset))
+                            .rounded(px(t.style.row_radius))
                             .bg(t.card)
                             .child(scope("User", Source::User, "settings.open_user"))
                             .child(scope("Project", Source::Project, "settings.open_project")),
@@ -256,12 +265,13 @@ impl SettingsView {
                             .id("edit-json")
                             .px(px(space::S10))
                             .py(px(space::S4))
-                            .rounded(px(metrics::ROW_RADIUS - 4.))
+                            .rounded(px(pill_radius(&t)))
                             .cursor_pointer()
                             .text_color(t.text_muted)
                             .hover(|d| d.bg(t.card_hover).text_color(t.text))
                             .on_click(move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: json.into() }), cx))
-                            .child("Edit JSON"),
+                            .font_family(t.style.font_label)
+                            .child(t.style.label("Edit JSON").into_owned()),
                     ),
             )
             .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(match self.source {
@@ -328,8 +338,8 @@ impl SettingsView {
             Kind::Choice(options) => div()
                 .flex()
                 .flex_wrap()
-                .p(px(metrics::ROW_INSET))
-                .rounded(px(metrics::ROW_RADIUS))
+                .p(px(t.style.row_inset))
+                .rounded(px(t.style.row_radius))
                 .bg(t.card)
                 .children(options.iter().map(|&o| {
                     let on = value.as_str() == Some(o);
@@ -337,11 +347,11 @@ impl SettingsView {
                         .id(id(o))
                         .px(px(space::S10))
                         .py(px(space::S4))
-                        .rounded(px(metrics::ROW_RADIUS - 4.))
+                        .rounded(px(pill_radius(&t)))
                         .text_size(px(fonts::SECONDARY))
                         .text_color(if on { tone } else { t.text_muted })
                         .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(t.card_hover)).on_click(write(Some(o.into()))))
-                        .child(label(o));
+                        .child(if (ns, f.key) == ("appearance", "theme") { crate::themes::label(o) } else { label(o) });
                     if !on {
                         return pill.into_any_element();
                     }
@@ -370,7 +380,7 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(metrics::ROW_RADIUS - 4.))
+                        .rounded(px(pill_radius(&t)))
                         .text_color(if live { t.text_muted } else { t.text_faint })
                         .when(live, |d| {
                             d.cursor_pointer()
@@ -388,7 +398,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .p(px(space::S2))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(t.card)
                     .child(button("less", "−", less, n.is_none() || less < at))
                     .child(
@@ -397,8 +407,8 @@ impl SettingsView {
                             .relative()
                             .px(px(space::S6))
                             .py(px(space::S2))
-                            .rounded(px(metrics::ROW_RADIUS - 4.))
-                            .border_1()
+                            .rounded(px(pill_radius(&t)))
+                            .border(px(t.style.border_width))
                             .border_color(if focused { t.accent_fill_strong } else { gpui::transparent_black() })
                             .child(editor)
                             .when(empty, |d| d.child(placeholder_text(placeholder, space::S6, space::S2, t.text_faint))),
@@ -422,9 +432,9 @@ impl SettingsView {
                     .relative()
                     .px(px(space::S10))
                     .py(px(space::S4))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(t.card)
-                    .border_1()
+                    .border(px(t.style.border_width))
                     .border_color(if focused { t.accent_fill_strong } else { t.hairline })
                     .child(editor)
                     .when(empty, |d| d.child(placeholder_text(placeholder, space::S10, space::S4, t.text_faint)))
@@ -436,7 +446,7 @@ impl SettingsView {
             div()
                 .id(id("reset"))
                 .px(px(space::S6))
-                .rounded(px(metrics::SMALL_RADIUS))
+                .rounded(px(t.style.small_radius))
                 .cursor_pointer()
                 .text_color(t.text_faint)
                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -447,29 +457,38 @@ impl SettingsView {
                 })
         });
 
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .child(div().text_color(t.text).child(f.title))
+            .when(!f.help.is_empty(), |d| {
+                d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_muted).child(f.help))
+            });
+        let reset = div().w(px(t.style.icon_button_small())).flex().justify_center().children(reset);
+        // A long choice (the themes) would squeeze the title to nothing beside
+        // it, so it goes under the title and wraps across the row.
+        let wide = matches!(f.kind, Kind::Choice(options) if options.len() > WIDE_CHOICE);
+
         let flash = self.flash.filter(|(k, _)| *k == (ns, f.key)).map(|(_, n)| n);
         let user = t.origin.user;
         div()
-            .flex()
-            .items_center()
-            .gap(px(space::S16))
             .px(px(space::S12))
             .py(px(space::S10))
-            .rounded(px(metrics::ROW_RADIUS))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S2))
-                    .child(div().text_color(t.text).child(f.title))
-                    .when(!f.help.is_empty(), |d| {
-                        d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_muted).child(f.help))
-                    }),
-            )
-            .child(div().w(px(metrics::ICON_BUTTON_SMALL)).flex().justify_center().children(reset))
-            .child(control)
+            .rounded(px(t.style.row_radius))
+            .map(|d| {
+                if wide {
+                    d.flex()
+                        .flex_col()
+                        .gap(px(space::S10))
+                        .child(div().flex().items_center().gap(px(space::S16)).child(text).child(reset))
+                        .child(control)
+                } else {
+                    d.flex().items_center().gap(px(space::S16)).child(text).child(reset).child(control)
+                }
+            })
             .map(|d| match flash {
                 // The change flashes in the user's tint (every-action-shows-its-origin).
                 Some(n) => d
@@ -496,6 +515,12 @@ fn placeholder_text(text: String, x: f32, y: f32, color: gpui::Hsla) -> gpui::Di
         .items_center()
         .text_color(color)
         .child(div().truncate().child(text))
+}
+
+/// A pill inside a row-inset track: concentric with the track, never sharper
+/// than a small element.
+fn pill_radius(t: &Theme) -> f32 {
+    (t.style.row_radius - t.style.row_inset).max(t.style.small_radius)
 }
 
 /// The field `ns.key` as registered.
@@ -562,13 +587,20 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(space::S6))
-                    .child(div().px(px(space::S12)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(label(ns)))
+                    .child(
+                        div()
+                            .px(px(space::S12))
+                            .font_family(t.style.font_label)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_muted)
+                            .child(t.style.label(&label(ns)).into_owned()),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .p(px(metrics::ROW_INSET))
-                            .rounded(px(metrics::PANEL_RADIUS))
+                            .p(px(t.style.row_inset))
+                            .rounded(px(t.style.panel_radius))
                             .bg(t.card)
                             .border_1()
                             .border_color(t.hairline)
@@ -589,7 +621,7 @@ impl Render for SettingsView {
             }))
             .size_full()
             .bg(t.editor)
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .text_color(t.text)
             .with_animation(

@@ -1,0 +1,151 @@
+// Nortern: Scandinavian. Muted sage, hairlines, generous space. Ported from ORMI apps/web/themes/nortern.css.
+{
+  "extends": "solid",
+  "style": {
+    "panel_gap": 12,  // --frame-gutter: floating panels with room around them
+    "panel_radius": 12,  // --panel-radius 0.75rem
+    "raised_radius": 12,  // --radius 0.75rem
+    "row_inset": 4,  // --tabstrip-inset
+    "row_radius": 8,  // concentric: panel_radius - row_inset
+    "small_radius": 4,  // --radius-pill is a full pill in ORMI; ~radius/3 here
+    "row_h": 28,  // generous space
+    "panel_border": 1,  // --panel-border-width: a one-pixel hairline
+    "border_width": 1,
+    "panel_shadow": "soft",  // --panel-elevation: a whisper of warm shadow
+    "raised_shadow": "soft",  // --elevation-overlay = --elevation-lg
+    "font_ui": "Nunito Sans",
+    "font_display": "Nunito Sans",
+    "font_label": "Nunito Sans",  // --font-label unset: labels follow the body face
+    "font_code": "JetBrains Mono"
+  },
+  "dark": {
+    // --background: a Nordic winter night, never black
+    "backdrop": "oklch(0.215 0.03 255)",
+    // --card: the panel surface
+    "editor": "oklch(0.25 0.028 254)",
+    // --tabstrip-background: card 50% into background (colour-mixed by hand)
+    "glass": "oklch(0.2325 0.029 254.5)",
+    "glass_raised": "oklch(0.27 0.028 254)",
+    // --muted
+    "card": "oklch(0.29 0.026 254)",
+    // --accent: a fjord-blue wash
+    "card_hover": "oklch(0.32 0.027 238)",
+    // --border
+    "hairline": "oklch(0.34 0.026 254)",
+    "highlight": "oklch(1 0 0 / 0)",
+    "text": "oklch(0.92 0.008 240)",
+    "text_muted": "oklch(0.74 0.02 248)",
+    // designed: a step below --muted-foreground
+    "text_faint": "oklch(0.6 0.02 248)",
+    // --primary: sage, lifted for the night
+    "accent": "oklch(0.76 0.075 158)",
+    "accent_fill": "oklch(0.76 0.075 158 / 0.14)",
+    "accent_fill_strong": "oklch(0.76 0.075 158 / 0.24)",
+    // --warning-text
+    "warning": "oklch(0.82 0.16 82)",
+    // --nortern-shade
+    "shadow": "oklch(0.1 0.03 255 / 0.4)",
+    // agent: a birch-bark warm hue
+    "origin": { "user": "oklch(0.76 0.075 158)", "agent": "oklch(0.78 0.08 55)", "system": "oklch(0.92 0.008 240 / 0.7)" },
+    // designed: low-chroma sage, fjord, moss, heather and birch
+    "syntax": {
+      "keyword": "oklch(0.76 0.06 245)",
+      "function": "oklch(0.8 0.07 160)",
+      "type": "oklch(0.8 0.06 200)",
+      "string": "oklch(0.8 0.07 115)",
+      "constant": "oklch(0.78 0.07 55)",
+      "comment": "oklch(0.58 0.02 248)",
+      "macro": "oklch(0.76 0.06 300)",
+      "attribute": "oklch(0.74 0.06 15)",
+      "property": "oklch(0.84 0.03 230)",
+      "punctuation": "oklch(0.7 0.015 248)",
+      "escape": "oklch(0.82 0.09 80)",
+      "module": "oklch(0.78 0.045 200)",
+      "builtin_variable": "oklch(0.76 0.07 20)",
+      "parameter": "oklch(0.86 0.03 60)"
+    },
+    // designed: muted Nordic hues, still red/green/yellow/blue/magenta/cyan
+    "ansi": [
+      "oklch(0.34 0.025 255)", // black
+      "oklch(0.68 0.12 25)", // red
+      "oklch(0.74 0.1 150)", // green
+      "oklch(0.82 0.1 88)", // yellow
+      "oklch(0.7 0.09 250)", // blue
+      "oklch(0.72 0.09 320)", // magenta
+      "oklch(0.77 0.075 200)", // cyan
+      "oklch(0.86 0.008 240)", // white
+      "oklch(0.5 0.02 250)", // bright black
+      "oklch(0.74 0.12 25)", // bright red
+      "oklch(0.8 0.1 150)", // bright green
+      "oklch(0.88 0.1 88)", // bright yellow
+      "oklch(0.77 0.09 250)", // bright blue
+      "oklch(0.78 0.09 320)", // bright magenta
+      "oklch(0.83 0.075 200)", // bright cyan
+      "oklch(0.96 0.005 240)" // bright white
+    ]
+  },
+  "light": {
+    // --background: a slightly deeper linen page
+    "backdrop": "oklch(0.945 0.009 80)",
+    // --card: warm off-white panels
+    "editor": "oklch(0.985 0.004 85)",
+    // --tabstrip-background: card 50% into background (colour-mixed by hand)
+    "glass": "oklch(0.965 0.0065 82.5)",
+    "glass_raised": "oklch(0.99 0.003 85)",
+    // --muted
+    "card": "oklch(0.935 0.007 80)",
+    // --accent: a fjord-blue tint
+    "card_hover": "oklch(0.94 0.012 235)",
+    // --border
+    "hairline": "oklch(0.9 0.007 80)",
+    "highlight": "oklch(1 0 0 / 0)",
+    "text": "oklch(0.3 0.012 60)",
+    "text_muted": "oklch(0.48 0.012 65)",
+    // designed: a step below --muted-foreground
+    "text_faint": "oklch(0.6 0.012 65)",
+    // --primary: forest sage
+    "accent": "oklch(0.5 0.065 158)",
+    "accent_fill": "oklch(0.5 0.065 158 / 0.14)",
+    "accent_fill_strong": "oklch(0.5 0.065 158 / 0.24)",
+    // --warning-text
+    "warning": "oklch(0.52 0.12 70)",
+    // --nortern-shade: warm stone, never black, at the overlay's 14 %
+    "shadow": "oklch(0.35 0.02 70 / 0.14)",
+    // agent: a birch-bark warm hue
+    "origin": { "user": "oklch(0.5 0.065 158)", "agent": "oklch(0.55 0.1 50)", "system": "oklch(0.3 0.012 60 / 0.7)" },
+    "syntax": {
+      "keyword": "oklch(0.46 0.07 250)",
+      "function": "oklch(0.47 0.07 160)",
+      "type": "oklch(0.5 0.06 205)",
+      "string": "oklch(0.5 0.08 115)",
+      "constant": "oklch(0.53 0.09 50)",
+      "comment": "oklch(0.64 0.012 70)",
+      "macro": "oklch(0.48 0.07 300)",
+      "attribute": "oklch(0.5 0.08 15)",
+      "property": "oklch(0.42 0.035 230)",
+      "punctuation": "oklch(0.5 0.012 65)",
+      "escape": "oklch(0.55 0.1 75)",
+      "module": "oklch(0.45 0.05 205)",
+      "builtin_variable": "oklch(0.5 0.08 20)",
+      "parameter": "oklch(0.4 0.035 60)"
+    },
+    "ansi": [
+      "oklch(0.3 0.012 60)", // black
+      "oklch(0.52 0.13 25)", // red
+      "oklch(0.52 0.1 150)", // green
+      "oklch(0.56 0.1 85)", // yellow
+      "oklch(0.5 0.09 250)", // blue
+      "oklch(0.5 0.1 320)", // magenta
+      "oklch(0.53 0.08 200)", // cyan
+      "oklch(0.62 0.012 70)", // white
+      "oklch(0.45 0.012 60)", // bright black
+      "oklch(0.6 0.13 25)", // bright red
+      "oklch(0.6 0.1 150)", // bright green
+      "oklch(0.64 0.1 85)", // bright yellow
+      "oklch(0.58 0.09 250)", // bright blue
+      "oklch(0.58 0.1 320)", // bright magenta
+      "oklch(0.61 0.08 200)", // bright cyan
+      "oklch(0.7 0.01 70)" // bright white
+    ]
+  }
+}

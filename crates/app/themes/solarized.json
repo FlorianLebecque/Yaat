@@ -1,0 +1,94 @@
+// Solarized, by Ethan Schoonover (https://ethanschoonover.com/solarized/).
+// MIT licence, Copyright (c) 2011 Ethan Schoonover.
+// Source: https://github.com/altercation/solarized (README.md, "The Values" table:
+//   the 16 colours and their official 16-colour terminal mapping), syntax roles from
+//   https://github.com/altercation/solarized/blob/master/vim-colors-solarized/colors/solarized.vim
+//   (Statement green, Identifier/Function blue, Type yellow, Constant/String cyan,
+//   PreProc orange, Special red, Comment base01 / base1).
+// Dark: editor base03, chrome base02. Light: editor base3, chrome base2.
+// Text tiers follow Solarized's roles: text is the body tone (base0 / base00), faint the
+// comments / secondary tone (base01 / base1). Muted is also the body tone: the secondary tone
+// is under 2.5:1 on the chrome (base02 / base2), too faint for interface labels.
+{
+  "extends": "solid",
+  "dark": {
+    "backdrop": "#002b36",
+    "glass": "#073642",
+    "glass_raised": "#073642",
+    "editor": "#002b36",
+    "card": "#93a1a114",
+    "card_hover": "#93a1a124",
+    "hairline": "#586e7580",
+    "highlight": "#00000000",
+    "text": "#839496",
+    "text_muted": "#839496",
+    "text_faint": "#586e75",
+    "accent": "#268bd2",
+    "accent_fill": "#268bd224",
+    "accent_fill_strong": "#268bd238",
+    "warning": "#b58900",
+    "shadow": "#00000060",
+    "syntax": {
+      "keyword": "#859900",
+      "function": "#268bd2",
+      "type": "#b58900",
+      "string": "#2aa198",
+      "constant": "#2aa198",
+      "comment": "#586e75",
+      "macro": "#cb4b16",
+      "attribute": "#cb4b16",
+      "property": "#268bd2",
+      "punctuation": "#839496",
+      "escape": "#dc322f",
+      "module": "#b58900",
+      "builtin_variable": "#859900",
+      "parameter": "#839496"
+    },
+    "ansi": ["#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5", "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"],
+    "origin": {
+      "user": "#268bd2",
+      "agent": "#cb4b16",
+      "system": "#839496b3"
+    }
+  },
+  "light": {
+    "backdrop": "#eee8d5",
+    "glass": "#eee8d5",
+    "glass_raised": "#fdf6e3",
+    "editor": "#fdf6e3",
+    "card": "#586e7514",
+    "card_hover": "#586e7524",
+    "hairline": "#93a1a180",
+    "highlight": "#00000000",
+    "text": "#657b83",
+    "text_muted": "#657b83",
+    "text_faint": "#93a1a1",
+    "accent": "#268bd2",
+    "accent_fill": "#268bd224",
+    "accent_fill_strong": "#268bd238",
+    "warning": "#b58900",
+    "shadow": "#00000020",
+    "syntax": {
+      "keyword": "#859900",
+      "function": "#268bd2",
+      "type": "#b58900",
+      "string": "#2aa198",
+      "constant": "#2aa198",
+      "comment": "#93a1a1",
+      "macro": "#cb4b16",
+      "attribute": "#cb4b16",
+      "property": "#268bd2",
+      "punctuation": "#657b83",
+      "escape": "#dc322f",
+      "module": "#b58900",
+      "builtin_variable": "#859900",
+      "parameter": "#657b83"
+    },
+    "ansi": ["#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5", "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"],
+    "origin": {
+      "user": "#268bd2",
+      "agent": "#cb4b16",
+      "system": "#657b838c"
+    }
+  }
+}

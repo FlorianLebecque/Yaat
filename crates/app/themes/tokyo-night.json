@@ -1,0 +1,90 @@
+// Tokyo Night for Scroll. Dark = Tokyo Night "night", light = Tokyo Night "day".
+// Credit: Folke Lemaitre, tokyonight.nvim (after enkia's Tokyo Night). Licence: MIT.
+// Sources:
+//   https://github.com/folke/tokyonight.nvim/blob/main/lua/tokyonight/colors/storm.lua and night.lua (palette)
+//   https://github.com/folke/tokyonight.nvim/blob/main/extras/lua/tokyonight_day.lua (resolved day palette)
+//   https://github.com/folke/tokyonight.nvim/blob/main/lua/tokyonight/groups/base.lua and treesitter.lua (syntax)
+//   https://github.com/folke/tokyonight.nvim/blob/main/extras/kitty/tokyonight_night.conf and tokyonight_day.conf (ANSI, borders)
+// glass = bg_dark (sidebar), backdrop = bg_dark1, glass_raised = bg_highlight (night) / bg (day).
+// Text tiers follow tokyonight.nvim in both variants: text fg, muted fg_dark, faint dark5.
+{
+  "extends": "solid",
+  "dark": {
+    "editor": "#1a1b26",
+    "glass": "#16161e",
+    "backdrop": "#0c0e14",
+    "glass_raised": "#292e42",
+    "card": "#c0caf50d",
+    "card_hover": "#c0caf517",
+    "hairline": "#292e42",
+    "highlight": "#00000000",
+    "text": "#c0caf5",
+    "text_muted": "#a9b1d6",
+    "text_faint": "#737aa2",
+    "accent": "#7aa2f7",
+    "accent_fill": "#7aa2f724",
+    "accent_fill_strong": "#7aa2f738",
+    "warning": "#e0af68",
+    "shadow": "#00000060",
+    "syntax": {
+      "keyword": "#9d7cd8",
+      "function": "#7aa2f7",
+      "type": "#2ac3de",
+      "string": "#9ece6a",
+      "constant": "#ff9e64",
+      "comment": "#565f89",
+      "macro": "#7dcfff",
+      "attribute": "#7dcfff",
+      "property": "#73daca",
+      "punctuation": "#a9b1d6",
+      "escape": "#bb9af7",
+      "module": "#7dcfff",
+      "builtin_variable": "#f7768e",
+      "parameter": "#e0af68"
+    },
+    "ansi": [
+      "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+      "#414868", "#ff899d", "#9fe044", "#faba4a", "#8db0ff", "#c7a9ff", "#a4daff", "#c0caf5"
+    ],
+    "origin": { "user": "#7aa2f7", "agent": "#ff9e64", "system": "#c0caf5b3" }
+  },
+  "light": {
+    "editor": "#e1e2e7",
+    "glass": "#d0d5e3",
+    "backdrop": "#c1c9df",
+    "glass_raised": "#e1e2e7",
+    "card": "#3760bf0f",
+    "card_hover": "#3760bf1a",
+    "hairline": "#b4b5b9",
+    "highlight": "#00000000",
+    "text": "#3760bf",
+    "text_muted": "#6172b0",
+    "text_faint": "#68709a",
+    "accent": "#2e7de9",
+    "accent_fill": "#2e7de924",
+    "accent_fill_strong": "#2e7de938",
+    "warning": "#8c6c3e",
+    "shadow": "#00000020",
+    "syntax": {
+      "keyword": "#7847bd",
+      "function": "#2e7de9",
+      "type": "#188092",
+      "string": "#587539",
+      "constant": "#b15c00",
+      "comment": "#848cb5",
+      "macro": "#007197",
+      "attribute": "#007197",
+      "property": "#387068",
+      "punctuation": "#6172b0",
+      "escape": "#9854f1",
+      "module": "#007197",
+      "builtin_variable": "#f52a65",
+      "parameter": "#8c6c3e"
+    },
+    "ansi": [
+      "#b4b5b9", "#f52a65", "#587539", "#8c6c3e", "#2e7de9", "#9854f1", "#007197", "#6172b0",
+      "#a1a6c5", "#ff4774", "#5c8524", "#a27629", "#358aff", "#a463ff", "#007ea8", "#3760bf"
+    ],
+    "origin": { "user": "#2e7de9", "agent": "#b15c00", "system": "#3760bf8c" }
+  }
+}

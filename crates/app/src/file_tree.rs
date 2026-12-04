@@ -55,7 +55,6 @@ use scroll_ui::{
     theme::{fonts, metrics},
 };
 
-const ROW_H: f32 = 26.;
 const INDENT: f32 = 14.;
 
 pub enum FileTreeEvent {
@@ -85,7 +84,7 @@ impl FileTreeView {
         let mut view = Self {
             tree,
             selected: None,
-            scroll: SmoothScroll::new(ROW_H),
+            scroll: SmoothScroll::new(theme.style.row_h),
             view_h: Default::default(),
             theme,
         };
@@ -104,7 +103,8 @@ impl FileTreeView {
         self.update_bounds();
         // A tree not drawn yet (just made) has no height: assume a screenful.
         let height = Some(self.view_h.get()).filter(|h| *h > 0.).unwrap_or(600.);
-        self.scroll.reveal(ix as f32 * ROW_H, height, ROW_H * 2., Instant::now());
+        let row_h = self.row_h();
+        self.scroll.reveal(ix as f32 * row_h, height, row_h * 2., Instant::now());
         self.selected = Some(path.to_path_buf());
         cx.emit(FileTreeEvent::ExpandedChanged);
         cx.notify();
@@ -125,8 +125,14 @@ impl FileTreeView {
         }
     }
 
+    /// A row's height: the theme's.
+    fn row_h(&self) -> f32 {
+        self.theme.style.row_h
+    }
+
     fn update_bounds(&mut self) {
-        self.scroll.set_max(self.tree.rows().len().saturating_sub(1) as f32 * ROW_H);
+        self.scroll.set_line_height(self.row_h());
+        self.scroll.set_max(self.tree.rows().len().saturating_sub(1) as f32 * self.row_h());
     }
 
     fn click(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -143,7 +149,7 @@ impl FileTreeView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let dy = -event.delta.pixel_delta(px(ROW_H)).y.as_f32();
+        let dy = -event.delta.pixel_delta(px(self.row_h())).y.as_f32();
         if dy != 0. {
             self.scroll.scroll_by(dy, event.delta.precise(), Instant::now());
         }
@@ -170,10 +176,10 @@ impl Render for FileTreeView {
         let t = self.theme;
         let scale = window.scale_factor();
         let offset = (self.scroll.offset() * scale).round() / scale;
-        let pad = metrics::ROW_INSET;
+        let (pad, row_h, row_radius) = (t.style.row_inset, t.style.row_h, t.style.row_radius);
         let rows = self.tree.rows();
-        let first = ((offset - pad) / ROW_H).floor().max(0.) as usize;
-        let visible = (window.viewport_size().height.as_f32() / ROW_H).ceil() as usize + 2;
+        let first = ((offset - pad) / row_h).floor().max(0.) as usize;
+        let visible = (window.viewport_size().height.as_f32() / row_h).ceil() as usize + 2;
         let last = (first + visible).min(rows.len());
         let left = metrics::GAP;
 
@@ -185,7 +191,7 @@ impl Render for FileTreeView {
                     .absolute()
                     .top(px(0.))
                     .bottom(px(0.))
-                    .left(px(left - metrics::ROW_INSET + d as f32 * INDENT + INDENT / 2. - 0.5))
+                    .left(px(left - pad + d as f32 * INDENT + INDENT / 2. - 0.5))
                     .w(px(1.))
                     .bg(t.hairline)
             });
@@ -197,12 +203,12 @@ impl Render for FileTreeView {
             div()
                 .id(ElementId::NamedInteger("tree-row".into(), ix as u64))
                 .relative()
-                .h(px(ROW_H))
-                .mx(px(metrics::ROW_INSET))
-                .rounded(px(metrics::ROW_RADIUS))
+                .h(px(row_h))
+                .mx(px(pad))
+                .rounded(px(row_radius))
                 .flex()
                 .items_center()
-                .pl(px(left - metrics::ROW_INSET + row.depth as f32 * INDENT))
+                .pl(px(left - pad + row.depth as f32 * INDENT))
                 .cursor_pointer()
                 .text_size(px(fonts::BODY))
                 .text_color(if row.entry.is_dir { t.text } else { t.text_muted })
@@ -241,14 +247,14 @@ impl Render for FileTreeView {
                     .absolute()
                     .size_full()
             })
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .child(
                 div()
                     .absolute()
                     .left(px(0.))
                     .right(px(0.))
-                    .top(px(pad + first as f32 * ROW_H - offset))
+                    .top(px(pad + first as f32 * row_h - offset))
                     .flex()
                     .flex_col()
                     .children(items),

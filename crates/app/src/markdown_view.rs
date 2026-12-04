@@ -117,7 +117,7 @@ impl Render for MarkdownView {
             }))
             .size_full()
             .bg(t.editor)
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .text_color(t.text)
     }
 }

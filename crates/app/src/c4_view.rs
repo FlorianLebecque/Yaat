@@ -26,7 +26,9 @@ use scroll_c4::{
     view::{ComputedView, relation},
 };
 use scroll_ui::{
-    Theme, motion,
+    Theme,
+    components::{ShadowSize, shadows},
+    motion,
     theme::{fonts, metrics, space},
 };
 
@@ -537,16 +539,18 @@ impl C4View {
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let pill_radius = (t.style.row_radius - t.style.row_inset).max(t.style.small_radius);
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
                 .px(px(space::S8))
                 .py(px(space::S2))
-                .rounded(px(metrics::ROW_RADIUS - 4.))
+                .rounded(px(pill_radius))
                 .cursor_pointer()
                 .text_color(t.text_muted)
                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                .child(label)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
         };
         let title: SharedString = match (&self.shown, &self.current) {
             (Some(s), _) => s.view.title.clone().into(),
@@ -563,12 +567,12 @@ impl C4View {
             .px(px(metrics::GAP))
             .border_b_1()
             .border_color(t.hairline)
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::SECONDARY))
             .when(!self.back.is_empty(), |d| {
                 d.child(button("c4-back", "‹ Back").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx))))
             })
-            .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().font_family(t.style.font_display).text_color(t.text).font_weight(FontWeight::MEDIUM).child(title))
             .when(self.laying_out || self.reloading, |d| d.child(div().text_color(t.text_faint).child("laying out…")))
             .child(div().flex_1())
             .when(problems > 0, |d| {
@@ -578,7 +582,7 @@ impl C4View {
                         .id("c4-problems")
                         .px(px(space::S8))
                         .py(px(space::S2))
-                        .rounded(px(metrics::ROW_RADIUS - 4.))
+                        .rounded(px(pill_radius))
                         .cursor_pointer()
                         .text_color(t.origin.agent)
                         .hover(|d| d.bg(t.card_hover))
@@ -611,13 +615,13 @@ impl C4View {
             .w(px(MENU_W))
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll()
-            .p(px(metrics::ROW_INSET))
-            .rounded(px(metrics::PANEL_RADIUS))
+            .p(px(t.style.row_inset))
+            .rounded(px(t.style.raised_radius))
             .bg(t.glass_raised)
-            .border_1()
+            .border(px(t.style.border_width))
             .border_color(t.hairline)
-            .shadow_lg()
-            .font_family(fonts::UI)
+            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(views.into_iter().enumerate().map(|(i, (id, title))| {
@@ -628,7 +632,8 @@ impl C4View {
                     .gap(px(space::S8))
                     .px(px(space::S8))
                     .py(px(space::S6))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    // Concentric with the popover.
+                    .rounded(px((t.style.raised_radius - t.style.row_inset).max(0.)))
                     .cursor_pointer()
                     .when(current, |d| d.bg(t.accent_fill))
                     .hover(|d| d.bg(t.card_hover))
@@ -665,7 +670,7 @@ impl C4View {
             .py(px(space::S6))
             .border_t_1()
             .border_color(t.hairline)
-            .font_family(fonts::CODE)
+            .font_family(t.style.font_code)
             .text_size(px(fonts::SECONDARY))
             .text_color(t.text_muted)
             .children(rows.into_iter().map(|r| div().child(r)))
@@ -683,7 +688,7 @@ impl C4View {
             .map(|(i, n)| NodeDraw {
                 rect: cam.rect(layout.nodes[i]),
                 shape: Shape::of(&n.style),
-                color: scene::color(n.style.color.as_deref(), &custom, "primary"),
+                color: scene::color(&self.theme, n.style.color.as_deref(), &custom, "primary"),
                 compound: !n.children.is_empty(),
                 compound_alpha: n.style.opacity.unwrap_or(15) as f32 / 100. * 0.4,
                 hovered: interactive && self.hovered == Some(i),
@@ -701,7 +706,7 @@ impl C4View {
                 EdgeDraw {
                     points: path.points.iter().map(|&(x, y)| cam.point(x, y)).collect(),
                     tip: path.end_tip.map(|(x, y)| cam.point(x, y)),
-                    color: scene::color(style.color.as_deref(), &custom, "gray"),
+                    color: scene::color(&self.theme, style.color.as_deref(), &custom, "gray"),
                     line: Line::of(&style),
                     head: style.head.as_deref() != Some("none"),
                 }
@@ -798,7 +803,7 @@ impl C4View {
         }
         let (view, layout) = (&shown.view, &shown.layout);
         let custom = self.model.as_ref().map(|m| m.colors.clone()).unwrap_or_default();
-        let colors: Vec<Hsla> = view.nodes.iter().map(|n| scene::color(n.style.color.as_deref(), &custom, "primary")).collect();
+        let colors: Vec<Hsla> = view.nodes.iter().map(|n| scene::color(&t, n.style.color.as_deref(), &custom, "primary")).collect();
 
         // Edge labels, centred on dot's label positions.
         for path in &layout.edges {
@@ -962,7 +967,7 @@ impl Render for C4View {
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
-                    .font_family(fonts::UI)
+                    .font_family(t.style.font_ui)
                     .cursor_grab()
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.on_scroll(e, cx)))
                     .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.on_pinch(e, cx)))

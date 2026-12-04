@@ -1,0 +1,113 @@
+// Punk Runner: Cyberpunk HUD. Neon rules, cut corners, split-colour titles. Ported from ORMI apps/web/themes/punk-runner.css.
+// Near-tiled panels (3px gutter) each in one thin neon-teal rule, flat; only
+// raised surfaces lift, on a tight teal glow in dark. Syntax is neon on
+// teal-black: neon crimson and cyan, the title fringe's red/cyan split, with
+// amber and magenta beside them.
+{
+  "extends": "solid",
+  "style": {
+    "panel_gap": 3,           // --frame-gutter: 3px
+    "panel_radius": 8,        // --panel-radius: 8px (a chamfer in ORMI)
+    "raised_radius": 6,       // --radius: 6px
+    "row_inset": 2,           // --tabstrip-inset: 2px
+    "row_radius": 5,          // --radius-inner: 8 - 1 - 2, concentric
+    "small_radius": 3,        // --radius-pill: 3px
+    "panel_border": 1,        // --panel-border-width: 1px, in --hud-edge
+    "border_width": 1,        // --border-width (globals' 1px)
+    "panel_shadow": "none",   // --panel-elevation: none
+    "raised_shadow": "soft",  // --elevation-overlay: hairline + tight halo + drop
+    "font_display": "Chakra Petch",
+    "font_label": "Chakra Petch",
+    "label_caps": true        // --label-transform: uppercase
+  },
+  "dark": {
+    "backdrop": "oklch(0.155 0.018 200)",       // --background, teal-black
+    "editor": "oklch(0.182 0.02 200)",          // --card, a hair lighter
+    "glass": "oklch(0.165 0.019 200)",          // --sidebar (tab strips are the page colour in ORMI)
+    "glass_raised": "oklch(0.205 0.026 200)",   // --popover
+    "card": "oklch(0.225 0.024 200)",           // --muted
+    "card_hover": "oklch(0.285 0.055 192)",     // --accent
+    "hairline": "oklch(0.54 0.1 190)",          // --hud-edge, the neon rule
+    "highlight": "#00000000",
+    "text": "oklch(0.93 0.018 190)",
+    "text_muted": "oklch(0.73 0.06 190)",
+    "text_faint": "oklch(0.58 0.05 190)",
+    "accent": "oklch(0.66 0.235 13)",           // --primary, neon crimson
+    "accent_fill": "oklch(0.66 0.235 13 / 0.14)",
+    "accent_fill_strong": "oklch(0.66 0.235 13 / 0.24)",
+    "warning": "oklch(0.82 0.16 82)",
+    "shadow": "oklch(0.8 0.13 185 / 0.28)",     // the one glow: a teal halo
+    "origin": {
+      "user": "oklch(0.66 0.235 13)",
+      "agent": "oklch(0.76 0.15 55)",           // sodium orange
+      "system": "oklch(0.93 0.018 190 / 0.7)"
+    },
+    "syntax": {
+      "keyword": "oklch(0.68 0.22 10)",
+      "function": "oklch(0.84 0.13 195)",
+      "type": "oklch(0.82 0.13 170)",
+      "string": "oklch(0.82 0.16 82)",
+      "constant": "oklch(0.72 0.2 330)",
+      "comment": "oklch(0.52 0.05 200)",
+      "macro": "oklch(0.7 0.22 355)",
+      "attribute": "oklch(0.8 0.14 70)",
+      "property": "oklch(0.86 0.06 195)",
+      "punctuation": "oklch(0.64 0.06 195)",
+      "escape": "oklch(0.72 0.2 330)",
+      "module": "oklch(0.78 0.1 225)",
+      "builtin_variable": "oklch(0.68 0.22 10)",
+      "parameter": "oklch(0.88 0.09 105)"
+    },
+    "ansi": [
+      "oklch(0.27 0.04 200)", "oklch(0.66 0.23 13)", "oklch(0.76 0.18 150)", "oklch(0.82 0.16 82)",
+      "oklch(0.68 0.15 245)", "oklch(0.7 0.22 340)", "oklch(0.84 0.14 195)", "oklch(0.85 0.02 190)",
+      "oklch(0.5 0.05 200)", "oklch(0.74 0.2 13)", "oklch(0.84 0.16 150)", "oklch(0.9 0.14 90)",
+      "oklch(0.76 0.12 245)", "oklch(0.78 0.18 340)", "oklch(0.9 0.11 195)", "oklch(0.97 0.01 190)"
+    ]
+  },
+  "light": {
+    "backdrop": "oklch(0.962 0.012 205)",
+    "editor": "oklch(0.988 0.006 205)",
+    "glass": "oklch(0.95 0.014 205)",           // --sidebar
+    "glass_raised": "oklch(0.992 0.005 205)",
+    "card": "oklch(0.91 0.04 195 / 0.6)",       // --secondary
+    "card_hover": "oklch(0.9 0.05 192)",
+    "hairline": "oklch(0.42 0.06 205)",         // --hud-edge, dark teal ink
+    "highlight": "#00000000",
+    "text": "oklch(0.2 0.03 210)",
+    "text_muted": "oklch(0.45 0.035 210)",
+    "text_faint": "oklch(0.56 0.03 210)",
+    "accent": "oklch(0.55 0.215 13)",
+    "accent_fill": "oklch(0.55 0.215 13 / 0.14)",
+    "accent_fill_strong": "oklch(0.55 0.215 13 / 0.24)",
+    "warning": "oklch(0.52 0.13 70)",
+    "shadow": "oklch(0.2 0.03 210 / 0.3)",      // daylight: a crisp teal-black drop, no glow
+    "origin": {
+      "user": "oklch(0.55 0.215 13)",
+      "agent": "oklch(0.6 0.16 55)",
+      "system": "oklch(0.2 0.03 210 / 0.7)"
+    },
+    "syntax": {
+      "keyword": "oklch(0.52 0.21 13)",
+      "function": "oklch(0.5 0.11 200)",
+      "type": "oklch(0.5 0.1 170)",
+      "string": "oklch(0.52 0.13 70)",
+      "constant": "oklch(0.5 0.2 330)",
+      "comment": "oklch(0.63 0.03 210)",
+      "macro": "oklch(0.52 0.22 355)",
+      "attribute": "oklch(0.5 0.12 75)",
+      "property": "oklch(0.38 0.06 205)",
+      "punctuation": "oklch(0.48 0.035 210)",
+      "escape": "oklch(0.5 0.2 330)",
+      "module": "oklch(0.45 0.09 230)",
+      "builtin_variable": "oklch(0.52 0.21 13)",
+      "parameter": "oklch(0.48 0.1 105)"
+    },
+    "ansi": [
+      "oklch(0.2 0.03 210)", "oklch(0.55 0.215 13)", "oklch(0.52 0.15 150)", "oklch(0.55 0.13 75)",
+      "oklch(0.5 0.16 245)", "oklch(0.52 0.2 335)", "oklch(0.52 0.1 200)", "oklch(0.5 0.03 210)",
+      "oklch(0.4 0.03 210)", "oklch(0.6 0.21 13)", "oklch(0.58 0.15 150)", "oklch(0.6 0.13 80)",
+      "oklch(0.56 0.15 245)", "oklch(0.58 0.19 335)", "oklch(0.58 0.1 200)", "oklch(0.6 0.02 210)"
+    ]
+  }
+}

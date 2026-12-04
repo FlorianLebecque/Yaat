@@ -21,7 +21,9 @@ use gpui::{
 };
 use scroll_graph::{EdgePath, Graph, LayoutError, Rect};
 use scroll_ui::{
-    Theme, motion,
+    Theme,
+    components::{ShadowSize, shadows},
+    motion,
     theme::{fonts, metrics, space},
 };
 
@@ -409,7 +411,7 @@ fn graph_layer(
             .w(px(r.w))
             .h(px(r.h))
             .p(px(space::S10 * z))
-            .rounded(px(metrics::ROW_RADIUS * z))
+            .rounded(px(t.style.row_radius * z))
             .bg(t.card)
             .border_1()
             .border_color(t.hairline)
@@ -473,7 +475,7 @@ fn page_window(page: AnyElement, cam: Camera, frame: Rect, alpha: f32, theme: Th
         .overflow_hidden()
         .bg(t.glass_raised)
         .opacity(alpha)
-        .when(inside, |d| d.rounded(px(metrics::ROW_RADIUS)).border_1().border_color(t.hairline))
+        .when(inside, |d| d.rounded(px(t.style.row_radius)).border_1().border_color(t.hairline))
         .child(div().absolute().left(px(-r.x)).top(px(-r.y)).w(px(frame.w)).h(px(frame.h)).child(page))
         .into_any_element()
 }
@@ -632,11 +634,12 @@ fn shell(
         div()
             .id(name("back"))
             .px(px(space::S8))
-            .rounded(px(metrics::SMALL_RADIUS))
+            .rounded(px(t.style.small_radius))
             .cursor_pointer()
+            .font_family(t.style.font_label)
             .text_color(t.text_muted)
             .hover(|d| d.bg(t.card_hover).text_color(t.text))
-            .child("‹ Back")
+            .child(t.style.label("‹ Back").into_owned())
             .on_click(move |_, window, cx| back(window, cx))
     });
     let panel = div()
@@ -657,11 +660,12 @@ fn shell(
         .h(viewport.height * 0.8)
         .flex()
         .flex_col()
-        .rounded(px(metrics::ROW_RADIUS * 2.))
+        .rounded(px(t.style.raised_radius))
         .bg(t.glass_raised)
-        .border_1()
+        .border(px(t.style.border_width))
         .border_color(t.hairline)
-        .font_family(fonts::UI)
+        .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+        .font_family(t.style.font_ui)
         .text_size(px(fonts::BODY))
         .child(
             div()
@@ -674,7 +678,14 @@ fn shell(
                 .border_color(t.hairline)
                 .gap(px(space::S6))
                 .children(back_button)
-                .child(div().flex_none().text_color(t.text).font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(t.style.font_display)
+                        .text_color(t.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title.to_string()),
+                )
                 .when_some(crumb, |d, crumb| {
                     d.child(div().flex_none().text_color(t.text_faint).child("›"))
                         .child(div().min_w_0().truncate().text_color(t.text_muted).child(crumb))
@@ -684,7 +695,7 @@ fn shell(
                     div()
                         .id(name("close"))
                         .px(px(space::S8))
-                        .rounded(px(metrics::SMALL_RADIUS))
+                        .rounded(px(t.style.small_radius))
                         .cursor_pointer()
                         .text_color(t.text_muted)
                         .hover(|d| d.bg(t.card_hover).text_color(t.text))
