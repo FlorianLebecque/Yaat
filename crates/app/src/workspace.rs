@@ -47,7 +47,11 @@ use crate::{
     settings, settings_view, text_select,
     viewers::{self, ViewerHost},
 };
-use yaat_core::{settings::Source, when};
+use yaat_core::{
+    buffer::{Author, Buffer, Change},
+    settings::Source,
+    when,
+};
 
 mod menus;
 
@@ -1136,6 +1140,55 @@ impl Workspace {
             view.update(cx, |v, cx| v.set(symbol.to_string(), files, encoding, cx));
         }
         self.changed(cx);
+    }
+
+    /// A language server's edits (a rename, a code action). A file held in a
+    /// buffer changes there, as one undoable edit; if no tab shows it and it
+    /// had no unsaved changes, it is saved. A file not held is edited on disk,
+    /// and the servers told.
+    pub(crate) fn apply_server_edits(
+        &mut self,
+        files: &[yaat_lsp::FileEdits],
+        encoding: yaat_lsp::Encoding,
+        cx: &mut Context<Self>,
+    ) {
+        let changes = |text: &str, file: &yaat_lsp::FileEdits| -> Vec<Change> {
+            yaat_lsp::to_byte_edits(text, &file.edits, encoding).into_iter().map(|(r, t)| Change::new(r, t)).collect()
+        };
+        let mut written = Vec::new();
+        for file in files {
+            let shown = self.layout.tabs.values().any(|k| k.file().is_some_and(|f| self.root.join(f) == file.path));
+            match self.buffers.get(&file.path).cloned() {
+                Some(buffer) => buffer.update(cx, |f, cx| {
+                    let unsaved = f.buffer.is_dirty();
+                    let text = f.buffer.text();
+                    if let Err(e) = f.buffer.edit(Author::User, changes(&text, file)) {
+                        eprintln!("yaat: server edit to {} not applied: {e}", file.path.display());
+                        return;
+                    }
+                    if !shown && !unsaved && let Err(e) = f.save() {
+                        eprintln!("yaat: cannot save {}: {e}", file.path.display());
+                    }
+                    cx.notify();
+                }),
+                None => {
+                    let edited = std::fs::read_to_string(&file.path).map_err(|e| e.to_string()).and_then(|text| {
+                        let mut b = Buffer::new(&text);
+                        b.edit(Author::User, changes(&text, file)).map_err(|e| e.to_string())?;
+                        std::fs::write(&file.path, b.text()).map_err(|e| e.to_string())
+                    });
+                    match edited {
+                        Ok(()) => written.push(file.path.clone()),
+                        Err(e) => eprintln!("yaat: server edit to {} not applied: {e}", file.path.display()),
+                    }
+                }
+            }
+        }
+        if !written.is_empty()
+            && let Some(lsp) = Lsp::global(cx)
+        {
+            lsp.read(cx).files_changed(&written);
+        }
     }
 
     /// The tab that shows `path`: in viewer `viewer` (`Some("")`: the text

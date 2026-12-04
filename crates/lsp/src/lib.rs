@@ -81,6 +81,13 @@ pub struct TextEdit {
     pub new_text: String,
 }
 
+/// A server's edits to one file, against its text as the server knows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileEdits {
+    pub path: PathBuf,
+    pub edits: Vec<TextEdit>,
+}
+
 type Pending = Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>>;
 
 /// One running language server.
@@ -147,7 +154,11 @@ impl Client {
                     "workspaceFolders": [{ "uri": uri, "name": name }],
                     "capabilities": {
                         "general": { "positionEncodings": ["utf-8", "utf-16"] },
-                        "workspace": { "configuration": true, "workspaceFolders": true },
+                        "workspace": {
+                        "configuration": true,
+                        "workspaceFolders": true,
+                        "workspaceEdit": { "documentChanges": true },
+                    },
                         "textDocument": {
                             "synchronization": { "didSave": true },
                             "publishDiagnostics": {},
@@ -207,6 +218,13 @@ impl Client {
 
     pub fn did_close(&self, path: &Path) {
         self.notify("textDocument/didClose", json!({ "textDocument": { "uri": path_to_uri(path) } }));
+    }
+
+    /// Files changed on disk behind the server's back (an edit written to a
+    /// file no tab shows).
+    pub fn did_change_files(&self, paths: &[PathBuf]) {
+        let changes: Vec<Value> = paths.iter().map(|p| json!({ "uri": path_to_uri(p), "type": 2 })).collect();
+        self.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
     }
 
     /// What the server says about the symbol at `at`, as Markdown.
@@ -365,6 +383,50 @@ fn locations(v: &Value) -> Vec<Location> {
     }
 }
 
+/// A `WorkspaceEdit`'s text edits by file, from `changes` or
+/// `documentChanges` (whose file creations, renames and deletions are left
+/// out: Yaat does not offer them).
+pub fn workspace_edit(v: &Value) -> Vec<FileEdits> {
+    let edits = |list: &Value| -> Vec<TextEdit> {
+        list.as_array()
+            .map(|all| {
+                all.iter()
+                    .filter_map(|e| Some(TextEdit { range: range(&e["range"])?, new_text: e["newText"].as_str()?.to_string() }))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out: Vec<FileEdits> = Vec::new();
+    let mut add = |uri: &Value, list: Vec<TextEdit>| {
+        let Some(path) = uri.as_str().and_then(uri_to_path) else { return };
+        match out.iter_mut().find(|f| f.path == path) {
+            Some(f) => f.edits.extend(list),
+            None => out.push(FileEdits { path, edits: list }),
+        }
+    };
+    if let Some(changes) = v["documentChanges"].as_array() {
+        for change in changes.iter().filter(|c| c.get("kind").is_none()) {
+            add(&change["textDocument"]["uri"], edits(&change["edits"]));
+        }
+    } else if let Some(changes) = v["changes"].as_object() {
+        for (uri, list) in changes {
+            add(&Value::String(uri.clone()), edits(list));
+        }
+    }
+    out.retain(|f| !f.edits.is_empty());
+    out
+}
+
+/// A file's edits as byte ranges of `text`, in order.
+pub fn to_byte_edits(text: &str, edits: &[TextEdit], encoding: Encoding) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut out: Vec<_> = edits
+        .iter()
+        .map(|e| (to_offset(text, e.range.start, encoding)..to_offset(text, e.range.end, encoding), e.new_text.clone()))
+        .collect();
+    out.sort_by_key(|(r, _)| (r.start, r.end));
+    out
+}
+
 /// Hover contents as Markdown: `MarkupContent`, a `MarkedString` (plain, or
 /// code in a language) or a list of them.
 fn hover_markdown(v: &Value) -> Option<String> {
@@ -385,18 +447,13 @@ fn hover_markdown(v: &Value) -> Option<String> {
 
 /// `text` with `edits` made (they do not overlap, as LSP requires).
 pub fn apply_edits(text: &str, edits: &[TextEdit], encoding: Encoding) -> String {
-    let mut spans: Vec<(usize, usize, &str)> = edits
-        .iter()
-        .map(|e| (to_offset(text, e.range.start, encoding), to_offset(text, e.range.end, encoding), e.new_text.as_str()))
-        .collect();
-    spans.sort_by_key(|&(start, end, _)| (start, end));
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    for (start, end, new) in spans {
-        let start = start.max(at);
+    for (range, new) in to_byte_edits(text, edits, encoding) {
+        let start = range.start.max(at);
         out.push_str(&text[at..start]);
-        out.push_str(new);
-        at = end.max(start);
+        out.push_str(&new);
+        at = range.end.max(start);
     }
     out.push_str(&text[at..]);
     out
@@ -510,6 +567,18 @@ mod tests {
     }
 
     #[test]
+    fn edits_become_byte_ranges_in_order() {
+        let text = "let é = 1;\né + é";
+        let at = |line, character| Position { line, character };
+        let edit = |s: Position, e: Position| TextEdit { range: Range { start: s, end: e }, new_text: "x".into() };
+        let edits = [edit(at(1, 4), at(1, 5)), edit(at(0, 4), at(0, 5)), edit(at(1, 0), at(1, 1))];
+        let bytes = to_byte_edits(text, &edits, Encoding::Utf16);
+        let ranges: Vec<_> = bytes.iter().map(|(r, _)| &text[r.clone()]).collect();
+        assert_eq!(ranges, ["é", "é", "é"]);
+        assert!(bytes.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    }
+
+    #[test]
     fn uris_round_trip() {
         let path = Path::new("/home/me/My Project/a#b.php");
         let uri = path_to_uri(path);
@@ -527,6 +596,16 @@ mod tests {
         assert!(locations(&Value::Null).is_empty());
         assert_eq!(hover_markdown(&json!({ "kind": "markdown", "value": "**x**" })).unwrap(), "**x**");
         assert_eq!(hover_markdown(&json!([{ "language": "php", "value": "$a" }, "doc"])).unwrap(), "```php\n$a\n```\n\ndoc");
+        let edit = |t: &str| json!({ "range": at, "newText": t });
+        let changes = json!({ "changes": { "file:///a.rs": [edit("x")], "file:///b.rs": [] } });
+        assert_eq!(workspace_edit(&changes), [FileEdits { path: "/a.rs".into(), edits: vec![TextEdit { range: range(&at).unwrap(), new_text: "x".into() }] }]);
+        let docs = json!({ "documentChanges": [
+            { "textDocument": { "uri": "file:///a.rs", "version": 1 }, "edits": [edit("x")] },
+            { "kind": "create", "uri": "file:///c.rs" },
+            { "textDocument": { "uri": "file:///a.rs", "version": 1 }, "edits": [edit("y")] },
+        ] });
+        let files = workspace_edit(&docs);
+        assert_eq!((files.len(), files[0].edits.len()), (1, 2));
         let d = diagnostic(&json!({ "range": at, "message": "bad", "severity": 2 })).unwrap();
         assert_eq!((d.severity, d.message.as_str()), (Severity::Warning, "bad"));
     }

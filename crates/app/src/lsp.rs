@@ -242,6 +242,15 @@ impl Lsp {
         cx.notify();
     }
 
+    /// Files were written outside any buffer: every server rereads them.
+    pub fn files_changed(&self, paths: &[PathBuf]) {
+        for server in self.servers.values() {
+            if let Server::Ready(client) = server {
+                client.did_change_files(paths);
+            }
+        }
+    }
+
     /// No tab shows `path` any more: its server forgets it, and so do we,
     /// problems included. Opening it again opens it afresh.
     pub fn close(&mut self, path: &Path, cx: &mut Context<Self>) {
