@@ -242,6 +242,10 @@ impl Module for EditorModule {
         edit_command(r, "edit.redo", "Redo", "ctrl-shift-z", |e, _, cx| e.undo(true, cx));
         edit_command(r, "edit.redo_alt", "Redo", "ctrl-y", |e, _, cx| e.undo(true, cx));
         edit_command(r, "file.save", "Save", "ctrl-s", |e, _, cx| e.save(cx));
+        edit_command(r, "edit.fold", "Fold", "ctrl-{", |e, _, cx| e.fold(cx));
+        edit_command(r, "edit.unfold", "Unfold", "ctrl-}", |e, _, cx| e.unfold(cx));
+        edit_command(r, "edit.fold_all", "Fold All", "ctrl-k ctrl-0", |e, _, cx| e.fold_all(true, cx));
+        edit_command(r, "edit.unfold_all", "Unfold All", "ctrl-k ctrl-j", |e, _, cx| e.fold_all(false, cx));
         edit_command(r, "edit.go_to_definition", "Go to Definition", "f12", |e, _, cx| {
             let at = e.edit.primary().head;
             e.definition_at(at, cx)
@@ -443,6 +447,8 @@ pub struct Editor {
     spans: Vec<LineSpans>,
     /// Blocks of code by opening line, from the same parse as `spans`.
     blocks: Vec<Block>,
+    /// Folded blocks, by opening line.
+    folds: std::collections::BTreeSet<usize>,
     /// The buffer version the spans were parsed from.
     parsed_version: Option<u64>,
     scroll: SmoothScroll,
@@ -553,6 +559,7 @@ impl Editor {
             hunks: Vec::new(),
             spans: Vec::new(),
             blocks: Vec::new(),
+            folds: Default::default(),
             parsed_version: None,
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
             hscroll: SmoothScroll::free(defaults.font_size),
@@ -694,6 +701,7 @@ impl Editor {
     /// returns into view.
     fn add_carets(&mut self, add: impl FnOnce(&mut EditState, &yaat_core::buffer::Buffer) -> Option<usize>, cx: &mut Context<Self>) {
         let at = add(&mut self.edit, &self.buffer.read(cx).buffer);
+        self.open_folds_at_carets(cx);
         self.marked = None;
         self.reveal_offset(at.unwrap_or(self.edit.primary().head), cx);
         cx.notify();
@@ -760,6 +768,91 @@ impl Editor {
         self.insert(unit, cx);
     }
 
+    /// The lines folded away, sorted and apart: a fold inside another is
+    /// part of it.
+    fn folded(&self) -> Vec<std::ops::Range<usize>> {
+        let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+        for k in self.blocks.iter().filter(|k| self.folds.contains(&k.line)) {
+            match out.last() {
+                Some(last) if k.hidden.start < last.end => {}
+                _ => out.push(k.hidden.clone()),
+            }
+        }
+        out
+    }
+
+    /// The innermost block around a line, among those `keep` lets through.
+    fn block_around(&self, line: usize, keep: impl Fn(&Block) -> bool) -> Option<&Block> {
+        self.blocks.iter().filter(|k| (k.line..=k.last).contains(&line) && keep(k)).max_by_key(|k| k.line)
+    }
+
+    /// Ctrl Shift [: folds the innermost open block around the caret; again,
+    /// the one around that.
+    pub fn fold(&mut self, cx: &mut Context<Self>) {
+        let line = self.buffer.read(cx).buffer.line_of(self.edit.primary().head);
+        let Some(line) = self.block_around(line, |k| !self.folds.contains(&k.line)).map(|k| k.line) else { return };
+        self.folds.insert(line);
+        self.folds_changed(cx);
+    }
+
+    /// Ctrl Shift ]: opens the innermost fold around the caret.
+    pub fn unfold(&mut self, cx: &mut Context<Self>) {
+        let line = self.buffer.read(cx).buffer.line_of(self.edit.primary().head);
+        if let Some(line) = self.block_around(line, |k| self.folds.contains(&k.line)).map(|k| k.line) {
+            self.folds.remove(&line);
+            self.folds_changed(cx);
+        }
+    }
+
+    pub fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
+        self.folds = if fold { self.blocks.iter().map(|k| k.line).collect() } else { Default::default() };
+        self.folds_changed(cx);
+    }
+
+    fn toggle_fold(&mut self, line: usize, cx: &mut Context<Self>) {
+        if !self.folds.remove(&line) {
+            self.folds.insert(line);
+        }
+        self.folds_changed(cx);
+    }
+
+    /// Carets inside a new fold move up to its line; the rows are rebuilt.
+    fn folds_changed(&mut self, cx: &mut Context<Self>) {
+        let folded = self.folded();
+        let b = &self.buffer.read(cx).buffer;
+        let moved: Vec<Selection> = self
+            .edit
+            .selections()
+            .iter()
+            .map(|s| match folded.iter().find(|r| r.contains(&b.line_of(s.head))) {
+                Some(r) => Selection::caret(b.line_end(r.start - 1)),
+                None => *s,
+            })
+            .collect();
+        if moved != self.edit.selections() {
+            self.edit.set_selections(b, moved);
+        }
+        self.refresh(cx);
+    }
+
+    /// A caret put inside a fold (go to definition, a new occurrence) opens it.
+    fn open_folds_at_carets(&mut self, cx: &mut Context<Self>) {
+        let b = &self.buffer.read(cx).buffer;
+        let heads: Vec<usize> = self.edit.selections().iter().map(|s| b.line_of(s.head)).collect();
+        let hiding: Vec<usize> = self
+            .blocks
+            .iter()
+            .filter(|k| self.folds.contains(&k.line) && heads.iter().any(|h| k.hidden.contains(h)))
+            .map(|k| k.line)
+            .collect();
+        if !hiding.is_empty() {
+            for line in hiding {
+                self.folds.remove(&line);
+            }
+            self.refresh(cx);
+        }
+    }
+
     /// Rebuilds lines, hunks and rows from the buffer; re-parses colors when
     /// the text changed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -778,13 +871,22 @@ impl Editor {
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
 
+        // A fold over an agent's change opens: the change is to be seen.
+        let blocks = &self.blocks;
+        self.folds.retain(|&l| {
+            let Some(k) = blocks.iter().find(|k| k.line == l) else { return true };
+            !hunks.iter().any(|h| k.hidden.start <= h.current_lines.end && h.current_lines.start < k.hidden.end)
+        });
+        let folded = if self.mode == Mode::File { self.folded() } else { Vec::new() };
+        self.edit.set_folded(folded.clone());
         let lines = &self.lines;
+        let shown = |ix: &usize| !folded.iter().any(|r| r.contains(ix));
         let line = |ix: usize, changed| Row::Line { ix, changed, start: 0, end: lines[ix].len() };
         let mut rows = Vec::with_capacity(lines.len() + hunks.len() * 3);
         let mut next_line = 0;
         for (hi, h) in hunks.iter().enumerate() {
             let start = h.current_lines.start.min(lines.len());
-            rows.extend((next_line..start.max(next_line)).map(|ix| line(ix, false)));
+            rows.extend((next_line..start.max(next_line)).filter(shown).map(|ix| line(ix, false)));
             next_line = next_line.max(start);
             rows.push(Row::Bar(hi));
             if let Some(base) = b.baseline(&h.session) {
@@ -794,7 +896,7 @@ impl Editor {
             rows.extend((next_line..end).map(|ix| line(ix, true)));
             next_line = next_line.max(end);
         }
-        rows.extend((next_line..lines.len()).map(|ix| line(ix, false)));
+        rows.extend((next_line..lines.len()).filter(shown).map(|ix| line(ix, false)));
         self.hunks = hunks;
         // Measured again from what the next frame draws.
         self.remeasure = true;
@@ -814,6 +916,9 @@ impl Editor {
                         if this.parsed_version == Some(version) {
                             this.spans = spans.unwrap_or(std::mem::take(&mut this.spans));
                             this.blocks = blocks.unwrap_or(std::mem::take(&mut this.blocks));
+                            if !this.folds.is_empty() {
+                                this.refresh(cx);
+                            }
                             cx.notify();
                         }
                     })
@@ -898,13 +1003,20 @@ impl Editor {
         } else {
             rows
         };
-        let mut line_rows = vec![0; self.lines.len()];
+        let mut line_rows = vec![None; self.lines.len()];
         for (r, row) in self.rows.iter().enumerate().rev() {
             if let Row::Line { ix, .. } = row {
-                line_rows[*ix] = r;
+                line_rows[*ix] = Some(r);
             }
         }
-        self.line_rows = line_rows;
+        // A folded line is drawn as the row of the line it hangs from.
+        self.line_rows = line_rows
+            .into_iter()
+            .scan(0, |last, r| {
+                *last = r.unwrap_or(*last);
+                Some(*last)
+            })
+            .collect();
         // A file scrolls its last line to the top; a prompt only what overflows
         // its rows, or a second line scrolls the first out of a box that shows both.
         let hidden = match self.mode {
@@ -1212,6 +1324,7 @@ impl Editor {
         let b = &self.buffer.read(cx).buffer;
         let offset = yaat_lsp::to_offset(&b.text(), at, encoding);
         self.edit.set_selections(b, vec![Selection::caret(offset)]);
+        self.open_folds_at_carets(cx);
         self.reveal_caret(cx);
         cx.notify();
     }
@@ -1382,6 +1495,9 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
+        if !self.folds.is_empty() {
+            self.open_folds_at_carets(cx);
+        }
         let settings: EditorSettings = registry::settings(cx, self.language);
         if self.mode == Mode::File && settings.line_height != self.line_h && settings.line_height > 0. {
             // Keeps the same line at the top.
@@ -1570,10 +1686,37 @@ impl Render for Editor {
                         .w(gutter_w)
                         .flex_none()
                         .when(gutter_w > px(0.), |d| d.pr(px(space::S16)))
+                        .relative()
                         .flex()
                         .justify_end()
                         .text_color(if caret { t.text_muted } else { t.text_faint })
                         .child(label)
+                };
+                // A block's first line: a chevron in the gutter's margin folds it,
+                // shown while the pointer is over the text or when folded.
+                let chevron = |line: usize, folded: bool| {
+                    div()
+                        .absolute()
+                        .right(px(0.))
+                        .top(px(0.))
+                        .bottom(px(0.))
+                        .w(px(space::S16))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(fonts::MICRO))
+                        .text_color(t.text_faint)
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(t.text))
+                        .when(!folded, |d| d.opacity(0.).group_hover("editor-lines", |d| d.opacity(1.)))
+                        .child(if folded { "▸" } else { "▾" })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_fold(line, cx);
+                            }),
+                        )
                 };
                 match &self.rows[r] {
                     Row::Line { ix, changed, start: seg_start, end: seg_end } => {
@@ -1627,6 +1770,32 @@ impl Render for Editor {
                         let past_w = self.font_size * 0.3;
                         // A line with problems: its number in the worst one's colour, each underlined.
                         let line_problems = problems.get(ix).filter(|_| whole);
+                        let opens_block = self.mode == Mode::File && whole && self.blocks.binary_search_by_key(&line_ix, |k| k.line).is_ok();
+                        let is_folded = opens_block && self.folds.contains(&line_ix);
+                        // A folded line ends in a pill that opens it.
+                        let pill = is_folded.then(|| {
+                            div()
+                                .absolute()
+                                .top(px(line_h * 0.2))
+                                .bottom(px(line_h * 0.2))
+                                .left(px(x(full.len()) + space_w))
+                                .px(px(space_w * 0.5))
+                                .flex()
+                                .items_center()
+                                .rounded(px(line_h * 0.15))
+                                .bg(t.accent_fill)
+                                .text_color(t.text_muted)
+                                .cursor_pointer()
+                                .hover(|d| d.bg(t.accent_fill_strong))
+                                .child("⋯")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_fold(line_ix, cx);
+                                    }),
+                                )
+                        });
                         // Guides of the blocks this line is inside, through its indentation only.
                         let lead = full.len() - full.trim_start().len();
                         let blank = lead == full.len();
@@ -1655,7 +1824,8 @@ impl Render for Editor {
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
                             .child(
                                 gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }, caret_lines.contains(ix))
-                                    .when_some(line_problems, |d, (worst, _)| d.text_color(severity_color(&t, *worst))),
+                                    .when_some(line_problems, |d, (worst, _)| d.text_color(severity_color(&t, *worst)))
+                                    .when(opens_block, |d| d.child(chevron(line_ix, is_folded))),
                             )
                             .child(scrolled(
                                 div()
@@ -1676,6 +1846,7 @@ impl Render for Editor {
                                         div().absolute().top(px(0.)).bottom(px(0.)).left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
                                     .children(guide_divs)
+                                    .children(pill)
                                     .children(underlines)
                                     .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
                             ))
@@ -1728,6 +1899,7 @@ impl Render for Editor {
             .child(
                 div()
                     .id("editor-lines")
+                    .group("editor-lines")
                     .flex_1()
                     .min_h_0()
                     .relative()

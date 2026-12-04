@@ -102,12 +102,19 @@ pub struct EditState {
     /// The open undo group: consecutive typing (or deleting) joins it until
     /// the caret moves, a line or a new word starts, or someone else edits.
     run: Option<(Run, u64)>,
+    /// Folded lines, sorted and apart: carets step over them.
+    folded: Vec<Range<usize>>,
 }
 
 impl EditState {
     /// One caret at the start.
     pub fn new(buffer: &Buffer) -> Self {
-        Self { selections: vec![Selection::caret(0)], seen: buffer.history().len(), run: None }
+        Self { selections: vec![Selection::caret(0)], seen: buffer.history().len(), run: None, folded: Vec::new() }
+    }
+
+    /// The lines folded away, sorted and apart; the line before each stays.
+    pub fn set_folded(&mut self, folded: Vec<Range<usize>>) {
+        self.folded = folded;
     }
 
     pub fn selections(&self) -> &[Selection] {
@@ -215,7 +222,7 @@ impl EditState {
                 *s = Selection::caret(at);
                 continue;
             }
-            let (head, goal) = target(buffer, s, motion);
+            let (head, goal) = target(buffer, s, motion, &self.folded);
             s.head = head;
             s.goal = goal;
             if !extend {
@@ -373,7 +380,7 @@ impl EditState {
         if (down && line + 1 >= buffer.line_count()) || (!down && line == 0) {
             return None;
         }
-        let (head, goal) = target(buffer, &edge, if down { Motion::Down } else { Motion::Up });
+        let (head, goal) = target(buffer, &edge, if down { Motion::Down } else { Motion::Up }, &self.folded);
         self.selections.push(Selection { anchor: head, head, goal });
         self.normalize();
         Some(head)
@@ -445,12 +452,21 @@ impl EditState {
     }
 }
 
-/// Where `motion` takes the head of `s`, and the goal column to keep.
-fn target(b: &Buffer, s: &Selection, motion: Motion) -> (usize, Option<usize>) {
+/// Where `motion` takes the head of `s`, and the goal column to keep. A head
+/// never lands on a `folded` line: it goes on past the fold.
+fn target(b: &Buffer, s: &Selection, motion: Motion, folded: &[Range<usize>]) -> (usize, Option<usize>) {
     let at = s.head;
+    let fold_at = |line: usize| folded.iter().find(|r| r.contains(&line));
     let vertical = |lines: isize| {
         let goal = s.goal.unwrap_or_else(|| b.column(at));
-        let line = b.line_of(at) as isize + lines;
+        // A fold counts as one line, its first.
+        let mut line = b.line_of(at) as isize;
+        for _ in 0..lines.unsigned_abs() {
+            line += lines.signum();
+            if let Some(r) = usize::try_from(line).ok().and_then(fold_at) {
+                line = if lines > 0 { r.end as isize } else { r.start as isize - 1 };
+            }
+        }
         let last = b.line_count().saturating_sub(1) as isize;
         let head = if line < 0 {
             0
@@ -461,7 +477,7 @@ fn target(b: &Buffer, s: &Selection, motion: Motion) -> (usize, Option<usize>) {
         };
         (head, Some(goal))
     };
-    match motion {
+    let (head, goal) = match motion {
         Motion::Left => (b.prev_char(at), None),
         Motion::Right => (b.next_char(at), None),
         Motion::WordLeft => (word_left(b, at), None),
@@ -483,6 +499,12 @@ fn target(b: &Buffer, s: &Selection, motion: Motion) -> (usize, Option<usize>) {
         Motion::LineEnd => (b.line_end(b.line_of(at)), None),
         Motion::DocStart => (0, None),
         Motion::DocEnd => (b.len(), None),
+    };
+    // Sideways into a fold: on past it, or back to the line it hangs from.
+    match fold_at(b.line_of(head)) {
+        Some(r) if head > at && r.end < b.line_count() => (b.line_start(r.end), goal),
+        Some(r) => (b.line_end(r.start - 1), goal),
+        None => (head, goal),
     }
 }
 
@@ -623,6 +645,29 @@ mod tests {
         assert_eq!(show(&b, &st), "1|a\n2|b\n3|c");
         st.insert_each(&mut b, Author::User, &["x", "y"]).unwrap();
         assert_eq!(b.text(), "1x\nya\n2x\nyb\n3x\nyc");
+    }
+
+    #[test]
+    fn carets_step_over_folds() {
+        let folded = |text: &str| {
+            let (b, mut st) = parse(text);
+            st.set_folded(vec![1..3]);
+            (b, st)
+        };
+        let (b, mut st) = folded("a|b {\nc\nd\n}\ne");
+        st.motion(&b, Motion::Down, false);
+        assert_eq!(show(&b, &st), "ab {\nc\nd\n}|\ne", "Down skips the folded lines");
+        st.motion(&b, Motion::Up, false);
+        assert_eq!(show(&b, &st), "a|b {\nc\nd\n}\ne", "Up comes back over them");
+        let (b, mut st) = folded("ab {|\nc\nd\n}\ne");
+        st.motion(&b, Motion::Right, false);
+        assert_eq!(show(&b, &st), "ab {\nc\nd\n|}\ne", "Right goes on past the fold");
+        st.motion(&b, Motion::Left, false);
+        assert_eq!(show(&b, &st), "ab {|\nc\nd\n}\ne", "Left goes back to the fold's line");
+        let (b, mut st) = parse("a|b\nc\nd");
+        st.set_folded(vec![1..3]);
+        st.motion(&b, Motion::DocEnd, false);
+        assert_eq!(show(&b, &st), "ab|\nc\nd", "a fold to the end keeps the caret on its line");
     }
 
     #[test]
