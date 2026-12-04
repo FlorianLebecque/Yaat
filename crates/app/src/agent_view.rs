@@ -423,10 +423,9 @@ pub struct AgentView {
     background: Vec<TaskInfo>,
     /// Every task of the session (subagents, background commands), in start order, kept after they end.
     tasks: Vec<Task>,
-    /// The open modal and what is picked in it, if anything: a graph node, or
-    /// a command's task index.
-    modal: Option<(Modal, Option<usize>)>,
-    /// The agent graph's drill-down, while it is open.
+    /// The open modal.
+    modal: Option<Modal>,
+    /// What it shows, drilled into: a graph node, or a command's task index.
     drill: Option<agent_graph::Drill>,
     /// The modal is playing out; it goes when that ends.
     modal_closing: bool,
@@ -876,16 +875,15 @@ impl AgentView {
 
     fn open_modal(&mut self, modal: Modal, picked: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         // A subagent's card in a transcript the graph shows drills further.
-        if let (Some((Modal::Graph, _)), false, Modal::Graph, Some(drill), Some(node)) =
+        if let (Some(Modal::Graph), false, Modal::Graph, Some(drill), Some(node)) =
             (self.modal, self.modal_closing, modal, &self.drill, picked)
         {
             drill.open(node);
             cx.notify();
             return;
         }
-        let graph = modal == Modal::Graph;
-        self.drill = graph.then(|| agent_graph::Drill::new(picked, cx.entity_id()));
-        self.modal = Some((modal, picked.filter(|_| !graph)));
+        self.drill = Some(agent_graph::Drill::new(modal == Modal::Graph, picked, cx.entity_id()));
+        self.modal = Some(modal);
         self.modal_closing = false;
         // Escape closes the modal, not the turn: take focus from the prompt.
         window.focus(&self.modal_focus, cx);
@@ -940,15 +938,8 @@ impl AgentView {
         .detach();
     }
 
-    fn pick_in_modal(&mut self, picked: usize, cx: &mut Context<Self>) {
-        if let Some((_, p)) = &mut self.modal {
-            *p = Some(picked);
-        }
-        cx.notify();
-    }
-
-    /// The side of a modal: what was picked, scrolling.
-    fn side(&self, id: ElementId, body: Vec<AnyElement>) -> AnyElement {
+    /// A page of a modal, what a card drills into: scrolling.
+    fn page(&self, id: ElementId, body: Vec<AnyElement>) -> AnyElement {
         let t = self.theme;
         div()
             .id(id)
@@ -970,10 +961,10 @@ impl AgentView {
         let parent = task.and_then(|t| t.tool_use_id.clone());
         let shown = (0..self.entries.len()).filter(|&ix| self.entries[ix].parent == parent).collect();
         let body = self.render_transcript(shown, cx);
-        self.side(ElementId::NamedInteger("graph-transcript".into(), node as u64), body)
+        self.page(ElementId::NamedInteger("graph-transcript".into(), node as u64), body)
     }
 
-    /// A background command's output, shown beside the list.
+    /// A background command's output, the page its row drills into.
     fn render_command_output(&self, ti: usize) -> AnyElement {
         let t = self.theme;
         let text = match self.tasks.get(ti) {
@@ -982,7 +973,7 @@ impl AgentView {
             _ => "No output.".into(),
         };
         let body = div().font_family(fonts::CODE).text_size(px(fonts::CAPTION)).text_color(t.text_muted).child(text);
-        self.side(ElementId::NamedInteger("command-output".into(), ti as u64), vec![body.into_any_element()])
+        self.page(ElementId::NamedInteger("command-output".into(), ti as u64), vec![body.into_any_element()])
     }
 
     /// The main agent (node 0), then every subagent in start order. A subagent's parent is
@@ -1073,8 +1064,8 @@ impl AgentView {
     }
 
     /// The background commands, newest last: state, Stop while running; a
-    /// click shows its output beside the list.
-    fn render_commands(&self, picked: Option<usize>, pick: agent_graph::OnPick, cx: &mut Context<Self>) -> AnyElement {
+    /// click drills into its output.
+    fn render_commands(&self, drill: &agent_graph::Drill, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let rows = (0..self.tasks.len()).filter(|&i| is_command(&self.tasks[i])).map(|ti| {
             let task = &self.tasks[ti];
@@ -1085,10 +1076,11 @@ impl AgentView {
                 TaskStatus::Stopped => "Stopped",
                 TaskStatus::Failed => "Failed",
             };
-            let pick = pick.clone();
+            let open = drill.clone();
             let id = task.info.task_id.clone();
             div()
                 .id(ElementId::NamedInteger("command-row".into(), ti as u64))
+                .relative()
                 .flex()
                 .items_center()
                 .gap(px(space::S6))
@@ -1097,10 +1089,14 @@ impl AgentView {
                 .rounded(px(metrics::ROW_RADIUS))
                 .bg(t.card)
                 .border_1()
-                .border_color(if picked == Some(ti) { t.accent_fill_strong } else { t.hairline })
+                .border_color(t.hairline)
                 .cursor_pointer()
                 .hover(|d| d.bg(t.card_hover))
-                .on_click(move |_, window, cx| pick(ti, window, cx))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    open.open(ti);
+                    cx.notify();
+                }))
+                .child(drill.card(ti))
                 .child(agent_graph::status_dot(self.task_node(task).state.color(t), running, ti as u64))
                 .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(task.info.description.clone()))
                 .child(div().flex_none().text_color(t.text_faint).child(state))
@@ -1122,9 +1118,7 @@ impl AgentView {
         });
         div()
             .id("commands")
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
             .p(px(metrics::GAP * 1.5))
             .flex()
@@ -1137,19 +1131,17 @@ impl AgentView {
 
     /// The open modal: the agent graph or the commands.
     fn render_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (which, picked) = self.modal?;
+        use agent_graph::{Root, View};
+        let which = self.modal?;
+        let drill = self.drill.clone()?;
         let t = self.theme;
         let this = cx.entity().downgrade();
-        let close: agent_graph::OnClose = Rc::new({
-            let this = this.clone();
-            move |window, cx| {
-                let _ = this.update(cx, |v, cx| v.close_modal(window, cx));
-            }
+        let close: agent_graph::OnClose = Rc::new(move |window, cx| {
+            let _ = this.update(cx, |v, cx| v.close_modal(window, cx));
         });
+        let (closing, focus) = (self.modal_closing, self.modal_focus.clone());
         match which {
             Modal::Graph => {
-                use agent_graph::View;
-                let drill = self.drill.clone()?;
                 let nodes = self.graph_nodes();
                 self.lay_out_graph(nodes.iter().map(|n| n.parent).collect(), cx);
                 let (layout, note) = match &self.graph_layout {
@@ -1170,21 +1162,25 @@ impl AgentView {
                     View::Item(node) => nodes.get(node).map(|n| n.title.clone()),
                     View::Root => None,
                 };
-                let closing = self.modal_closing;
-                Some(agent_graph::drill_modal(
-                    "agent-graph", "Agents", crumb, &drill, &nodes, layout, note, pages, closing, &self.modal_focus, t, close,
-                    window,
-                ))
+                let root = Root::Graph { nodes: &nodes, layout, note };
+                Some(agent_graph::modal("agent-graph", "Agents", crumb, &drill, root, pages, closing, &focus, t, close, window))
             }
             Modal::Commands => {
-                let pick: agent_graph::OnPick = Rc::new(move |picked, _, cx| {
-                    let _ = this.update(cx, |v, cx| v.pick_in_modal(picked, cx));
-                });
-                let body = self.render_commands(picked, pick, cx);
-                let side = picked.map(|ti| self.render_command_output(ti));
-                let key = picked.unwrap_or(0) as u64;
-                let closing = self.modal_closing;
-                Some(agent_graph::modal("commands-modal", "Commands", body, side, key, closing, &self.modal_focus, t, close, window))
+                let (view, leaving) = drill.step(None, window);
+                let pages = [Some(view), leaving]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| match v {
+                        View::Item(ti) => Some((ti, self.render_command_output(ti))),
+                        View::Root => None,
+                    })
+                    .collect();
+                let crumb = match view {
+                    View::Item(ti) => self.tasks.get(ti).map(|task| SharedString::from(task.info.description.clone())),
+                    View::Root => None,
+                };
+                let root = Root::Page(self.render_commands(&drill, cx));
+                Some(agent_graph::modal("commands-modal", "Commands", crumb, &drill, root, pages, closing, &focus, t, close, window))
             }
         }
     }
@@ -1720,7 +1716,10 @@ impl AgentView {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_modal(Modal::Graph, at, window, cx)))
                     // In the graph's pages, its own page grows out of it.
                     .relative()
-                    .children(at.zip(self.drill.as_ref()).map(|(node, drill)| drill.card(node)))
+                    .children(
+                        at.zip(self.drill.as_ref().filter(|_| self.modal == Some(Modal::Graph)))
+                            .map(|(node, drill)| drill.card(node)),
+                    )
                     .child(
                         div()
                             .flex()

@@ -4,7 +4,8 @@
 //! Code allows them. A click on a node drills into it: the camera zooms into
 //! its card while the node's transcript grows out of it to fill the modal,
 //! and Back zooms out again, as in the C4 tab (`crate::zoom`). The modal's
-//! shell also holds the background commands.
+//! shell also holds the background commands, whose rows drill into their
+//! output the same way.
 
 use std::{
     cell::RefCell,
@@ -43,15 +44,11 @@ const SCROLL_LINE: f32 = 20.;
 const ZOOM_PER_PX: f32 = 0.002;
 /// A page's camera: its units are the body's pixels; at rest it fills the body.
 const PAGE: Camera = Camera { zoom: 1., x: 0., y: 0. };
-/// How far a picked node's transcript slides in from.
-const SIDE_SLIDE: f32 = 24.;
 /// How far the panel rises as it opens.
 const RISE: f32 = 16.;
 
 /// Runs when a modal closes (or goes back).
 pub type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
-/// Gets what was picked in a modal: a node, a row.
-pub type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum NodeState {
@@ -136,8 +133,8 @@ pub fn layout(parents: &[Option<usize>]) -> Result<Layout, LayoutError> {
     Ok(read(parents, &scroll_graph::dot(&to_dot(parents))?))
 }
 
-/// What a drill-down shows: its root (the graph), or one item's page (a
-/// node's transcript).
+/// What a drill-down shows: its root (the graph, the list of commands), or
+/// one item's page (a node's transcript, a command's output).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum View {
     Root,
@@ -167,6 +164,8 @@ struct Swap {
 struct State {
     /// The view that draws the modal: notified when the drill-down moves.
     owner: EntityId,
+    /// The root is the graph; else a page of its own.
+    graph_root: bool,
     view: View,
     back: Vec<zoom::Back<View, usize>>,
     /// The current view's camera, and the switch under way.
@@ -196,16 +195,16 @@ impl State {
             return None;
         }
         match view {
-            View::Root => (self.size.0 > 0.).then(|| Camera::fit(self.size.0, self.size.1, f.w, f.h)),
-            View::Item(_) => Some(PAGE),
+            View::Root if self.graph_root => (self.size.0 > 0.).then(|| Camera::fit(self.size.0, self.size.1, f.w, f.h)),
+            _ => Some(PAGE),
         }
     }
 
     /// How `item`'s page sits in its card in `outer`, when that card is known.
     fn link(&self, outer: View, item: usize) -> Option<Link> {
         let card = match outer {
-            View::Root => self.graph.get(item).copied(),
-            View::Item(_) => self.cards.get(&item).map(|b| Rect {
+            View::Root if self.graph_root => self.graph.get(item).copied(),
+            _ => self.cards.get(&item).map(|b| Rect {
                 x: (b.origin.x - self.body.origin.x).as_f32(),
                 y: (b.origin.y - self.body.origin.y).as_f32(),
                 w: b.size.width.as_f32(),
@@ -232,12 +231,14 @@ impl State {
 pub struct Drill(Rc<RefCell<State>>);
 
 impl Drill {
-    /// Opens on the graph, or on item `at`'s page with the graph behind it.
-    /// `owner`: the view that draws the modal.
-    pub fn new(at: Option<usize>, owner: EntityId) -> Self {
+    /// Opens on the root (the graph when `graph_root`, else a page), or on
+    /// item `at`'s page with the root behind it. `owner`: the view that
+    /// draws the modal.
+    pub fn new(graph_root: bool, at: Option<usize>, owner: EntityId) -> Self {
         let back = at.map(|i| zoom::Back { view: View::Root, camera: None, via: Some(i) }).into_iter().collect();
         Self(Rc::new(RefCell::new(State {
             owner,
+            graph_root,
             view: at.map_or(View::Root, View::Item),
             back,
             rig: Rig::default(),
@@ -337,7 +338,7 @@ impl Drill {
     fn on_scroll(&self, e: &ScrollEvent, cx: &mut App) {
         let moved = {
             let mut s = self.0.borrow_mut();
-            if s.view != View::Root {
+            if s.view != View::Root || !s.graph_root {
                 return;
             }
             let delta = e.delta.pixel_delta(px(SCROLL_LINE));
@@ -477,16 +478,17 @@ fn page_window(page: AnyElement, cam: Camera, frame: Rect, alpha: f32, theme: Th
         .into_any_element()
 }
 
+/// What a drill-down opens on.
+pub enum Root<'a> {
+    /// The graph of `nodes`, laid out by `layout` (`note` while there is none).
+    Graph { nodes: &'a [Node], layout: Option<&'a Layout>, note: Option<&'a str> },
+    /// A page of its own (a list), whose cards `Drill::card` records.
+    Page(AnyElement),
+}
+
 /// The modal's body for `drill`: the current view, and the one leaving
 /// during a switch, under the camera. `pages`: each item page on screen.
-fn drill_body(
-    drill: &Drill,
-    nodes: &[Node],
-    layout: Option<&Layout>,
-    note: Option<&str>,
-    pages: Vec<(usize, AnyElement)>,
-    theme: Theme,
-) -> AnyElement {
+fn drill_body(drill: &Drill, root: Root, pages: Vec<(usize, AnyElement)>, theme: Theme) -> AnyElement {
     let t = theme;
     let state = drill.0.clone();
     let measure = canvas(
@@ -510,19 +512,27 @@ fn drill_body(
         .overflow_hidden()
         .on_scroll(move |e, _, cx| scroll.on_scroll(e, cx))
         .child(measure);
-    let note = || div().p(px(metrics::GAP * 1.5)).text_color(t.text_faint).children(note.map(str::to_string)).into_any_element();
+    let (graph, mut root_page) = match root {
+        Root::Graph { nodes, layout, note } => (Some((nodes, layout, note)), None),
+        Root::Page(page) => (None, Some(page)),
+    };
+    let note = |note: Option<&str>| {
+        div().p(px(metrics::GAP * 1.5)).text_color(t.text_faint).children(note.map(str::to_string)).into_any_element()
+    };
     let s = drill.0.borrow();
     let Some(cam) = s.rig.cam else {
-        return body.child(note()).into_any_element();
+        return body.children(graph.map(|(_, _, n)| note(n))).into_any_element();
     };
     let mut pages: HashMap<usize, AnyElement> = pages.into_iter().collect();
     let frame = s.frame();
-    let mut layer = |view: View, cam: Camera, alpha: f32, text: Option<(usize, f32)>, interactive: bool| match view {
-        View::Root => match layout {
-            Some(l) => graph_layer(nodes, l, cam, alpha, text, interactive, drill, t),
-            None => vec![note()],
-        },
-        View::Item(i) => pages.remove(&i).map(|page| page_window(page, cam, frame, alpha, t)).into_iter().collect(),
+    let mut layer = |view: View, cam: Camera, alpha: f32, text: Option<(usize, f32)>, interactive: bool| {
+        let page = match (view, graph) {
+            (View::Root, Some((nodes, Some(l), _))) => return graph_layer(nodes, l, cam, alpha, text, interactive, drill, t),
+            (View::Root, Some((_, None, n))) => return vec![note(n)],
+            (View::Root, None) => root_page.take(),
+            (View::Item(i), _) => pages.remove(&i),
+        };
+        page.map(|page| page_window(page, cam, frame, alpha, t)).into_iter().collect()
     };
     let p = s.rig.progress(Instant::now());
     let swap = s.rig.transition.as_ref().map(|t| &t.with);
@@ -563,51 +573,18 @@ fn dot(color: Hsla, running: bool, key: u64, size: f32) -> AnyElement {
     }
 }
 
-/// A modal over the window titled `title`: `body`, and `side` beside it (what
-/// was picked; `side_key` replays its slide-in for each pick). `on_close` runs
-/// on a click outside the panel, on Escape and on ×. It opens with emphDecel;
-/// `closing` plays it out with emphAccel over `motion::CLOSE`. `id` names its
-/// elements.
+/// A modal titled `title` that drills down (`drill`) from `root`: a click
+/// on a card zooms into it while the item's page grows out of the card to
+/// fill the modal, and Back (‹ Back, Escape, the mouse's back button) zooms
+/// out into the card. `pages`: the page of each item `Drill::step` returned;
+/// `crumb` follows the title while one shows. The rest as `shell`.
 #[allow(clippy::too_many_arguments)]
 pub fn modal(
     id: &str,
     title: &str,
-    body: AnyElement,
-    side: Option<AnyElement>,
-    side_key: u64,
-    closing: bool,
-    focus: &FocusHandle,
-    theme: Theme,
-    on_close: OnClose,
-    window: &Window,
-) -> AnyElement {
-    let t = theme;
-    let content = div().flex_1().min_h_0().flex().child(body).children(side.map(|s| {
-        // What was picked slides in from the right, again for each pick.
-        div().flex_1().min_w_0().h_full().border_l_1().border_color(t.hairline).child(s).with_animation(
-            ElementId::NamedInteger(SharedString::from(format!("{id}-side")), side_key),
-            Animation::new(motion::OPEN).with_easing(motion::emph_decel()),
-            |d, p| d.opacity(p).ml(px(SIDE_SLIDE * (1. - p))),
-        )
-    }));
-    shell(id, title, None, content.into_any_element(), None, closing, focus, theme, on_close, window)
-}
-
-/// The agent graph in a modal titled `title`, drilling down (`drill`): the
-/// graph of `nodes` laid out by `layout` (`note` while there is none); a
-/// click on a card zooms into it while the node's page grows out of the card
-/// to fill the modal, and Back (‹ Back, Escape, the mouse's back button)
-/// zooms out into the card. `pages`: the page of each item `Drill::step`
-/// returned; `crumb` follows the title while one shows. As `modal` otherwise.
-#[allow(clippy::too_many_arguments)]
-pub fn drill_modal(
-    id: &str,
-    title: &str,
     crumb: Option<SharedString>,
     drill: &Drill,
-    nodes: &[Node],
-    layout: Option<&Layout>,
-    note: Option<&str>,
+    root: Root,
     pages: Vec<(usize, AnyElement)>,
     closing: bool,
     focus: &FocusHandle,
@@ -623,7 +600,7 @@ pub fn drill_modal(
             }
         }) as OnClose
     });
-    let body = drill_body(drill, nodes, layout, note, pages, theme);
+    let body = drill_body(drill, root, pages, theme);
     shell(id, title, crumb, body, on_back, closing, focus, theme, on_close, window)
 }
 
@@ -786,7 +763,7 @@ mod tests {
     /// A drill-down over a 800×600 body at (100, 50), the graph's two cards
     /// laid out, its camera at rest.
     fn drill(at: Option<usize>) -> Drill {
-        let d = Drill::new(at, EntityId::from(1u64));
+        let d = Drill::new(true, at, EntityId::from(1u64));
         {
             let mut s = d.0.borrow_mut();
             s.body = bounds(100., 50., 800., 600.);
@@ -864,6 +841,25 @@ mod tests {
         let window = t.tween_from.unwrap().rect(s.frame());
         assert!((window.h - 60.).abs() < 1e-3, "as tall as the card: {window:?}");
         assert_eq!(s.back.len(), 2);
+    }
+
+    #[test]
+    fn a_list_root_is_a_page_whose_rows_drill() {
+        let d = Drill::new(false, None, EntityId::from(1u64));
+        {
+            let mut s = d.0.borrow_mut();
+            s.body = bounds(0., 0., 800., 600.);
+            let fit = s.fit(View::Root);
+            assert_eq!(fit, Some(PAGE), "the list fills the body");
+            s.rig.step(Instant::now(), fit);
+            s.cards.insert(3, bounds(20., 100., 760., 40.));
+        }
+        d.open(3);
+        let s = d.0.borrow();
+        let t = s.rig.transition.as_ref().unwrap();
+        assert_eq!((s.view, t.duration), (View::Item(3), zoom::ZOOM_IN));
+        let window = t.tween_from.unwrap().rect(s.frame());
+        assert!((window.h - 40.).abs() < 1e-3 && window.y > 99., "out of the row: {window:?}");
     }
 
     #[test]
