@@ -74,7 +74,8 @@ pub fn watch(root: &Path, cx: &mut Context<Workspace>) {
     let text = std::fs::read_to_string(&project).ok();
     cx.update_global::<Registry, _>(|r, _| r.load_settings(Source::Project, text.as_deref()));
 
-    // The selected theme's file (if a user theme) and the themes folder,
+    // The selected theme's user file (or where one would override a shipped
+    // theme; shipped files are embedded and never change) and the themes folder,
     // whose time changes when theme files come and go.
     let mut theme_file: (Option<PathBuf>, Option<SystemTime>) = (None, None);
     let mut themes_dir = themes::dir().as_deref().and_then(modified);

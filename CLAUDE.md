@@ -16,7 +16,7 @@ cargo run -- <path>   # opens another folder
 
 Keys: `ctrl-b` left dock (file tree), `ctrl-j` right dock (agent), `ctrl-shift-j` new agent, `` ctrl-` `` bottom dock (a terminal when empty), `` ctrl-shift-` `` new terminal, `ctrl-w` close tab, `ctrl-,` settings tab, `ctrl-q` quit. Every key runs a registered command (`registry.rs`).
 
-Settings: `~/.config/scroll/settings.json` (user) and `<project>/.scroll/settings.json`, JSON with comments, `"[rust]"`-style language sections; edits apply live. Opening one creates it with every setting listed. The settings tab edits them with controls generated from each module's `Settings::FIELDS`; File › Settings › Edit … JSON opens the text. `appearance.theme` picks `solid` (default), `glass` or a theme file `~/.config/scroll/themes/<name>.json` (View › New Theme… writes one); `appearance.mode` is `system`, `light` or `dark`.
+Settings: `~/.config/scroll/settings.json` (user) and `<project>/.scroll/settings.json`, JSON with comments, `"[rust]"`-style language sections; edits apply live. Opening one creates it with every setting listed. The settings tab edits them with controls generated from each module's `Settings::FIELDS`; File › Settings › Edit … JSON opens the text. `appearance.theme` picks `solid` (default), `glass`, a shipped theme file (`crates/app/themes/<name>.json`, embedded: Nord, Dracula, …) or a user one `~/.config/scroll/themes/<name>.json`, which overrides a shipped one of the same name (View › New Theme… writes one); `appearance.mode` is `system`, `light` or `dark`.
 
 The layout (tabs, splits, dock sizes, expanded folders) is saved per project in `~/.local/state/scroll/layouts/`.
 

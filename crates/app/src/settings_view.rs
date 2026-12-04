@@ -324,7 +324,7 @@ impl SettingsView {
                         .text_size(px(fonts::SECONDARY))
                         .text_color(if on { tone } else { t.text_muted })
                         .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(t.card_hover)).on_click(write(Some(o.into()))))
-                        .child(label(o));
+                        .child(if (ns, f.key) == ("appearance", "theme") { crate::themes::label(o) } else { label(o) });
                     if !on {
                         return pill.into_any_element();
                     }

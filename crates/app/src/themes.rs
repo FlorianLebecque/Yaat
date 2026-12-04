@@ -1,21 +1,29 @@
-//! Themes by name: the built-ins (`glass`, `solid`) and user theme files in
-//! `~/.config/scroll/themes/<name>.json`, JSON with comments like settings:
+//! Themes by name: the two in code (`solid`, `glass`), the theme files Scroll
+//! ships (`crates/app/themes/<name>.json`, embedded: Nord, Dracula, …) and
+//! user theme files in `~/.config/scroll/themes/<name>.json`. A name is a
+//! user file first, then a shipped file, then `solid` or `glass` (which no
+//! file replaces). Shipped and user files are the same JSON with comments:
 //!
 //! ```jsonc
 //! {
-//!   "extends": "solid",                 // the built-in under it: "glass" or "solid"
+//!   "extends": "solid",                 // the theme under it: "solid", "glass" or a shipped one ("nord")
+//!   "modes": ["dark"],                  // the variants it has; leave out for both (or inherit the base's)
 //!   "style": { "panel_radius": 6, "depth": false, "font_ui": "IBM Plex Sans" },
 //!   "dark":  { "accent": "#7aa2f7", "syntax": { "keyword": "#bb9af7" }, "ansi": ["#15161e"] },
 //!   "light": { "accent": "#2e7de9" },
 //! }
 //! ```
 //!
-//! Every key is optional and overrides the base. `style` is shared by both
-//! variants; colours are `#rgb`, `#rrggbb` or `#rrggbbaa`; `ansi` overrides
-//! the first colours of the 16. A bad file falls back to the base (a bad
-//! value to the base's value) and says why, it never stops the app.
+//! Every key is optional and overrides the base. `extends` names a shipped
+//! theme as shipped, so a user `nord.json` may extend `"nord"` to adjust it.
+//! `modes` is `["dark"]` or `["light"]` for a theme with one variant: in the
+//! mode it lacks, it shows the variant it has (Nord stays dark in light
+//! mode). Without `modes` a file has the variants of its base. `style` is
+//! shared by both variants; colours are `#rgb`, `#rrggbb` or `#rrggbbaa`;
+//! `ansi` overrides the first colours of the 16. A bad file falls back to the
+//! base (a bad value to the base's value) and says why, it never stops the app.
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
+use std::{collections::BTreeSet, io, path::PathBuf, sync::Mutex};
 
 use gpui::{Hsla, Rgba};
 use scroll_core::settings::strip_jsonc;
@@ -24,10 +32,42 @@ use serde_json::{Map, Value};
 
 use crate::settings;
 
-/// The themes every install has, in the order `next_theme` offers them.
-pub const BUILT_IN: [&str; 2] = ["glass", "solid"];
+/// The themes in code, in the order `next_theme` offers them.
+pub const BUILT_IN: [&str; 2] = ["solid", "glass"];
 /// The theme when the settings name none, and the base a file falls back to.
 pub const DEFAULT: &str = "solid";
+
+/// A theme file Scroll ships, written as a user's would be.
+pub struct Embedded {
+    /// The file stem, as `appearance.theme` names it.
+    pub name: &'static str,
+    pub label: &'static str,
+    pub text: &'static str,
+}
+
+macro_rules! embedded {
+    ($($name:literal => $label:literal),* $(,)?) => {
+        &[$(Embedded { name: $name, label: $label, text: include_str!(concat!("../themes/", $name, ".json")) }),*]
+    };
+}
+
+/// The shipped theme files, alphabetical by label (the order they are offered).
+pub const EMBEDDED: &[Embedded] = embedded! {
+    "catppuccin" => "Catppuccin",
+    "dracula" => "Dracula",
+    "github" => "GitHub",
+    "gruvbox" => "Gruvbox",
+    "nord" => "Nord",
+    "one" => "One",
+    "rose-pine" => "Rosé Pine",
+    "solarized" => "Solarized",
+    "tokyo-night" => "Tokyo Night",
+};
+
+/// Every theme Scroll ships, in order: `BUILT_IN`, then `EMBEDDED` (a test
+/// keeps the two lists in step). The settings' choice before the files are listed.
+pub const SHIPPED: [&str; 11] =
+    ["solid", "glass", "catppuccin", "dracula", "github", "gruvbox", "nord", "one", "rose-pine", "solarized", "tokyo-night"];
 
 /// `~/.config/scroll/themes`, beside the user settings file.
 pub fn dir() -> Option<PathBuf> {
@@ -40,9 +80,9 @@ pub fn path(name: &str) -> Option<PathBuf> {
     plain.then(|| dir().map(|d| d.join(format!("{name}.json")))).flatten()
 }
 
-/// The built-ins, then the user's theme files by name.
+/// The shipped themes, then the user's other theme files by name.
 pub fn available() -> Vec<String> {
-    let mut user: Vec<String> = dir()
+    let user: Vec<String> = dir()
         .and_then(|d| std::fs::read_dir(d).ok())
         .into_iter()
         .flatten()
@@ -50,18 +90,82 @@ pub fn available() -> Vec<String> {
             let path = e.ok()?.path();
             (path.extension()? == "json").then(|| path.file_stem()?.to_str().map(str::to_string)).flatten()
         })
-        .filter(|n| path(n).is_some() && !BUILT_IN.contains(&n.as_str()))
+        .filter(|n| path(n).is_some())
         .collect();
-    user.sort();
-    BUILT_IN.iter().map(|s| s.to_string()).chain(user).collect()
+    ordered(user)
 }
 
+/// `SHIPPED`, then the user files' names sorted; a user file named like a
+/// shipped theme overrides it in its place.
+fn ordered(mut user: Vec<String>) -> Vec<String> {
+    user.retain(|n| !SHIPPED.contains(&n.as_str()));
+    user.sort();
+    SHIPPED.iter().map(|s| s.to_string()).chain(user).collect()
+}
+
+/// `solid` or `glass`, the themes in code.
 pub fn built_in(name: &str, dark: bool) -> Option<Theme> {
     match name {
         "glass" => Some(Theme::glass(dark)),
         "solid" => Some(Theme::solid(dark)),
         _ => None,
     }
+}
+
+/// A shipped theme file by name.
+pub fn embedded(name: &str) -> Option<&'static Embedded> {
+    EMBEDDED.iter().find(|e| e.name == name)
+}
+
+/// The name to show: "Solid", "Rosé Pine", or a user file's name.
+pub fn label(name: &str) -> String {
+    match name {
+        "solid" => "Solid".into(),
+        "glass" => "Glass".into(),
+        _ => embedded(name).map_or_else(|| name.to_string(), |e| e.label.to_string()),
+    }
+}
+
+/// The variants a theme has: both, or one shown in either mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modes {
+    Both,
+    Dark,
+    Light,
+}
+
+impl Modes {
+    /// The variant shown when `dark` is asked for: dark or not.
+    pub fn shows(self, dark: bool) -> bool {
+        match self {
+            Self::Both => dark,
+            Self::Dark => true,
+            Self::Light => false,
+        }
+    }
+
+    pub fn offers(self, dark: bool) -> bool {
+        self.shows(dark) == dark
+    }
+
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Both => &["dark", "light"],
+            Self::Dark => &["dark"],
+            Self::Light => &["light"],
+        }
+    }
+}
+
+/// A shipped theme (`solid`, `glass` or a shipped file, not a user file) in
+/// the variant shown for `dark`, with the variants it has.
+pub fn shipped(name: &str, dark: bool) -> Option<(Theme, Modes)> {
+    if let Some(theme) = built_in(name, dark) {
+        return Some((theme, Modes::Both));
+    }
+    let e = embedded(name)?;
+    let (theme, modes, _) = build(e.name, e.text, dark, &mut vec![e.name]);
+    Some((theme, modes))
 }
 
 /// `Style` is `Copy`, so its font names are `&'static str`: each distinct
@@ -85,77 +189,175 @@ pub struct Loaded {
     pub text: Option<String>,
 }
 
-/// The theme `name` in dark or light: a built-in, or a user file over its base.
+/// The theme `name` in dark or light (or the variant it has): `solid` or
+/// `glass`, else a user file over its base, else a shipped file.
 pub fn load(name: &str, dark: bool) -> Loaded {
-    let fallback = || built_in(DEFAULT, dark).expect("the default is built in");
+    load_with(name, dark, |name| path(name).map(|p| std::fs::read_to_string(&p).map_err(|e| (e, p))))
+}
+
+/// `load`, reading user files through `read`: `None` when the name has no
+/// user file path, else the file's text or why it could not be read.
+fn load_with(name: &str, dark: bool, read: impl Fn(&str) -> Option<Result<String, (io::Error, PathBuf)>>) -> Loaded {
     if let Some(theme) = built_in(name, dark) {
         return Loaded { theme, problems: Vec::new(), text: None };
     }
-    let Some(path) = path(name) else {
-        let problem = format!("theme \"{name}\": not a theme name; showing {DEFAULT}");
-        return Loaded { theme: fallback(), problems: vec![problem], text: None };
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
+    let mut problems = Vec::new();
+    match read(name) {
+        Some(Ok(text)) => {
             let (theme, problems) = from_text(name, &text, dark);
-            Loaded { theme, problems, text: Some(text) }
+            return Loaded { theme, problems, text: Some(text) };
         }
-        Err(e) => {
-            let problem = format!("theme \"{name}\": cannot read {}: {e}; showing {DEFAULT}", path.display());
-            Loaded { theme: fallback(), problems: vec![problem], text: None }
+        Some(Err((e, _))) if e.kind() == io::ErrorKind::NotFound && embedded(name).is_some() => {}
+        Some(Err((e, path))) => {
+            let instead = embedded(name).map_or(DEFAULT, |e| e.name);
+            problems.push(format!("theme \"{name}\": cannot read {}: {e}; showing {instead}", path.display()));
+        }
+        None => {}
+    }
+    match embedded(name) {
+        Some(e) => {
+            let (theme, _, more) = build(e.name, e.text, dark, &mut vec![e.name]);
+            problems.extend(more);
+            // The text tells a reload this from a user file of the same name.
+            Loaded { theme, problems, text: Some(e.text.to_string()) }
+        }
+        None => {
+            if problems.is_empty() {
+                problems.push(format!("theme \"{name}\": no such theme; showing {DEFAULT}"));
+            }
+            Loaded { theme: built_in(DEFAULT, dark).expect("the default is built in"), problems, text: None }
         }
     }
 }
 
-/// The base a theme file names in `extends`, if it reads.
+/// The base a theme file names in `extends`, if it reads and is shipped.
 pub fn base_of(text: &str) -> Option<String> {
     let value: Value = serde_json::from_str(&strip_jsonc(text)).ok()?;
-    value.get("extends")?.as_str().filter(|b| BUILT_IN.contains(b)).map(str::to_string)
+    value.get("extends")?.as_str().filter(|b| SHIPPED.contains(b)).map(str::to_string)
 }
 
-/// A theme file's text over its base, in dark or light, with what was wrong.
+/// A user theme file's text over its base, in dark or light (or the variant
+/// it has), with what was wrong.
 pub fn from_text(name: &str, text: &str, dark: bool) -> (Theme, Vec<String>) {
+    let (theme, _, problems) = build(name, text, dark, &mut Vec::new());
+    (theme, problems)
+}
+
+/// What `extends` names.
+#[derive(Clone, Copy)]
+enum Base {
+    Code(&'static str),
+    File(&'static Embedded),
+}
+
+impl Base {
+    /// The base in the variant shown for `dark`, its variants and problems.
+    fn build(self, dark: bool, chain: &mut Vec<&'static str>) -> (Theme, Modes, Vec<String>) {
+        match self {
+            Self::Code(name) => (built_in(name, dark).unwrap(), Modes::Both, Vec::new()),
+            Self::File(e) => {
+                chain.push(e.name);
+                let built = build(e.name, e.text, dark, chain);
+                chain.pop();
+                built
+            }
+        }
+    }
+}
+
+/// A theme file's text over its base: the variant shown for `dark`, the
+/// variants it has, and what was wrong (the base's first). `chain` holds the
+/// shipped themes being built, to refuse an `extends` that loops back.
+fn build(name: &str, text: &str, dark: bool, chain: &mut Vec<&'static str>) -> (Theme, Modes, Vec<String>) {
     let mut out = Problems { name, list: Vec::new() };
     let map = match serde_json::from_str::<Value>(&strip_jsonc(text)) {
         Ok(Value::Object(map)) => map,
         Ok(_) => {
             out.push("", &format!("the file must hold one {{ … }} object; showing {DEFAULT}"));
-            return (built_in(DEFAULT, dark).unwrap(), out.list);
+            return (built_in(DEFAULT, dark).unwrap(), Modes::Both, out.list);
         }
         Err(e) => {
             out.push("", &format!("{e}; showing {DEFAULT}"));
-            return (built_in(DEFAULT, dark).unwrap(), out.list);
+            return (built_in(DEFAULT, dark).unwrap(), Modes::Both, out.list);
         }
     };
     let base = match map.get("extends") {
-        None => DEFAULT,
-        Some(Value::String(s)) if BUILT_IN.contains(&s.as_str()) => BUILT_IN.iter().find(|b| *b == s).unwrap(),
+        None => Base::Code(DEFAULT),
+        Some(Value::String(s)) => {
+            if let Some(b) = BUILT_IN.iter().find(|b| *b == s) {
+                Base::Code(*b)
+            } else if let Some(e) = embedded(s) {
+                if chain.contains(&e.name) {
+                    out.push("extends", &format!("\"{s}\" leads back to this theme; using {DEFAULT}"));
+                    Base::Code(DEFAULT)
+                } else {
+                    Base::File(e)
+                }
+            } else {
+                out.push("extends", &format!("\"{s}\" is not a shipped theme (\"solid\", \"glass\", \"nord\", …); using {DEFAULT}"));
+                Base::Code(DEFAULT)
+            }
+        }
         Some(other) => {
-            out.push("extends", &format!("{other} is not \"glass\" or \"solid\"; using {DEFAULT}"));
-            DEFAULT
+            out.push("extends", &format!("{other} is not a theme name; using {DEFAULT}"));
+            Base::Code(DEFAULT)
         }
     };
-    for key in map.keys().filter(|k| !["extends", "style", "dark", "light"].contains(&k.as_str())) {
+    for key in map.keys().filter(|k| !["extends", "modes", "style", "dark", "light"].contains(&k.as_str())) {
         out.push(key, "unknown key (ignored)");
     }
-    let style = |theme: &mut Theme, out: &mut Problems| {
-        if let Some(v) = map.get("style") {
-            apply_style(&mut theme.style, v, out);
+    let own_modes = map.get("modes").and_then(|v| {
+        let modes = modes_of(v);
+        if modes.is_none() {
+            out.push("modes", &format!("{v} is not [\"dark\"], [\"light\"] or both (ignored)"));
         }
-    };
-    let mut theme = built_in(base, dark).unwrap();
-    style(&mut theme, &mut out);
+        modes
+    });
+    // The base built for the mode asked; again for the variant shown, if
+    // this file's modes make that the other one.
+    let (mut theme, base_modes, mut base_problems) = base.build(dark, chain);
+    let modes = own_modes.unwrap_or(base_modes);
+    let shown = modes.shows(dark);
+    if theme.is_dark != shown {
+        (theme, _, base_problems) = base.build(shown, chain);
+    }
+    theme.is_dark = shown;
+    if let Some(v) = map.get("style") {
+        apply_style(&mut theme.style, v, &mut out);
+    }
     // Both variants are read, so a mistake in the other shows now too.
-    for (variant, is_this) in [("dark", dark), ("light", !dark)] {
+    for (variant, is_dark) in [("dark", true), ("light", false)] {
         let Some(v) = map.get(variant) else { continue };
-        if is_this {
+        if !modes.offers(is_dark) {
+            out.push(variant, &format!("not among the theme's \"modes\" {:?} (ignored)", modes.names()));
+        }
+        if is_dark == shown && modes.offers(is_dark) {
             apply_colors(&mut theme, v, variant, &mut out);
         } else {
-            let mut other = built_in(base, !dark).unwrap();
+            let mut other = built_in(DEFAULT, is_dark).unwrap();
             apply_colors(&mut other, v, variant, &mut out);
         }
     }
-    (theme, out.list)
+    base_problems.extend(out.list);
+    (theme, modes, base_problems)
+}
+
+/// `["dark"]`, `["light"]` or both; `None` for anything else.
+fn modes_of(v: &Value) -> Option<Modes> {
+    let list = v.as_array().filter(|l| !l.is_empty())?;
+    let (mut dark, mut light) = (false, false);
+    for item in list {
+        match item.as_str()? {
+            "dark" => dark = true,
+            "light" => light = true,
+            _ => return None,
+        }
+    }
+    Some(match (dark, light) {
+        (true, true) => Modes::Both,
+        (true, false) => Modes::Dark,
+        _ => Modes::Light,
+    })
 }
 
 struct Problems<'a> {
@@ -331,17 +533,23 @@ pub fn format_color(c: Hsla) -> String {
     if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }
 }
 
-/// A new theme file over built-in `base`: every value the base has, commented
-/// out, so the file starts as the base and each uncommented line changes it.
+/// A new theme file over shipped theme `base`: every value the base has,
+/// commented out, so the file starts as the base and each uncommented line
+/// changes it.
 pub fn template(name: &str, base: &str) -> String {
-    let base = if BUILT_IN.contains(&base) { base } else { DEFAULT };
-    let (dark, light) = (built_in(base, true).unwrap(), built_in(base, false).unwrap());
+    let base = if SHIPPED.contains(&base) { base } else { DEFAULT };
+    let (dark, modes) = shipped(base, true).unwrap();
+    let light = shipped(base, false).unwrap().0;
+    let modes_list: Vec<String> = modes.names().iter().map(|m| format!("\"{m}\"")).collect();
     let mut text = format!(
         "// A Scroll theme. Select it with \"appearance\": {{ \"theme\": \"{name}\" }} in your settings,\n\
          // or View › Next Theme. Below is every value of \"{base}\", commented out:\n\
          // uncomment what you change. Saved changes apply at once.\n\
          // Colours: #rgb, #rrggbb or #rrggbbaa. \"style\" applies to dark and light.\n\
-         {{\n  \"extends\": \"{base}\",\n  \"style\": {{\n"
+         // \"modes\": the variants the theme has, [\"dark\"] or [\"light\"] for one; in the mode\n\
+         // it lacks it shows the one it has. Left out, the theme has its base's.\n\
+         {{\n  \"extends\": \"{base}\",\n  // \"modes\": [{}],\n  \"style\": {{\n",
+        modes_list.join(", ")
     );
     let mut style = dark.style;
     let line = |key: &str, value: String| format!("    // {}: {value},\n", Value::from(key));
@@ -356,6 +564,9 @@ pub fn template(name: &str, base: &str) -> String {
     }
     text += "  },\n";
     for (variant, mut theme) in [("dark", dark), ("light", light)] {
+        if !modes.offers(variant == "dark") {
+            continue;
+        }
         text += &format!("  \"{variant}\": {{\n");
         for (key, slot) in COLORS {
             text += &line(key, Value::from(format_color(*slot(&mut theme))).to_string());
@@ -485,5 +696,176 @@ mod tests {
     #[test]
     fn names_that_are_not_files_are_refused() {
         assert!(path("../evil").is_none() && path(".hidden").is_none() && path("").is_none());
+    }
+
+    #[test]
+    fn shipped_themes_are_listed_in_order() {
+        let labels: Vec<&str> = EMBEDDED.iter().map(|e| e.label).collect();
+        let mut sorted = labels.clone();
+        sorted.sort_by_key(|l| l.to_lowercase());
+        assert_eq!(labels, sorted, "EMBEDDED is alphabetical by label");
+        let names: Vec<&str> = BUILT_IN.iter().copied().chain(EMBEDDED.iter().map(|e| e.name)).collect();
+        assert_eq!(names, SHIPPED, "SHIPPED is BUILT_IN then EMBEDDED");
+        let user = vec!["zebra".to_string(), "nord".to_string(), "alpha".to_string(), "glass".to_string()];
+        let listed = ordered(user);
+        assert_eq!(&listed[..SHIPPED.len()], SHIPPED.map(String::from));
+        assert_eq!(&listed[SHIPPED.len()..], ["alpha", "zebra"], "a user nord.json overrides Nord in its place");
+        assert_eq!((label("rose-pine").as_str(), label("solid").as_str(), label("mine").as_str()), ("Rosé Pine", "Solid", "mine"));
+    }
+
+    #[test]
+    fn every_embedded_theme_parses_cleanly() {
+        for e in EMBEDDED {
+            for dark in [true, false] {
+                let loaded = load_with(e.name, dark, |_| None);
+                assert!(loaded.problems.is_empty(), "{} ({}): {:?}", e.name, if dark { "dark" } else { "light" }, loaded.problems);
+            }
+        }
+    }
+
+    /// WCAG relative luminance of an opaque colour.
+    fn luminance(c: Hsla) -> f32 {
+        let c = c.to_rgb();
+        let lin = |x: f32| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    /// `top` painted over opaque `under`.
+    fn over(top: Hsla, under: Hsla) -> Hsla {
+        let (t, u) = (top.to_rgb(), under.to_rgb());
+        let m = |a: f32, b: f32| a * t.a + b * (1. - t.a);
+        Hsla::from(Rgba { r: m(t.r, u.r), g: m(t.g, u.g), b: m(t.b, u.b), a: 1. })
+    }
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// The pairs of `theme` under their minimum contrast, as lines. Surfaces
+    /// sit on the backdrop, the backdrop on black (dark) or white (light): the
+    /// wallpaper a translucent theme shows is unknown, so it counts as plain.
+    fn contrast_failures(theme: &Theme) -> Vec<String> {
+        let ground = over(theme.backdrop, if theme.is_dark { gpui::black() } else { gpui::white() });
+        let editor = over(theme.editor, ground);
+        let glass = over(theme.glass, ground);
+        let s = &theme.syntax;
+        let mut pairs = vec![
+            ("text", theme.text, "editor", editor, 7.),
+            ("text_muted", theme.text_muted, "glass", glass, 4.5),
+            ("text_faint", theme.text_faint, "editor", editor, 3.),
+            ("syntax.comment", s.comment, "editor", editor, 2.),
+        ];
+        let syntax = [
+            ("keyword", s.keyword),
+            ("function", s.function),
+            ("type", s.r#type),
+            ("string", s.string),
+            ("constant", s.constant),
+            ("macro", s.r#macro),
+            ("attribute", s.attribute),
+            ("property", s.property),
+            ("punctuation", s.punctuation),
+            ("escape", s.escape),
+            ("module", s.module),
+            ("builtin_variable", s.builtin_variable),
+            ("parameter", s.parameter),
+        ];
+        pairs.extend(syntax.map(|(k, c)| (k, c, "editor", editor, 3.)));
+        pairs
+            .into_iter()
+            .filter_map(|(fg_name, fg, bg_name, bg, min)| {
+                let fg_c = over(fg, bg);
+                let ratio = contrast(fg_c, bg);
+                (ratio < min).then(|| {
+                    format!(
+                        "{fg_name} {} on {bg_name} {}: {ratio:.2}:1, needs {min}:1",
+                        format_color(fg),
+                        format_color(bg)
+                    )
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn embedded_themes_have_enough_contrast() {
+        let mut failures = Vec::new();
+        for e in EMBEDDED {
+            let (_, modes) = shipped(e.name, true).unwrap();
+            for dark in [true, false].into_iter().filter(|d| modes.offers(*d)) {
+                let theme = shipped(e.name, dark).unwrap().0;
+                let variant = if dark { "dark" } else { "light" };
+                failures.extend(contrast_failures(&theme).into_iter().map(|f| format!("{}.{variant}: {f}", e.name)));
+            }
+        }
+        assert!(failures.is_empty(), "{} pairs below their contrast:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    #[test]
+    fn the_contrast_check_catches_a_faint_pair() {
+        let (theme, _) = from_text("dim", r##"{ "dark": { "text": "#202124", "syntax": { "comment": "#1a1b1e" } } }"##, true);
+        let failures = contrast_failures(&theme).join("\n");
+        assert!(failures.contains("text #202124 on editor") && failures.contains("syntax.comment"), "{failures}");
+        assert!(contrast_failures(&Theme::solid(true)).is_empty() && contrast_failures(&Theme::solid(false)).is_empty());
+    }
+
+    #[test]
+    fn a_user_file_overrides_a_shipped_theme() {
+        let user = r##"{ "extends": "nord", "dark": { "accent": "#123456" }, "light": { "accent": "#654321" } }"##;
+        let read = |name: &str| (name == "nord").then(|| Ok(user.to_string()));
+        let loaded = load_with("nord", true, read);
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert!(close(loaded.theme.accent, parse_color("#123456").unwrap()));
+        assert_eq!(loaded.text.as_deref(), Some(user));
+        // Without the file: the shipped one, its text telling a reload apart.
+        let missing = |_: &str| Some(Err((io::Error::from(io::ErrorKind::NotFound), PathBuf::from("nord.json"))));
+        let shipped_nord = load_with("nord", true, missing);
+        assert!(shipped_nord.problems.is_empty(), "{:?}", shipped_nord.problems);
+        assert_eq!(shipped_nord.text.as_deref(), Some(embedded("nord").unwrap().text));
+        // Solid and glass are not files.
+        let solid = load_with("solid", true, |_| Some(Ok("{ \"extends\": \"glass\" }".into())));
+        assert_eq!(solid.theme.style, Style::solid());
+        let unknown = load_with("nope", true, missing);
+        assert_eq!(unknown.problems.len(), 1);
+    }
+
+    #[test]
+    fn a_single_variant_theme_shows_it_in_either_mode() {
+        let text = r##"{ "modes": ["dark"], "dark": { "accent": "#123456" }, "light": { "accent": "#654321" } }"##;
+        for asked in [true, false] {
+            let (theme, problems) = from_text("night", text, asked);
+            assert!(theme.is_dark, "dark only, asked {asked}");
+            assert!(close(theme.accent, parse_color("#123456").unwrap()));
+            assert!(close(theme.editor, Theme::solid(true).editor));
+            assert!(problems.len() == 1 && problems[0].contains("light"), "{problems:?}");
+        }
+        // A file over it without modes has its base's.
+        let (_, modes, _) = build("over", r#"{ "extends": "glass", "modes": ["light"] }"#, true, &mut Vec::new());
+        assert_eq!(modes, Modes::Light);
+        let (light, problems) = from_text("day", r#"{ "modes": ["light"] }"#, true);
+        assert!(!light.is_dark && problems.is_empty());
+        for bad in [r#"[]"#, r#"["dim"]"#, r#""dark""#] {
+            let (_, problems) = from_text("bad", &format!("{{ \"modes\": {bad} }}"), true);
+            assert!(problems.len() == 1 && problems[0].contains("modes"), "{bad}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn extends_names_shipped_themes_and_refuses_loops() {
+        let (theme, problems) = from_text("mine", r#"{ "extends": "dracula" }"#, false);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(close(theme.editor, shipped("dracula", false).unwrap().0.editor));
+        // A shipped theme naming itself, or one that leads back to it.
+        let (_, _, problems) = build("nord", r#"{ "extends": "dracula" }"#, true, &mut vec!["nord", "dracula"]);
+        assert!(problems.iter().any(|p| p.contains("leads back")), "{problems:?}");
+        let (_, problems) = from_text("mine", r#"{ "extends": "mine" }"#, true);
+        assert!(problems.iter().any(|p| p.contains("extends")), "{problems:?}");
+        assert_eq!(base_of(r#"{ "extends": "nord" }"#).as_deref(), Some("nord"));
+        assert_eq!(base_of(r#"{ "extends": "mine" }"#), None);
+        // The template over a shipped theme reads back cleanly.
+        for e in EMBEDDED {
+            assert!(from_text("mine", &template("mine", e.name), true).1.is_empty(), "{}", e.name);
+        }
     }
 }

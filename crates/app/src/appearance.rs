@@ -1,6 +1,7 @@
-//! The `"appearance"` settings and the theme in use: which theme (`glass`,
-//! `solid` or a user theme file, see `themes.rs`) in which mode (light, dark,
-//! or the desktop's), switching from the title bar or commands, and the
+//! The `"appearance"` settings and the theme in use: which theme (`solid`,
+//! `glass`, a shipped theme file or a user one, see `themes.rs`) in which mode
+//! (light, dark, or the desktop's; a theme with one variant shows it in
+//! both), switching from the title bar or commands, and the
 //! window's translucency to match the theme's style.
 //!
 //! The theme in use is a GPUI global; views copy it at the top of `render`,
@@ -69,7 +70,7 @@ impl ThemeChoice {
 pub struct AppearanceSettings {
     /// `"system"`, `"light"` or `"dark"`.
     pub mode: ThemeChoice,
-    /// `"glass"`, `"solid"` or a theme file's name. Before themes it held the
+    /// `"solid"`, `"glass"`, a shipped theme (`"nord"`, …) or a theme file's name. Before themes it held the
     /// mode; such a value still reads as the mode, with the default theme.
     pub theme: String,
 }
@@ -87,14 +88,15 @@ const MODE_FIELD: Field = Field {
     kind: Kind::Choice(&["system", "light", "dark"]),
 };
 const THEME_TITLE: &str = "Theme";
-const THEME_HELP: &str = "Glass, Solid, or a theme file in ~/.config/scroll/themes (View › New Theme…).";
+const THEME_HELP: &str =
+    "Solid, Glass, a shipped theme (Nord, Dracula, …), or a theme file in ~/.config/scroll/themes (View › New Theme…).";
 
 impl Settings for AppearanceSettings {
     const NAMESPACE: &'static str = NAMESPACE;
-    /// The theme's options here are the built-ins; `refresh_names` adds the
-    /// theme files found on disk.
+    /// The theme's options here are the shipped themes; `refresh_names` adds
+    /// the theme files found on disk.
     const FIELDS: &'static [Field] =
-        &[MODE_FIELD, Field { key: "theme", title: THEME_TITLE, help: THEME_HELP, kind: Kind::Choice(&themes::BUILT_IN) }];
+        &[MODE_FIELD, Field { key: "theme", title: THEME_TITLE, help: THEME_HELP, kind: Kind::Choice(&themes::SHIPPED) }];
 }
 
 pub struct AppearanceModule;
@@ -152,7 +154,8 @@ struct Switch {
 struct Key {
     name: String,
     dark: bool,
-    /// A theme file's text; `None` for the built-ins.
+    /// The theme file's text, user or shipped (so a user file appearing over
+    /// a shipped one, or going, is a change); `None` for `solid` and `glass`.
     text: Option<String>,
 }
 
@@ -246,7 +249,9 @@ fn refresh_names(cx: &mut App) {
     cx.set_global(Names(names));
 }
 
-/// The selected theme's file, if it is a user theme: watched for edits.
+/// The selected theme's user file, watched for edits. For a shipped theme
+/// file it is the path a user file would override it from, so one appearing
+/// or going away shows at once; `solid` and `glass` have none.
 pub fn theme_file(cx: &App) -> Option<std::path::PathBuf> {
     let (_, name) = selection(cx);
     themes::built_in(&name, true).is_none().then(|| themes::path(&name)).flatten()
@@ -334,7 +339,8 @@ pub fn save_theme(name: &str, cx: &mut App) -> Result<(), String> {
     save(&values, cx)
 }
 
-/// The built-ins, then the theme files: saved in the user settings, shown at once.
+/// Solid, Glass, the shipped theme files, then the user's: saved in the user
+/// settings, shown at once.
 fn next_theme(w: &mut Workspace, cx: &mut Context<Workspace>) {
     let names = themes::available();
     let (_, current) = selection(cx);
@@ -362,12 +368,15 @@ fn new_theme(w: &mut Workspace, cx: &mut Context<Workspace>) {
     };
     if !path.exists() {
         let (_, current) = selection(cx);
-        let base = match themes::built_in(&current, true) {
-            Some(_) => current,
-            None => themes::path(&current)
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|t| themes::base_of(&t))
-                .unwrap_or_else(|| themes::DEFAULT.to_string()),
+        // A user file's base; else the shipped theme in use itself.
+        let user = themes::built_in(&current, true)
+            .is_none()
+            .then(|| themes::path(&current).and_then(|p| std::fs::read_to_string(p).ok()))
+            .flatten();
+        let base = match user {
+            Some(text) => themes::base_of(&text).unwrap_or_else(|| themes::DEFAULT.to_string()),
+            None if themes::SHIPPED.contains(&current.as_str()) => current,
+            None => themes::DEFAULT.to_string(),
         };
         let written = path
             .parent()
