@@ -51,6 +51,9 @@ pub struct AgentSettings {
     /// The permission mode a new agent starts in: `"default"` (ask),
     /// `"auto"` or `"plan"`; any other value is ignored. Unset: Claude Code's own default.
     pub permission_mode: Option<String>,
+    /// The thinking effort a new agent starts at: `"low"`, `"medium"`,
+    /// `"high"`, `"xhigh"` or `"max"`. Unset: Claude Code's own `effortLevel`.
+    pub effort: Option<String>,
     /// Where new and reopened agents open: `"right_dock"`, or `"split"`
     /// (a pane split off the editor area, shared by later agents).
     pub open_in: OpenIn,
@@ -76,6 +79,12 @@ impl yaat_core::settings::Settings for AgentSettings {
                 kind: Kind::Choice(&MODES),
             },
             Field {
+                key: "effort",
+                title: "Thinking effort",
+                help: "How hard a new agent thinks; higher spends more of the plan. Unset: Claude Code's effortLevel.",
+                kind: Kind::Choice(&EFFORTS),
+            },
+            Field {
                 key: "open_in",
                 title: "Open agents in",
                 help: "New and reopened agents open in the right dock, or a split shared by later agents.",
@@ -96,6 +105,13 @@ impl Module for AgentModule {
             }
         })
         .key("shift-tab")
+        .key_context("Agent");
+        r.command("agent.cycle_effort", "Switch Thinking Effort", |_, window, cx| {
+            if let Some(view) = focused(window, cx) {
+                view.update(cx, |v, cx| v.cycle_effort(cx));
+            }
+        })
+        .key("alt-e")
         .key_context("Agent");
         // Answer the waiting permission request without the mouse (only when one waits).
         for (id, title, key, answer) in [
@@ -386,6 +402,9 @@ fn live_views(cx: &mut App) -> Vec<Entity<AgentView>> {
 /// Yaat's edit tools are always allowed, and reviewed afterwards.
 const MODES: [&str; 3] = ["default", "auto", "plan"];
 
+/// The effort levels `alt-e` cycles through, lowest first.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
 fn mode_label(mode: &str) -> String {
     match mode {
         "default" => "Ask".into(),
@@ -508,6 +527,9 @@ pub struct AgentView {
     /// The permission mode: as the session reports it, or as chosen before it
     /// starts. `None`: Claude Code's default, not yet reported.
     mode: Option<String>,
+    /// The thinking effort: as the session reports it, or as chosen before
+    /// it starts. `None`: Claude Code's settings, not yet reported.
+    effort: Option<String>,
     entries: Vec<Entry>,
     next_entry: u64,
     /// Entry index of each tool call, by tool-use id.
@@ -642,6 +664,7 @@ impl AgentView {
             // Only the cycled modes: a project's .yaat/settings.json, which a cloned
             // repo can ship, must not start an agent in bypassPermissions or dontAsk.
             mode: registry::settings::<AgentSettings>(cx, None).permission_mode.filter(|m| MODES.contains(&m.as_str())),
+            effort: registry::settings::<AgentSettings>(cx, None).effort.filter(|e| EFFORTS.contains(&e.as_str())),
             entries: Vec::new(),
             next_entry: 0,
             tools: HashMap::new(),
@@ -757,6 +780,7 @@ impl AgentView {
         }
         let mut config = ClaudeConfig::new(self.root.clone());
         config.permission_mode = self.mode.clone();
+        config.effort = self.effort.clone();
         config.resume = self.resume.take();
         let (session, events) = ClaudeSession::spawn(config)?;
         cx.spawn(async move |this, cx| {
@@ -1401,6 +1425,19 @@ impl AgentView {
         cx.notify();
     }
 
+    /// Low → Medium → High → XHigh → Max → Low. Before the session starts, the
+    /// choice is what it starts at.
+    fn cycle_effort(&mut self, cx: &mut Context<Self>) {
+        let at = self.effort.as_deref().and_then(|e| EFFORTS.iter().position(|x| *x == e));
+        let next = EFFORTS[at.map_or(0, |i| (i + 1) % EFFORTS.len())].to_string();
+        if let Some(s) = &self.session {
+            let _ = s.set_effort(&next);
+        }
+        // Shown at once; the session confirms with Effort.
+        self.effort = Some(next);
+        cx.notify();
+    }
+
     fn stop_task(&mut self, task_id: String, cx: &mut Context<Self>) {
         if let Some(s) = &self.session {
             let _ = s.stop_task(&task_id);
@@ -1615,6 +1652,7 @@ impl AgentView {
             AgentEvent::Commands(c) => cx.set_global(SlashCommands(c)),
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
             AgentEvent::PermissionMode(m) => self.mode = Some(m),
+            AgentEvent::Effort(e) => self.effort = Some(e),
             AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
             AgentEvent::Exited { code } => {
                 self.busy = false;
@@ -1693,6 +1731,20 @@ impl AgentView {
             .text_color(if self.mode.as_deref() == Some("default") { t.text_muted } else { t.text })
             .child(self.mode.as_deref().map_or_else(|| "Claude's default".into(), mode_label))
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
+        let effort = div()
+            .id("thinking-effort")
+            .px(px(space::S6))
+            .rounded(px(t.style.small_radius))
+            .cursor_pointer()
+            .bg(t.card)
+            .hover(|d| d.bg(t.card_hover))
+            .text_color(t.text_muted)
+            .child(match self.effort.as_deref() {
+                Some("xhigh") => "Effort XHigh".to_string(),
+                Some(e) if !e.is_empty() => format!("Effort {}{}", e[..1].to_uppercase(), &e[1..]),
+                _ => "Effort".to_string(),
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.cycle_effort(cx)));
         // "Agents · 1/3 running": subagents and background commands, each opening its modal.
         let button = |id: &'static str, name: &str, commands: bool, modal: Modal| {
             let tasks = self.tasks.iter().filter(|t| t.is_command() == commands);
@@ -1752,6 +1804,7 @@ impl AgentView {
                     .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| "Claude".into()))),
             )
             .child(mode)
+            .child(effort)
             .child(agents)
             .children(commands)
             .child(div().flex_1())

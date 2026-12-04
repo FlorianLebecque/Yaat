@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for `claude -p` speaking stream-json and the SDK control protocol.
 
-Script: handshake, one prompt, a permission mode switch; edits hello.txt
+Script: handshake, one prompt, a permission mode switch, an effort switch; edits hello.txt
 through Yaat's MCP tool, asks permission for Bash with a suggested rule,
 echoes the decision and whether the rule came back to be saved, starts a background task, ends the
 turn; later finishes the task (a second turn), then exits on stdin EOF."""
@@ -10,9 +10,25 @@ import json, sys, time
 def out(m):
     sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
 
+effort = "medium"
+
 def read():
-    line = sys.stdin.readline()
-    return json.loads(line) if line else None
+    """The next message, after answering any settings requests before it."""
+    global effort
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return None
+        m = json.loads(line)
+        sub = m.get("request", {}).get("subtype") if m.get("type") == "control_request" else None
+        if sub == "apply_flag_settings":
+            effort = m["request"]["settings"]["effortLevel"]
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {}}})
+        elif sub == "get_settings":
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"],
+                "response": {"effective": {}, "sources": [], "applied": {"model": "fake", "effort": effort}}}})
+        else:
+            return m
 
 def control(req_id, request):
     out({"type": "control_request", "request_id": req_id, "request": request})
@@ -25,6 +41,7 @@ def control(req_id, request):
 args = sys.argv[1:]
 assert "--permission-prompt-tool" in args and args[args.index("--permission-prompt-tool") + 1] == "stdio", args
 assert "Edit,MultiEdit,Write,NotebookEdit" in args, args
+assert args[args.index("--effort") + 1] == "high", args
 
 init = read()
 assert init["request"]["subtype"] == "initialize" and init["request"]["sdkMcpServers"] == ["yaat"], init

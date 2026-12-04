@@ -26,6 +26,9 @@ pub enum AgentEvent {
     /// The permission mode changed (`default`, `auto`, `plan`, ...): by
     /// `AgentSession::set_permission_mode`, or by the agent itself.
     PermissionMode(String),
+    /// The effort level in use (`low` … `max`): reported once the session
+    /// starts, and again after `AgentSession::set_effort`.
+    Effort(String),
     /// The agent wrote a file through Yaat's tools; it is already on disk.
     FileEdited(FileEdit),
     /// A turn ended. Background work can start further turns on its own.

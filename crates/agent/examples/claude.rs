@@ -99,6 +99,7 @@ fn main() -> anyhow::Result<()> {
             AgentEvent::Commands(c) => println!("· {} slash commands", c.len()),
             AgentEvent::Compacted { trigger, pre_tokens } => println!("· compacted ({trigger}, {pre_tokens} tokens before)"),
             AgentEvent::PermissionMode(m) => println!("· mode {m}"),
+            AgentEvent::Effort(e) => println!("· effort {e}"),
             AgentEvent::PermissionCancelled { request_id } => println!("? cancelled {request_id}"),
             AgentEvent::Log(l) => eprintln!("log: {l}"),
             AgentEvent::Other(v) => println!("· other {}", v["type"]),

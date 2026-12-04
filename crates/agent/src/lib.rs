@@ -17,6 +17,9 @@ pub trait AgentSession: Send + Sync {
     fn respond_permission(&self, request_id: &str, decision: PermissionDecision) -> anyhow::Result<()>;
     /// Switch the permission mode; confirmed by `AgentEvent::PermissionMode`.
     fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()>;
+    /// Switch the thinking effort (`low`, `medium`, `high`, `xhigh`, `max`)
+    /// for the rest of the session; confirmed by `AgentEvent::Effort`.
+    fn set_effort(&self, level: &str) -> anyhow::Result<()>;
     /// Stop the current turn.
     fn interrupt(&self) -> anyhow::Result<()>;
     /// Stop one background task (subagent, background command).

@@ -36,6 +36,9 @@ pub struct ClaudeConfig {
     pub model: Option<String>,
     /// `default`, `acceptEdits`, `plan`, `auto`, ...
     pub permission_mode: Option<String>,
+    /// `low`, `medium`, `high`, `xhigh` or `max`. Unset: Claude Code's
+    /// settings (`effortLevel`) decide.
+    pub effort: Option<String>,
     /// Session id to resume.
     pub resume: Option<String>,
     /// Appended to the command line as given.
@@ -49,6 +52,7 @@ impl ClaudeConfig {
             program: "claude".into(),
             model: None,
             permission_mode: None,
+            effort: None,
             resume: None,
             extra_args: Vec::new(),
         }
@@ -76,6 +80,9 @@ impl ClaudeConfig {
         if let Some(m) = &self.permission_mode {
             a.extend(["--permission-mode".into(), m.clone()]);
         }
+        if let Some(e) = &self.effort {
+            a.extend(["--effort".into(), e.clone()]);
+        }
         if let Some(r) = &self.resume {
             a.push(format!("--resume={r}"));
         }
@@ -90,6 +97,8 @@ enum Pending {
     Usage,
     Context,
     Mode,
+    /// `get_settings`, read for the effort in use.
+    Settings,
     Ack(&'static str),
 }
 
@@ -154,6 +163,8 @@ impl ClaudeSession {
         };
 
         session.request(Pending::Init, json!({ "subtype": "initialize", "sdkMcpServers": [tools::SERVER] }))?;
+        // The effort comes from flags and several settings files; ask which won.
+        session.request(Pending::Settings, json!({ "subtype": "get_settings" }))?;
 
         let tools = tools::Tools { cwd: config.cwd.clone() };
         let reader = session.clone();
@@ -281,6 +292,7 @@ impl ClaudeSession {
                 Pending::Usage => "get_usage",
                 Pending::Context => "get_context_usage",
                 Pending::Mode => "set_permission_mode",
+                Pending::Settings => "get_settings",
                 Pending::Ack(name) => name,
             };
             self.emit(AgentEvent::Log(format!("{what} failed: {}", r["error"])));
@@ -292,6 +304,11 @@ impl ClaudeSession {
             Pending::Mode => {
                 if let Some(mode) = r["response"]["mode"].as_str() {
                     self.emit(AgentEvent::PermissionMode(mode.into()));
+                }
+            }
+            Pending::Settings => {
+                if let Some(effort) = r["response"]["applied"]["effort"].as_str() {
+                    self.emit(AgentEvent::Effort(effort.into()));
                 }
             }
             Pending::Init => self.emit(AgentEvent::Commands(protocol::commands(&r["response"]))),
@@ -341,6 +358,16 @@ impl AgentSession for ClaudeSession {
 
     fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()> {
         self.request(Pending::Mode, json!({ "subtype": "set_permission_mode", "mode": mode }))
+    }
+
+    /// Claude Code takes the level as a flag setting for the rest of the
+    /// session; `get_settings` then reports the level actually applied.
+    fn set_effort(&self, level: &str) -> anyhow::Result<()> {
+        self.request(
+            Pending::Ack("apply_flag_settings"),
+            json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": level } }),
+        )?;
+        self.request(Pending::Settings, json!({ "subtype": "get_settings" }))
     }
 
     fn interrupt(&self) -> anyhow::Result<()> {
