@@ -198,7 +198,8 @@ impl Module for EditorModule {
             }
             Some(div().child(label).into_any_element())
         })
-        .order(30);
+        .order(30)
+        .command("edit.go_to_line");
         // Editing commands act on the focused text field; their keys are
         // bound in its `TextEdit` key context only.
         let motions: [(&str, &str, &str, Motion); 12] = [
@@ -260,6 +261,14 @@ impl Module for EditorModule {
         edit_command(r, "edit.redo", "Redo", "ctrl-shift-z", |e, _, cx| e.undo(true, cx));
         edit_command(r, "edit.redo_alt", "Redo", "ctrl-y", |e, _, cx| e.undo(true, cx));
         edit_command(r, "file.save", "Save", "ctrl-s", |e, _, cx| e.save(cx));
+        // From the keyboard in a file, or a click on the caret's position in the status bar.
+        r.command("edit.go_to_line", "Go to Line", |_, window, cx| {
+            let editor = focused(window, cx).filter(|e| e.read(cx).mode == Mode::File).or_else(|| active(cx));
+            if let Some(editor) = editor {
+                editor.update(cx, |e, cx| e.open_go_to_line(window, cx));
+            }
+        })
+        .key("ctrl-g");
         edit_command(r, "edit.fold", "Fold", "ctrl-{", |e, _, cx| e.fold(cx));
         edit_command(r, "edit.unfold", "Unfold", "ctrl-}", |e, _, cx| e.unfold(cx));
         edit_command(r, "edit.fold_all", "Fold All", "ctrl-k ctrl-0", |e, _, cx| e.fold_all(true, cx));
@@ -341,6 +350,32 @@ impl gpui::EventEmitter<EditorEvent> for Editor {}
 struct TextEdits(Vec<WeakEntity<Editor>>);
 
 impl Global for TextEdits {}
+
+/// Go to line's field and what it listens to.
+struct GoToLine {
+    field: Entity<Editor>,
+    _events: Subscription,
+    _blur: Subscription,
+}
+
+/// A line, or `line:column`, both from 1; None when it is not one.
+fn parse_line_column(text: &str) -> Option<(usize, usize)> {
+    let mut parts = text.trim().splitn(2, [':', ',']);
+    let line = parts.next()?.trim().parse::<usize>().ok()?;
+    let column = match parts.next() {
+        Some(c) => c.trim().parse::<usize>().ok()?,
+        None => 1,
+    };
+    Some((line.max(1), column.max(1)))
+}
+
+#[test]
+fn lines_and_columns_parse() {
+    assert_eq!(parse_line_column("12"), Some((12, 1)));
+    assert_eq!(parse_line_column(" 12:5 "), Some((12, 5)));
+    assert_eq!(parse_line_column("0"), Some((1, 1)));
+    assert_eq!(parse_line_column("x"), None);
+}
 
 /// The file tab shown in the editor area's active pane, for status items;
 /// the workspace sets it as it draws.
@@ -487,6 +522,8 @@ pub struct Editor {
     folds: std::collections::BTreeSet<usize>,
     /// The folds last told to the owner.
     told_folds: std::collections::BTreeSet<usize>,
+    /// Go to line's field, while open (Ctrl G).
+    go_to: Option<GoToLine>,
     /// The buffer version the spans were parsed from.
     parsed_version: Option<u64>,
     scroll: SmoothScroll,
@@ -605,6 +642,7 @@ impl Editor {
             blocks_seen: 0,
             folds: Default::default(),
             told_folds: Default::default(),
+            go_to: None,
             parsed_version: None,
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
             hscroll: SmoothScroll::free(defaults.font_size),
@@ -811,6 +849,53 @@ impl Editor {
         let start = b.line_start(b.line_of(self.edit.primary().head));
         let unit = if b.char_at(start) == Some('\t') { "\t" } else { "    " };
         self.insert(unit, cx);
+    }
+
+    /// Ctrl G: a field over the file's top right takes a line (or
+    /// `line:column`); Enter goes there, Escape or a click away closes it.
+    pub fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != Mode::File {
+            return;
+        }
+        if let Some(g) = &self.go_to {
+            return window.focus(&g.field.read(cx).focus_handle(), cx);
+        }
+        let field = cx.new(|cx| Editor::new_field(self.theme, cx));
+        let events = cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
+            EditorEvent::Submit => {
+                if let Some((line, column)) = parse_line_column(&field.read(cx).text(cx)) {
+                    this.go_to_line(line - 1, column - 1, cx);
+                }
+                this.close_go_to_line(window, cx);
+            }
+            EditorEvent::Cancel => this.close_go_to_line(window, cx),
+            _ => {}
+        });
+        let blur = cx.on_blur(&field.read(cx).focus_handle(), window, |this, _, cx| {
+            this.go_to = None;
+            cx.notify();
+        });
+        window.focus(&field.read(cx).focus_handle(), cx);
+        self.go_to = Some(GoToLine { field, _events: events, _blur: blur });
+        cx.notify();
+    }
+
+    fn close_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// One caret on `line` at `column` (from 0, in characters), in sight.
+    fn go_to_line(&mut self, line: usize, column: usize, cx: &mut Context<Self>) {
+        let b = &self.buffer.read(cx).buffer;
+        let line = line.min(b.line_count().saturating_sub(1));
+        let (start, end) = (b.line_start(line), b.line_end(line));
+        let at = b.slice(start..end).char_indices().nth(column).map_or(end, |(i, _)| start + i);
+        self.edit.set_selections(b, vec![Selection::caret(at)]);
+        self.open_folds_at_carets(cx);
+        self.reveal_caret(cx);
+        cx.notify();
     }
 
     /// Folds from a saved layout; they apply once the file is parsed.
@@ -1999,6 +2084,30 @@ impl Render for Editor {
                         }
                     }))
                     .children(self.render_hover(cx))
+                    .children(self.go_to.as_ref().map(|g| {
+                        div()
+                            .absolute()
+                            .top(px(space::S8))
+                            .right(px(space::S16))
+                            .w(px(280.))
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S8))
+                            .px(px(space::S10))
+                            .py(px(space::S4))
+                            .rounded(px(t.style.row_radius))
+                            .bg(t.glass_raised)
+                            .border(px(t.style.border_width))
+                            .border_color(t.hairline)
+                            .shadow(yaat_ui::components::shadows(&t, t.style.raised_shadow, yaat_ui::components::ShadowSize::Raised))
+                            .font_family(t.style.font_ui)
+                            .text_size(px(fonts::CAPTION))
+                            .cursor_default()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(div().flex_none().text_color(t.text_muted).child("Go to line"))
+                            .child(div().flex_1().min_w_0().child(g.field.clone()))
+                            .child(div().flex_none().text_color(t.text_faint).child("line:col"))
+                    }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
                     // Records where the lines area is, for hit tests.
