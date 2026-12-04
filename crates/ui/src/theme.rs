@@ -103,10 +103,6 @@ pub struct Style {
     pub panel_shadow: Shadow,
     /// Menus, popovers and modals.
     pub raised_shadow: Shadow,
-    /// Unused by the views (shadows and the highlight follow `panel_shadow`
-    /// and `raised_shadow`). Kept only while this branch's `themes.rs` still
-    /// parses it; goes once the theme-file parser stops writing it.
-    pub depth: bool,
     pub font_ui: &'static str,
     pub font_code: &'static str,
     /// Panel titles and headings.
@@ -133,7 +129,6 @@ impl Style {
             border_width: 1.,
             panel_shadow: Shadow::Soft,
             raised_shadow: Shadow::Soft,
-            depth: true,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
             font_display: FONT_UI,
@@ -157,7 +152,6 @@ impl Style {
             border_width: 1.,
             panel_shadow: Shadow::None,
             raised_shadow: Shadow::None,
-            depth: false,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
             font_display: FONT_UI,
@@ -204,7 +198,6 @@ impl Style {
             border_width: l(self.border_width, to.border_width),
             panel_shadow: self.panel_shadow.mix(to.panel_shadow, t),
             raised_shadow: self.raised_shadow.mix(to.raised_shadow, t),
-            depth: pick.depth,
             font_ui: pick.font_ui,
             font_code: pick.font_code,
             font_display: pick.font_display,
