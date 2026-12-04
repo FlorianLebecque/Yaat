@@ -55,6 +55,8 @@ const STEP_BUTTON_W: f32 = 26.;
 const STEP_BUTTON_H: f32 = 24.;
 /// The shown number's minimum width, so the buttons don't jump as it changes.
 const NUMBER_W: f32 = 52.;
+/// A choice with more options than this sits under its title, not beside it.
+const WIDE_CHOICE: usize = 4;
 /// A changed row's flash, in the user's tint.
 const FLASH: std::time::Duration = std::time::Duration::from_millis(700);
 
@@ -449,29 +451,38 @@ impl SettingsView {
                 })
         });
 
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .child(div().text_color(t.text).child(f.title))
+            .when(!f.help.is_empty(), |d| {
+                d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_muted).child(f.help))
+            });
+        let reset = div().w(px(t.style.icon_button_small())).flex().justify_center().children(reset);
+        // A long choice (the themes) would squeeze the title to nothing beside
+        // it, so it goes under the title and wraps across the row.
+        let wide = matches!(f.kind, Kind::Choice(options) if options.len() > WIDE_CHOICE);
+
         let flash = self.flash.filter(|(k, _)| *k == (ns, f.key)).map(|(_, n)| n);
         let user = t.origin.user;
         div()
-            .flex()
-            .items_center()
-            .gap(px(space::S16))
             .px(px(space::S12))
             .py(px(space::S10))
             .rounded(px(t.style.row_radius))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S2))
-                    .child(div().text_color(t.text).child(f.title))
-                    .when(!f.help.is_empty(), |d| {
-                        d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_muted).child(f.help))
-                    }),
-            )
-            .child(div().w(px(t.style.icon_button_small())).flex().justify_center().children(reset))
-            .child(control)
+            .map(|d| {
+                if wide {
+                    d.flex()
+                        .flex_col()
+                        .gap(px(space::S10))
+                        .child(div().flex().items_center().gap(px(space::S16)).child(text).child(reset))
+                        .child(control)
+                } else {
+                    d.flex().items_center().gap(px(space::S16)).child(text).child(reset).child(control)
+                }
+            })
             .map(|d| match flash {
                 // The change flashes in the user's tint (every-action-shows-its-origin).
                 Some(n) => d
