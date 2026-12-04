@@ -17,6 +17,7 @@ mod terminal_view;
 mod mermaid;
 mod viewers;
 mod workspace;
+mod zoom;
 
 use gpui::{
     App, Bounds, WindowBackgroundAppearance, WindowBounds,
