@@ -15,12 +15,13 @@ use std::{
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, EntityId, FocusHandle, GlobalElementId,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, SharedString, Styled, TextLayout, Window, WrappedLineLayout, canvas, fill, point,
-    px, size,
+    MouseUpEvent, Pixels, Point, SharedString, Styled, StyledText, TextLayout, Window, WrappedLineLayout, canvas,
+    fill, point, px, size,
 };
 use scroll_core::text_select::{Break, Piece, PieceId, Pos, Row, Selection, Unit, extend, row_spans, unit_at};
 use scroll_ui::{
     Theme,
+    components::ScrollArea,
     motion::{self, Glide},
 };
 
@@ -47,7 +48,18 @@ pub struct TextSelect {
     offset: f32,
     /// The button is held: the span the drag started from, and its unit.
     drag: Option<((Pos, Pos), Unit)>,
+    /// Where the pointer is while dragging, and the selectable area's bounds.
+    pointer: Point<Pixels>,
+    area: Bounds<Pixels>,
+    /// The last frame the view scrolled for a drag past its edge.
+    edge_frame: Option<Instant>,
 }
+
+/// Dragging past the top or bottom scrolls this many pixels a second for
+/// each pixel past the edge...
+const EDGE_SCROLL: f32 = 12.;
+/// ...up to this many.
+const EDGE_SCROLL_MAX: f32 = 3000.;
 
 /// A piece as drawn: its text, its layout, and its bounds once laid out.
 struct Drawn {
@@ -66,7 +78,41 @@ impl Selectable {
             glide_frame: None,
             offset: 0.,
             drag: None,
+            pointer: Point::default(),
+            area: Bounds::default(),
+            edge_frame: None,
         })))
+    }
+
+    /// While a drag is held past the area's top or bottom, scrolls `scroll`
+    /// toward it, faster the farther out, and carries the selection along.
+    /// Call before `begin_frame`. Returns how far it scrolled (negative: up).
+    pub fn edge_scroll(&self, scroll: &mut ScrollArea, window: &mut Window) -> f32 {
+        let (pointer, area, dragging) = {
+            let s = self.0.borrow();
+            (s.pointer, s.area, s.drag.is_some())
+        };
+        let past = if pointer.y < area.top() {
+            pointer.y - area.top()
+        } else if pointer.y > area.bottom() {
+            pointer.y - area.bottom()
+        } else {
+            px(0.)
+        };
+        let now = Instant::now();
+        if !dragging || past == px(0.) {
+            self.0.borrow_mut().edge_frame = None;
+            return 0.;
+        }
+        // What is under the pointer now, as drawn, before the content moves.
+        self.drag_to(pointer);
+        let dt = self.0.borrow().edge_frame.map_or(1. / 60., |t| (now - t).as_secs_f32().min(0.05));
+        self.0.borrow_mut().edge_frame = Some(now);
+        let speed = (past.as_f32() * EDGE_SCROLL).clamp(-EDGE_SCROLL_MAX, EDGE_SCROLL_MAX);
+        let before = scroll.scroll.offset();
+        scroll.scroll.jump_to(before + speed * dt);
+        window.request_animation_frame();
+        scroll.scroll.offset() - before
     }
 
     /// Something is selected (not just a caret).
@@ -93,6 +139,7 @@ impl Selectable {
     fn drag_to(&self, p: Point<Pixels>) -> bool {
         let mut s = self.0.borrow_mut();
         let Some((from, unit)) = s.drag else { return false };
+        s.pointer = p;
         let Some(at) = s.position_at(p) else { return false };
         let to = match s.pieces.iter().find(|d| d.piece.id == at.piece) {
             Some(d) => unit_at(&d.piece.text, at, unit),
@@ -111,7 +158,8 @@ impl Selectable {
         let this = self.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, hitbox, window, _| {
+            move |bounds, hitbox, window, _| {
+                this.0.borrow_mut().area = bounds;
                 let (down, moved, up) = (this.clone(), this.clone(), this);
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hitbox.is_hovered(window) {
@@ -126,7 +174,8 @@ impl Selectable {
                     // Released outside the window: the drag is over.
                     if e.pressed_button != Some(MouseButton::Left) {
                         moved.0.borrow_mut().drag = None;
-                    } else if moved.drag_to(e.position) {
+                    } else if moved.drag_to(e.position) || !moved.0.borrow().area.contains(&e.position) {
+                        // Past the edge: the view scrolls toward it.
                         cx.notify(view);
                     }
                 });
@@ -224,6 +273,14 @@ pub struct Pieces {
 impl Pieces {
     pub fn selectable(&self) -> &Selectable {
         &self.select
+    }
+
+    /// Plain text, in the surrounding style, as a selectable piece.
+    pub fn text(&self, text: impl Into<SharedString>, brk: Break) -> AnyElement {
+        let text = text.into();
+        let styled = StyledText::new(text.clone());
+        let layout = styled.layout().clone();
+        self.piece(text, layout, brk, None, styled)
     }
 
     /// `child`, the element that draws `text` with `layout` (a `StyledText`,

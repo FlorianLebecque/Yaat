@@ -93,6 +93,7 @@ impl Render for MarkdownView {
         self.theme = *cx.global::<Theme>();
         let t = self.theme;
         self.scroll.tick(window, cx.reduce_motion());
+        self.select.edge_scroll(&mut self.scroll, window);
         self.select.begin_frame(self.scroll.scroll.offset(), self.scroll.view_height(), window, cx);
         let pieces = self.select.group(0);
         let md = Markdown {
