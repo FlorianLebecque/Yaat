@@ -1,5 +1,6 @@
 //! An agent session's tasks (subagents, background commands) as the agent
-//! tab tracks them from Claude Code's `task_*` events. No GPUI.
+//! tab tracks them from Claude Code's `task_*` events, and which of them the
+//! agent graph stacks into one "N done" card. No GPUI.
 
 use scroll_agent::{TaskFinished, TaskInfo, TaskProgress, TaskStarted};
 
@@ -27,12 +28,14 @@ pub struct Task {
     pub summary: Option<String>,
     /// A background command's output (its last lines), read once when it ends.
     pub output: Option<String>,
+    /// The turn (the user's prompts so far) it started or was last resumed in.
+    pub turn: u64,
     /// Tool uses of its runs before the last resume: each run counts from 0.
     earlier_tool_uses: u64,
 }
 
 impl Task {
-    pub fn new(s: TaskStarted) -> Self {
+    pub fn new(s: TaskStarted, turn: u64) -> Self {
         Task {
             info: s.task,
             tool_use_ids: s.tool_use_id.into_iter().collect(),
@@ -42,6 +45,7 @@ impl Task {
             tokens: None,
             summary: None,
             output: None,
+            turn,
             earlier_tool_uses: 0,
         }
     }
@@ -61,12 +65,19 @@ impl Task {
         self.info.task_type != "local_agent"
     }
 
-    /// Started again: running in place, with its counters and transcript.
-    fn resume(&mut self, s: TaskStarted) {
+    /// Ended in a turn before `turn`.
+    pub fn done_before(&self, turn: u64) -> bool {
+        self.status != TaskStatus::Running && self.turn < turn
+    }
+
+    /// Started again: running in place, with its counters and transcript,
+    /// and in `turn` now.
+    fn resume(&mut self, s: TaskStarted, turn: u64) {
         if let Some(id) = s.tool_use_id.filter(|id| !self.owns(id)) {
             self.tool_use_ids.push(id);
         }
         self.status = TaskStatus::Running;
+        self.turn = turn;
         self.activity = None;
         self.earlier_tool_uses = self.tool_uses.unwrap_or(0);
         self.info = TaskInfo { subagent_type: s.task.subagent_type.or(self.info.subagent_type.take()), ..s.task };
@@ -90,19 +101,32 @@ impl Task {
     }
 }
 
-/// Records `task_started`: a new task, or a known one resumed in place.
-/// Returns its index.
-pub fn started(tasks: &mut Vec<Task>, s: TaskStarted) -> usize {
+/// Records `task_started` in `turn`: a new task, or a known one resumed in
+/// place. Returns its index.
+pub fn started(tasks: &mut Vec<Task>, s: TaskStarted, turn: u64) -> usize {
     match tasks.iter().position(|t| t.info.task_id == s.task.task_id) {
         Some(i) => {
-            tasks[i].resume(s);
+            tasks[i].resume(s, turn);
             i
         }
         None => {
-            tasks.push(Task::new(s));
+            tasks.push(Task::new(s, turn));
             tasks.len() - 1
         }
     }
+}
+
+/// The subagents the graph stacks in turn `turn`: those that ended in an
+/// earlier turn, newest first. Running ones and the turn's own stay out.
+pub fn stacked(tasks: &[Task], turn: u64) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..tasks.len()).filter(|&i| !tasks[i].is_command() && tasks[i].done_before(turn)).collect();
+    out.sort_by_key(|&i| std::cmp::Reverse((tasks[i].turn, i)));
+    out
+}
+
+/// How many of the tasks `of` failed.
+pub fn failed(tasks: &[Task], of: &[usize]) -> usize {
+    of.iter().filter(|&&i| tasks[i].status == TaskStatus::Failed).count()
 }
 
 #[cfg(test)]
@@ -110,10 +134,14 @@ mod tests {
     use super::*;
 
     fn start(id: &str, tool_use_id: &str) -> TaskStarted {
+        start_as(id, tool_use_id, "local_agent")
+    }
+
+    fn start_as(id: &str, tool_use_id: &str, task_type: &str) -> TaskStarted {
         TaskStarted {
             task: TaskInfo {
                 task_id: id.into(),
-                task_type: "local_agent".into(),
+                task_type: task_type.into(),
                 description: "Read a.txt".into(),
                 subagent_type: Some("Explore".into()),
             },
@@ -133,7 +161,11 @@ mod tests {
     }
 
     fn finished(id: &str, summary: &str) -> TaskFinished {
-        TaskFinished { task_id: id.into(), status: "completed".into(), summary: Some(summary.into()), output_file: None }
+        ended(id, "completed", summary)
+    }
+
+    fn ended(id: &str, status: &str, summary: &str) -> TaskFinished {
+        TaskFinished { task_id: id.into(), status: status.into(), summary: Some(summary.into()), output_file: None }
     }
 
     /// As Claude Code does it: `SendMessage` resumes a finished subagent
@@ -142,14 +174,15 @@ mod tests {
     #[test]
     fn a_resumed_subagent_runs_again_in_place() {
         let mut tasks = Vec::new();
-        assert_eq!(started(&mut tasks, start("a5", "toolu_agent")), 0);
+        assert_eq!(started(&mut tasks, start("a5", "toolu_agent"), 1), 0);
         tasks[0].progress(progress("a5", 3, 20_000));
         tasks[0].finish(&finished("a5", "one"));
-        started(&mut tasks, start("b7", "toolu_other"));
+        started(&mut tasks, start("b7", "toolu_other"), 1);
 
-        assert_eq!(started(&mut tasks, start("a5", "toolu_send")), 0, "the same task, where it was");
+        assert_eq!(started(&mut tasks, start("a5", "toolu_send"), 2), 0, "the same task, where it was");
         let t = &tasks[0];
         assert_eq!((t.status, t.activity.as_deref(), t.summary.as_deref()), (TaskStatus::Running, None, Some("one")));
+        assert_eq!(t.turn, 2, "in the turn that resumed it");
         assert_eq!(t.started_by().map(String::as_str), Some("toolu_agent"));
         assert!(t.owns("toolu_agent") && t.owns("toolu_send") && !t.owns("toolu_other"));
         assert_eq!((t.tool_uses, t.tokens), (Some(3), Some(20_000)), "counters kept until it reports");
@@ -161,8 +194,33 @@ mod tests {
         assert_eq!((tasks[0].status, tasks[0].summary.as_deref()), (TaskStatus::Completed, Some("hello")));
 
         // Resumed twice through the same call: one id each.
-        started(&mut tasks, start("a5", "toolu_send"));
+        started(&mut tasks, start("a5", "toolu_send"), 3);
         assert_eq!(tasks[0].tool_use_ids.len(), 2);
         assert_eq!(tasks.len(), 2);
+    }
+
+    #[test]
+    fn subagents_done_in_earlier_turns_stack_newest_first() {
+        let mut tasks = Vec::new();
+        for (id, turn) in [("a", 1), ("b", 1), ("c", 2), ("d", 3), ("e", 3)] {
+            started(&mut tasks, start(id, &format!("toolu_{id}")), turn);
+        }
+        started(&mut tasks, start_as("cmd", "toolu_cmd", "local_bash"), 1);
+        for id in ["a", "c", "d", "cmd"] {
+            tasks.iter_mut().find(|t| t.info.task_id == id).unwrap().finish(&finished(id, "ok"));
+        }
+        tasks[1].finish(&ended("b", "failed", "boom"));
+        // Turn 3: "e" runs, "d" ended in this turn, commands are not in the graph.
+        assert_eq!(stacked(&tasks, 3), [2, 1, 0]);
+        assert_eq!(failed(&tasks, &stacked(&tasks, 3)), 1);
+        // A new turn stacks "d"; "e" still runs.
+        assert_eq!(stacked(&tasks, 4), [3, 2, 1, 0]);
+
+        // "a" resumed in turn 4 leaves the stack, and comes back on top once over.
+        started(&mut tasks, start("a", "toolu_send"), 4);
+        assert_eq!(stacked(&tasks, 4), [3, 2, 1]);
+        tasks[0].finish(&finished("a", "again"));
+        assert_eq!(stacked(&tasks, 4), [3, 2, 1]);
+        assert_eq!(stacked(&tasks, 5), [0, 3, 2, 1]);
     }
 }

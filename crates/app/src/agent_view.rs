@@ -484,6 +484,10 @@ type GraphLayout = (Vec<Option<usize>>, Vec<usize>, Result<agent_graph::Layout, 
 
 /// The graph's item for the main agent; subagent task `i` is item `i + 1`.
 const MAIN_ITEM: usize = 0;
+/// The graph's item for the subagents done in earlier turns, stacked.
+const STACK_ITEM: usize = usize::MAX;
+/// The titles a stack's card names.
+const STACK_TITLES: usize = 3;
 
 struct Entry {
     id: u64,
@@ -516,6 +520,8 @@ pub struct AgentView {
     background: Vec<TaskInfo>,
     /// Every task of the session (subagents, background commands), in start order, kept after they end.
     tasks: Vec<Task>,
+    /// The user's prompts so far: the turn a task runs in.
+    turn: u64,
     /// The open modal.
     modal: Option<Modal>,
     /// What it shows, drilled into: a graph node, or a command's task index.
@@ -638,6 +644,7 @@ impl AgentView {
             asking: None,
             background: Vec::new(),
             tasks: Vec::new(),
+            turn: 0,
             modal: None,
             drill: None,
             modal_closing: false,
@@ -698,6 +705,7 @@ impl AgentView {
                                 cx.emit(AgentViewEvent::Titled(text.clone().into()));
                             }
                             this.push(None, EntryKind::User(text.into(), Vec::new()));
+                            this.turn += 1;
                         }
                         Replay::Event(e) => this.on_event(e, cx),
                     }
@@ -795,6 +803,7 @@ impl AgentView {
         match self.start(cx).and_then(|s| s.prompt(&text, &attachments)) {
             Ok(()) => {
                 self.activity = THINKING.into();
+                self.turn += 1;
                 self.set_busy(cx);
             }
             Err(e) => {
@@ -1069,6 +1078,9 @@ impl AgentView {
     /// What a graph node did, the page it drills into: the main agent's or a
     /// subagent's transcript.
     fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
+        if node == STACK_ITEM {
+            return self.page(ElementId::Name("graph-stack".into()), Vec::new());
+        }
         let task = node.checked_sub(1).and_then(|ti| self.tasks.get(ti));
         // A subagent's messages, before and after any resume; the main agent's.
         let shown = (0..self.entries.len())
@@ -1094,7 +1106,8 @@ impl AgentView {
         self.page(ElementId::NamedInteger("command-output".into(), ti as u64), vec![body.into_any_element()])
     }
 
-    /// The main agent (node 0), then every subagent in start order. A subagent's parent is
+    /// The main agent (node 0), the subagents done in earlier turns as one
+    /// stack, then every other subagent in start order. A subagent's parent is
     /// the subagent whose transcript holds the tool call that started it, else the main agent.
     fn graph_nodes(&self) -> Vec<agent_graph::Node> {
         use agent_graph::{Node, NodeState};
@@ -1110,8 +1123,15 @@ impl AgentView {
             state: if self.busy { NodeState::Running } else { NodeState::Idle },
             parent: None,
             item: MAIN_ITEM,
+            alert: None,
+            stack: false,
         }];
-        let agents = self.agent_tasks();
+        let stacked = agent_tasks::stacked(&self.tasks, self.turn);
+        if !stacked.is_empty() {
+            nodes.push(self.stack_node(&stacked));
+        }
+        let first = nodes.len();
+        let agents: Vec<usize> = self.agent_tasks().into_iter().filter(|ti| !stacked.contains(ti)).collect();
         for &ti in &agents {
             let task = &self.tasks[ti];
             let parent = task
@@ -1119,10 +1139,29 @@ impl AgentView {
                 .and_then(|id| self.tools.get(id))
                 .and_then(|&ix| self.entries[ix].parent.as_ref())
                 .and_then(|p| agents.iter().position(|&a| self.tasks[a].owns(p)))
-                .map_or(0, |n| n + 1);
+                .map_or(0, |n| first + n);
             nodes.push(Node { parent: Some(parent), item: ti + 1, ..self.task_node(task) });
         }
         nodes
+    }
+
+    /// The card the subagents done in earlier turns (`stacked`, newest
+    /// first) stack into: how many, the latest titles, and how many failed.
+    fn stack_node(&self, stacked: &[usize]) -> agent_graph::Node {
+        use agent_graph::NodeState;
+        let failed = agent_tasks::failed(&self.tasks, stacked);
+        let titles: Vec<&str> = stacked.iter().take(STACK_TITLES).map(|&ti| self.tasks[ti].info.description.as_str()).collect();
+        agent_graph::Node {
+            title: format!("{} done", stacked.len()).into(),
+            kind: "Earlier turns".into(),
+            detail: Some(titles.join(" · ").into()),
+            stats: None,
+            state: if failed > 0 { NodeState::Failed } else { NodeState::Done },
+            parent: Some(0),
+            item: STACK_ITEM,
+            alert: (failed > 0).then(|| format!("{failed} failed").into()),
+            stack: true,
+        }
     }
 
     /// A task as a node, without its parent or item.
@@ -1154,6 +1193,8 @@ impl AgentView {
             state,
             parent: None,
             item: MAIN_ITEM,
+            alert: None,
+            stack: false,
         }
     }
 
@@ -1483,7 +1524,7 @@ impl AgentView {
             }
             // A finished subagent resumed (SendMessage) starts again under its task id.
             AgentEvent::TaskStarted(s) => {
-                agent_tasks::started(&mut self.tasks, s);
+                agent_tasks::started(&mut self.tasks, s, self.turn);
             }
             AgentEvent::TaskProgress(p) => {
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == p.task_id) {

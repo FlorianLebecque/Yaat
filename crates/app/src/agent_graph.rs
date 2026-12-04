@@ -46,6 +46,8 @@ const ZOOM_PER_PX: f32 = 0.002;
 const PAGE: Camera = Camera { zoom: 1., x: 0., y: 0. };
 /// How far the panel rises as it opens.
 const RISE: f32 = 16.;
+/// The cards a stack shows under its own.
+const PILE: usize = 2;
 
 /// Runs when a modal closes (or goes back).
 pub type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -84,6 +86,10 @@ pub struct Node {
     pub state: NodeState,
     /// Index of the node that started it; `None` for the main agent.
     pub parent: Option<usize>,
+    /// After the stats, in the failure colour ("2 failed").
+    pub alert: Option<SharedString>,
+    /// Stands for several (finished tasks): drawn as a pile of cards.
+    pub stack: bool,
 }
 
 /// Where Graphviz put the cards, in points, origin top left.
@@ -417,65 +423,87 @@ fn graph_layer(
     .size_full()
     .into_any_element();
 
-    let cards = nodes.iter().filter_map(|n| Some((n.item, n, rect(n.item)?))).map(|(i, n, r)| {
+    let cards = nodes.iter().filter_map(|n| Some((n.item, n, rect(n.item)?))).flat_map(|(i, n, r)| {
         let r = cam.rect(r);
         let strength = match text {
             Some((c, s)) if c == i => s,
             _ => 1.,
         };
-        let card = div()
-            .id(ElementId::NamedInteger("graph-node".into(), i as u64))
+        // A stack shows the edges of the cards under it.
+        let sheets = (1..=PILE).rev().filter(|_| n.stack).map(move |k| {
+            let off = k as f32 * space::S4 * z;
+            card_frame(div(), z, t)
+                .absolute()
+                .left(px(r.x + off))
+                .top(px(r.y + off))
+                .w(px(r.w))
+                .h(px(r.h))
+                .opacity(alpha)
+                .into_any_element()
+        });
+        let card = card_frame(div().id(ElementId::NamedInteger("graph-node".into(), i as u64)), z, t)
             .absolute()
             .left(px(r.x))
             .top(px(r.y))
             .w(px(r.w))
             .h(px(r.h))
-            .p(px(space::S10 * z))
-            .rounded(px(metrics::ROW_RADIUS * z))
-            .bg(t.card)
-            .border_1()
-            .border_color(t.hairline)
-            .overflow_hidden()
-            .text_size(px(fonts::CAPTION * z))
             .opacity(alpha)
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S2 * z))
-                    .opacity(strength)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(space::S6 * z))
-                            .child(dot(n.state.color(t), n.state == NodeState::Running, i as u64, metrics::DOT * z))
-                            .child(div().text_color(t.text_faint).truncate().child(n.kind.clone())),
-                    )
-                    .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).truncate().child(n.title.clone()))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(space::S6 * z))
-                            .text_color(t.text_muted)
-                            .child(div().flex_1().min_w_0().truncate().child(n.detail.clone().unwrap_or_default()))
-                            .children(n.stats.clone().map(|s| div().flex_none().text_color(t.text_faint).child(s))),
-                    ),
-            );
-        if !interactive {
-            return card.into_any_element();
-        }
-        let drill = drill.clone();
-        card.cursor_pointer()
-            .hover(|d| d.bg(t.card_hover))
-            .on_click(move |_, _, cx| {
-                drill.open(i);
-                drill.notify(cx);
-            })
-            .into_any_element()
+            .child(card_face(n, z, t).opacity(strength));
+        let card = if interactive {
+            let drill = drill.clone();
+            card.cursor_pointer()
+                .hover(|d| d.bg(t.card_hover))
+                .on_click(move |_, _, cx| {
+                    drill.open(i);
+                    drill.notify(cx);
+                })
+                .into_any_element()
+        } else {
+            card.into_any_element()
+        };
+        sheets.chain(std::iter::once(card)).collect::<Vec<_>>()
     });
     std::iter::once(lines).chain(cards).collect()
+}
+
+/// A card's frame, at `z` times its size.
+fn card_frame<E: Styled>(e: E, z: f32, theme: Theme) -> E {
+    e.p(px(space::S10 * z))
+        .rounded(px(metrics::ROW_RADIUS * z))
+        .bg(theme.card)
+        .border_1()
+        .border_color(theme.hairline)
+        .overflow_hidden()
+        .text_size(px(fonts::CAPTION * z))
+}
+
+/// What a node's card shows, at `z` times its size: its state and kind,
+/// its title, then what it does or how it ended, its stats and its alert.
+fn card_face(n: &Node, z: f32, theme: Theme) -> gpui::Div {
+    let t = theme;
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2 * z))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S6 * z))
+                .child(dot(n.state.color(t), n.state == NodeState::Running, n.item as u64, metrics::DOT * z))
+                .child(div().text_color(t.text_faint).truncate().child(n.kind.clone())),
+        )
+        .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).truncate().child(n.title.clone()))
+        .child(
+            div()
+                .flex()
+                .gap(px(space::S6 * z))
+                .text_color(t.text_muted)
+                .child(div().flex_1().min_w_0().truncate().child(n.detail.clone().unwrap_or_default()))
+                .children(n.stats.clone().map(|s| div().flex_none().text_color(t.text_faint).child(s)))
+                .children(n.alert.clone().map(|s| div().flex_none().text_color(NodeState::Failed.color(t)).child(s))),
+        )
 }
 
 /// A page under `cam`: a window, where the camera puts the body's frame,
