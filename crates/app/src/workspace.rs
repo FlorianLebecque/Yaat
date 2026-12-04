@@ -36,7 +36,7 @@ use crate::{
     editor::{Editor, EditorEvent},
     file_tree::{FileTreeEvent, FileTreeView},
     lsp::Lsp,
-    project_switcher::{self, ProjectSwitcher, SwitcherEvent},
+    project_switcher::{self, ProjectsEvent, ProjectsView},
     terminal_view::{TerminalView, TerminalViewEvent},
     terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
@@ -308,6 +308,7 @@ enum Item {
     Sessions(Entity<SessionsView>),
     Terminal(Entity<TerminalView>),
     Terminals(Entity<TerminalsView>),
+    Projects(Entity<ProjectsView>),
     Viewer(AnyView),
 }
 
@@ -320,6 +321,7 @@ impl Item {
             Item::Sessions(e) => e.clone().into(),
             Item::Terminal(e) => e.clone().into(),
             Item::Terminals(e) => e.clone().into(),
+            Item::Projects(e) => e.clone().into(),
             Item::Viewer(v) => v.clone(),
         }
     }
@@ -424,8 +426,11 @@ const FLASH_TAU: f32 = 0.22;
 
 pub struct Workspace {
     root: PathBuf,
-    /// The project switcher, while open.
-    switcher: Option<(Entity<ProjectSwitcher>, Subscription)>,
+    /// The project chosen in the Projects panel, opened in this window on
+    /// the next frame.
+    switch_to: Option<PathBuf>,
+    /// Give focus back to the workspace on the next frame.
+    refocus: bool,
     layout: Layout,
     /// Views of tabs shown so far. A moved tab keeps its view, so its state
     /// (scroll, agent session) survives the move.
@@ -513,7 +518,8 @@ impl Workspace {
         }
         let mut this = Self {
             root,
-            switcher: None,
+            switch_to: None,
+            refocus: false,
             layout,
             items: HashMap::new(),
             tab_titles: HashMap::new(),
@@ -594,6 +600,7 @@ impl Workspace {
                 TabKind::Agents => "agents",
                 TabKind::Terminal => "terminal",
                 TabKind::Terminals => "terminals",
+                TabKind::Projects => "projects",
                 TabKind::Viewer { .. } => "viewer",
             };
             keys.set("tab.kind", kind);
@@ -731,32 +738,11 @@ impl Workspace {
             .children(right)
     }
 
-    /// Opens the project switcher. The project chosen opens in this window
-    /// in place of this one, whose layout is saved first.
-    pub fn open_project_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.switcher.is_some() {
-            return;
-        }
-        let current = self.root.clone();
-        let switcher = cx.new(|cx| ProjectSwitcher::new(current, window, cx));
-        let subscription = cx.subscribe_in(&switcher, window, |this, _, event, window, cx| match event {
-            SwitcherEvent::Dismiss => {
-                this.switcher = None;
-                window.focus(&this.focus, cx);
-                cx.notify();
-            }
-            SwitcherEvent::Open(path) => {
-                save_layout(&this.root, &this.layout);
-                this.switcher = None;
-                let path = path.clone();
-                // Not while this workspace is being updated: once it is done.
-                window.defer(cx, move |window, cx| {
-                    window.replace_root(cx, |window, cx| Workspace::new(path, window, cx));
-                });
-            }
-        });
-        self.switcher = Some((switcher, subscription));
-        cx.notify();
+    /// Ctrl Alt P: shows the Projects panel and focuses its filter.
+    pub fn show_projects(&mut self, cx: &mut Context<Self>) {
+        let tab = self.place_view(TabKind::Projects);
+        self.focus_tab = Some(tab);
+        self.changed(cx);
     }
 
     /// Redraws and saves the layout once changes pause.
@@ -862,6 +848,24 @@ impl Workspace {
                 });
                 self.subscriptions.insert(tab, sub);
                 Item::Terminal(view)
+            }
+            TabKind::Projects => {
+                let view = cx.new(|cx| ProjectsView::new(self.root.clone(), theme, cx));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    // The project chosen opens in this window in place of
+                    // this one, whose layout is saved first.
+                    ProjectsEvent::Open(path) => {
+                        save_layout(&this.root, &this.layout);
+                        this.switch_to = Some(path.clone());
+                        cx.notify();
+                    }
+                    ProjectsEvent::Dismiss => {
+                        this.refocus = true;
+                        cx.notify();
+                    }
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::Projects(view)
             }
             TabKind::Terminals => {
                 let view = cx.new(|_| TerminalsView::new(theme));
@@ -1043,34 +1047,46 @@ impl Workspace {
     /// adds it to the left dock, split below what the dock holds so both
     /// show. On the tab the left dock already shows, hides the dock.
     fn show_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
-        let found = self.layout.find_tab(&kind);
-        let shown = found.is_some_and(|tab| self.shown_in_left_dock(tab));
-        let l = &mut self.layout;
-        match found {
-            Some(_) if shown => l.left.open = false,
-            Some(tab) => l.activate(tab),
-            None => {
-                let pane = *l.panes_in(Region::Dock(DockSide::Left)).last().expect("a dock keeps a pane");
-                let tab = l.add_tab(kind, pane);
-                // A pane with only this tab (an empty dock) refuses the split and keeps it.
-                l.move_tab(tab, Target::Split { pane, edge: Edge::Bottom });
-                l.activate(tab);
+        match self.layout.find_tab(&kind) {
+            Some(tab) if self.shown_in_left_dock(tab) => self.layout.left.open = false,
+            _ => {
+                self.place_view(kind);
             }
         }
         self.changed(cx);
     }
 
+    /// Shows `kind`'s tab wherever it is; with none, adds it to the left
+    /// dock, split below what the dock holds.
+    fn place_view(&mut self, kind: TabKind) -> TabId {
+        let l = &mut self.layout;
+        let tab = match l.find_tab(&kind) {
+            Some(tab) => tab,
+            None => {
+                let pane = *l.panes_in(Region::Dock(DockSide::Left)).last().expect("a dock keeps a pane");
+                let tab = l.add_tab(kind, pane);
+                // A pane with only this tab (an empty dock) refuses the split and keeps it.
+                l.move_tab(tab, Target::Split { pane, edge: Edge::Bottom });
+                tab
+            }
+        };
+        l.activate(tab);
+        tab
+    }
+
     /// The strip of view icons at the window's left edge.
     fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Lucide `folder`, `bot` and `square-terminal` (ISC).
+        // Lucide `folder`, `bot`, `square-terminal` and `folder-git-2` (ISC).
         const FILES: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"#;
         const AGENTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
         const TERMINALS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>"#;
+        const PROJECTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></svg>"#;
         let t = self.theme;
         let icons = [
             ("activity-files", FILES, TabKind::FileTree),
             ("activity-agents", AGENTS, TabKind::Agents),
             ("activity-terminals", TERMINALS, TabKind::Terminals),
+            ("activity-projects", PROJECTS, TabKind::Projects),
         ];
         let (gap, pad) = (t.style.panel_gap, t.activity_pad());
         div()
@@ -1312,6 +1328,7 @@ impl Workspace {
             // A shell may title its tab (the running command, the folder).
             TabKind::Terminal => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Terminal".into()),
             TabKind::Terminals => "Terminals".into(),
+            TabKind::Projects => "Projects".into(),
             // A viewer names its tab; until then, the file name.
             TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
                 path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()
@@ -2592,11 +2609,21 @@ impl Render for Workspace {
             let focus = match self.items.get(&tab) {
                 Some(Item::Editor(editor)) => Some(editor.read(cx).focus_handle()),
                 Some(Item::Terminal(view)) => Some(view.read(cx).focus_handle()),
+                Some(Item::Projects(view)) => Some(view.read(cx).focus_handle(cx)),
                 _ => None,
             };
             if let Some(focus) = focus {
                 window.focus(&focus, cx);
             }
+        }
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.focus, cx);
+        }
+        if let Some(path) = self.switch_to.take() {
+            // Not while this workspace is being drawn: once it is done.
+            window.defer(cx, move |window, cx| {
+                window.replace_root(cx, |window, cx| Workspace::new(path, window, cx));
+            });
         }
         if let Some(tab) = self.focus_agent.take()
             && let Some(Item::Agent(view)) = self.items.get(&tab)
@@ -2719,7 +2746,6 @@ impl Render for Workspace {
             ))
             .child(self.render_status_bar(cx))
             .children(self.render_menus(cx))
-            .children(self.switcher.as_ref().map(|(switcher, _)| switcher.clone()))
     }
 }
 

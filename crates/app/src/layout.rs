@@ -26,6 +26,8 @@ pub enum TabKind {
     Terminal,
     /// The open terminals.
     Terminals,
+    /// The projects to switch to.
+    Projects,
     /// A file in a viewer (Stele: project/yaat/architecture/viewer-tabs):
     /// the viewer's registered id, the path relative to the project root.
     Viewer { viewer: String, path: PathBuf },
