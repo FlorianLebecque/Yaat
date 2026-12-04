@@ -402,6 +402,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .rounded(px((t.style.row_radius - 2.).max(0.)))
+                .font_family(t.style.font_label)
                 .text_size(px(fonts::BODY))
                 .text_color(if open { t.text } else { t.text_muted })
                 .when(open, |d| d.bg(t.accent_fill))
@@ -411,7 +412,7 @@ impl Workspace {
                         .absolute()
                         .size_full(),
                 )
-                .child(entry.title)
+                .child(t.style.label(&entry.title).into_owned())
                 // Not a window drag: the title bar's own handler must not see it.
                 .on_mouse_down(
                     MouseButton::Left,

@@ -11,7 +11,12 @@ use gpui::{
     SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
-use crate::{Theme, motion, theme::{fonts, space}};
+use crate::{
+    Theme,
+    components::{ShadowSize, shadows},
+    motion,
+    theme::{fonts, space},
+};
 
 const MIN_W: f32 = 220.;
 /// How far from the window edge a menu keeps.
@@ -75,9 +80,9 @@ impl Menu {
             .min_w(px(MIN_W))
             .rounded(px(t.style.raised_radius))
             .bg(t.glass_raised)
-            .border_1()
+            .border(px(t.style.border_width))
             .border_color(t.hairline)
-            .when(t.style.depth, |d| d.shadow_lg())
+            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
             .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             // Clicks and hovers stop here instead of reaching what is under.

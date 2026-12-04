@@ -11,7 +11,9 @@ use gpui::{
 };
 use scroll_graph::{EdgePath, Graph, LayoutError, Rect};
 use scroll_ui::{
-    Theme, motion,
+    Theme,
+    components::{ShadowSize, shadows},
+    motion,
     theme::{fonts, metrics, space},
 };
 
@@ -259,8 +261,9 @@ pub fn modal(
         .flex_col()
         .rounded(px(t.style.raised_radius))
         .bg(t.glass_raised)
-        .border_1()
+        .border(px(t.style.border_width))
         .border_color(t.hairline)
+        .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
         .font_family(t.style.font_ui)
         .text_size(px(fonts::BODY))
         .child(
@@ -272,7 +275,13 @@ pub fn modal(
                 .py(px(space::S10))
                 .border_b_1()
                 .border_color(t.hairline)
-                .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                .child(
+                    div()
+                        .font_family(t.style.font_display)
+                        .text_color(t.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title.to_string()),
+                )
                 .child(div().flex_1())
                 .child(
                     div()

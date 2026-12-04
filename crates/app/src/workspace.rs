@@ -24,7 +24,7 @@ use gpui::{
 };
 use scroll_ui::{
     Theme,
-    components::{glass, icon_button},
+    components::{ShadowSize, glass, icon_button, shadows},
     motion::{self, GLIDE_TAU, Glide},
     theme::{fonts, metrics, space},
 };
@@ -283,13 +283,13 @@ impl Render for TabChip {
             .items_center()
             .rounded(px(t.style.row_radius))
             .bg(t.glass_raised)
-            .border_1()
+            .border(px(t.style.border_width))
             .border_color(t.accent_fill_strong)
-            .when(t.style.depth, |d| d.shadow_lg())
-            .font_family(t.style.font_ui)
+            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+            .font_family(t.style.font_label)
             .text_size(px(fonts::BODY))
             .text_color(t.text)
-            .child(self.title.clone())
+            .child(SharedString::from(t.style.label(&self.title).into_owned()))
             .with_animation(
                 "chip-lift",
                 Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
@@ -929,8 +929,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(t.style.row_inset))
-            // Flush, a hairline parts the bar from the panels.
-            .when(t.style.flush(), |d| d.border_r_1().border_color(t.hairline))
+            // Flush, a `panel_border` wide rule parts the bar from the panels.
+            .when(t.style.flush(), |d| d.border_r(px(t.style.panel_border)).border_color(t.hairline))
             .children(icons.into_iter().map(|(id, icon, kind)| {
                 let lit = self.layout.find_tab(&kind).is_some_and(|tab| self.shown_in_left_dock(tab));
                 icon_button(&t, id, icon, metrics::ICON_BUTTON, lit)
@@ -1171,10 +1171,12 @@ impl Workspace {
             .tabs
             .iter()
             .map(|&tab| {
+                // Measured as drawn: the label font, in capitals if the style says.
                 let title = self.tab_title(tab, &layout.tabs[&tab]);
+                let title = self.theme.style.label(&title).into_owned();
                 let run = TextRun {
                     len: title.len(),
-                    font: font(self.theme.style.font_ui),
+                    font: font(self.theme.style.font_label),
                     color: self.theme.text,
                     background_color: None,
                     underline: None,
@@ -1745,14 +1747,15 @@ impl Workspace {
             .pl(px(t.activity_pad() + (metrics::ICON_BUTTON - DOT) / 2.))
             .pr(px(metrics::GAP * 1.5))
             .gap(px(metrics::GAP))
-            // Flush, a hairline parts the bar from the panels below.
-            .when(t.style.flush(), |d| d.border_b_1().border_color(t.hairline))
+            // Flush, a `panel_border` wide rule parts the bar from the panels below.
+            .when(t.style.flush(), |d| d.border_b(px(t.style.panel_border)).border_color(t.hairline))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(div().size(px(DOT)).rounded_full().bg(t.accent))
             .child(self.render_menu_bar(cx))
             .child(div().flex_1())
             .child(
                 div()
+                    .font_family(t.style.font_display)
                     .text_size(px(fonts::BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.text_muted)
@@ -1835,7 +1838,7 @@ impl Workspace {
                     .overflow_hidden()
                     .child(div().h_full().w(relative(fill)).bg(t.text_muted)),
             )
-            .child(choice.label())
+            .child(div().font_family(t.style.font_label).child(t.style.label(choice.label()).into_owned()))
             // Keep the window from starting a move under the button.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1888,6 +1891,7 @@ impl Workspace {
             .gap(px(space::S6))
             .rounded(px(t.style.row_radius))
             .cursor_pointer()
+            .font_family(t.style.font_label)
             .text_size(px(fonts::BODY))
             .whitespace_nowrap()
             .overflow_hidden()
@@ -1895,7 +1899,7 @@ impl Workspace {
             .when(!active && !dragged, |d| d.hover(|d| d.bg(t.card_hover)))
             .when_some(flash, |d, c| d.bg(c))
             .when(dragged, |d| d.opacity(0.35 * edge_dim))
-            .child(title.clone())
+            .child(t.style.label(&title).into_owned())
             .child(
                 div()
                     .id(ElementId::NamedInteger("tab-close".into(), tab))
@@ -2015,10 +2019,11 @@ impl Workspace {
                     .items_center()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .font_family(t.style.font_label)
                     .text_size(px(fonts::BODY))
                     .text_color(t.text_muted)
                     .opacity(l.opacity.value)
-                    .child(l.title.clone())
+                    .child(t.style.label(&l.title).into_owned())
             }))
             .children(tabs)
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -2043,7 +2048,14 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .gap(px(space::S8))
-                .child(div().text_size(px(fonts::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child("Scroll"))
+                .child(
+                    div()
+                        .font_family(t.style.font_display)
+                        .text_size(px(fonts::HEADING))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_muted)
+                        .child("Scroll"),
+                )
                 .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child("Open a file from the tree"))
                 .into_any_element(),
             None => div().into_any_element(),
@@ -2056,13 +2068,15 @@ impl Workspace {
                 .rounded(px(t.style.panel_radius))
                 .overflow_hidden()
                 .bg(t.editor)
-                .border_1()
+                .border(px(t.style.panel_border))
                 .border_color(t.hairline)
-                .when(t.style.depth, |d| d.shadow_md()),
+                .shadow(shadows(&t, t.style.panel_shadow, ShadowSize::Panel)),
         };
-        // Flush, the hairlines between panes are drawn by `render_region`
-        // and `render_dock`, not by each pane's own border.
-        let island = if flush { island.border_0().relative().rounded(px(t.style.panel_radius)) } else { island };
+        // Flush, the dividers between panes are drawn by `render_region` and
+        // `render_dock`, not by each pane's own border; nor do flush panes
+        // cast shadows over their neighbours.
+        let island =
+            if flush { island.border_0().shadow_none().relative().rounded(px(t.style.panel_radius)) } else { island };
         let flash = self.flash_level(Flash::Pane(pane_id)).map(|(o, v)| {
             let c = self.origin_color(o);
             gpui::Hsla { a: c.a * 0.55 * v, ..c }
@@ -2115,8 +2129,9 @@ impl Workspace {
         let t = self.theme;
         let (half, flush) = (t.style.panel_gap / 2., t.style.flush());
         // Gaps sit between panes, not at the area's outer edges. Flush, a
-        // hairline on a pane's left and top inner edges parts it from the
-        // pane before: one line per seam.
+        // `panel_border` wide divider on a pane's left and top inner edges
+        // parts it from the pane before: one line per seam.
+        let divider = px(t.style.panel_border);
         let place = |d: Div, r: Rect| {
             let edge = 1e-3;
             d.absolute()
@@ -2130,15 +2145,20 @@ impl Workspace {
                 .when(r.y + r.h < 1. - edge, |d| d.pb(px(half)))
                 .when(flush, |d| {
                     d.border_color(t.hairline)
-                        .when(r.x > edge, |d| d.border_l_1())
-                        .when(r.y > edge, |d| d.border_t_1())
+                        .when(r.x > edge, |d| d.border_l(divider))
+                        .when(r.y > edge, |d| d.border_t(divider))
                 })
         };
 
         let ghosts = self.ghosts.iter().map(|g| {
-            place(div(), g.rect)
-                .opacity(g.opacity.value)
-                .child(div().size_full().rounded(px(t.style.panel_radius)).bg(t.editor).border_1().border_color(t.hairline))
+            place(div(), g.rect).opacity(g.opacity.value).child(
+                div()
+                    .size_full()
+                    .rounded(px(t.style.panel_radius))
+                    .bg(t.editor)
+                    .border(divider)
+                    .border_color(t.hairline),
+            )
         });
         let dock = match region {
             Region::Dock(side) => Some(side),
@@ -2247,13 +2267,13 @@ impl Workspace {
             .render_region(shown, Region::Dock(side), window, cx)
             .flex_none()
             .map(|d| if bottom { d.h(px(size)).w_full() } else { d.w(px(size)).h_full() })
-            // Flush, the hairline toward the editor area.
+            // Flush, the divider toward the editor area.
             .when(flush, |d| {
-                let d = d.border_color(t.hairline);
+                let (d, w) = (d.border_color(t.hairline), px(t.style.panel_border));
                 match side {
-                    DockSide::Left => d.border_r_1(),
-                    DockSide::Right => d.border_l_1(),
-                    DockSide::Bottom => d.border_t_1(),
+                    DockSide::Left => d.border_r(w),
+                    DockSide::Right => d.border_l(w),
+                    DockSide::Bottom => d.border_t(w),
                 }
             });
         let handle = self.render_handle(
@@ -2292,9 +2312,10 @@ impl Workspace {
                     move |d, p| {
                         let f = if open { p } else { 1. - p };
                         let d = if bottom { d.h(px(slot * f)) } else { d.w(px(slot * f)) };
-                        // Clipped while it slides; open and flush, its
-                        // handle reaches past it over the editor area.
-                        d.opacity(f).when(!(flush && open && p > 0.99), |d| d.overflow_hidden())
+                        // Clipped while it slides; open, its panel's shadow
+                        // falls into the gap and, flush, its handle reaches
+                        // past it over the editor area.
+                        d.opacity(f).when(!(open && p > 0.99), |d| d.overflow_hidden())
                     },
                 )
                 .into_any_element(),

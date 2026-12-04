@@ -900,7 +900,8 @@ impl Editor {
                 .bg(t.card)
                 .hover(|d| d.bg(t.card_hover))
                 .text_color(t.text)
-                .child(label)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
         };
         let removed = h.base_lines.len();
         let added = h.current_lines.len();
@@ -1268,7 +1269,8 @@ impl Render for Editor {
                         .bg(t.card)
                         .hover(|d| d.bg(t.card_hover))
                         .text_color(t.text)
-                        .child(label)
+                        .font_family(t.style.font_label)
+                        .child(t.style.label(label).into_owned())
                 };
                 d.child(
                     div()

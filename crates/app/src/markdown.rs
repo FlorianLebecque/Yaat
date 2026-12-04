@@ -68,6 +68,7 @@ impl Renderer<'_, '_> {
                 };
                 div()
                     .when(*level <= 2, |d| d.mt(px(metrics::GAP * 0.6)))
+                    .font_family(t.style.font_display)
                     .font_weight(if *level <= 2 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .child(self.inline(text, size))
                     .into_any_element()
