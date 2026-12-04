@@ -128,7 +128,13 @@ impl Module for EditorModule {
         edit_command(r, "edit.newline", "New Line", "enter", |e, _, cx| e.enter(cx));
         edit_command(r, "edit.newline_always", "New Line", "shift-enter", |e, _, cx| e.newline(cx));
         edit_command(r, "edit.cancel", "Cancel", "escape", |e, _, cx| e.escape(cx));
-        edit_command(r, "edit.tab", "Indent", "tab", |e, _, cx| e.tab(cx));
+        edit_command(r, "edit.tab", "Indent", "tab", |e, window, cx| e.tab(window, cx));
+        // Shift Tab: back to the previous field (files and prompts take no outdent yet).
+        edit_command(r, "edit.tab_back", "Previous Field", "shift-tab", |e, window, cx| {
+            if e.mode == Mode::Field {
+                window.focus_prev(cx);
+            }
+        });
         edit_command(r, "edit.copy", "Copy", "ctrl-c", |e, _, cx| e.copy(false, cx));
         edit_command(r, "edit.cut", "Cut", "ctrl-x", |e, _, cx| e.copy(true, cx));
         edit_command(r, "edit.paste", "Paste", "ctrl-v", |e, _, cx| e.paste(cx));
@@ -177,6 +183,10 @@ pub enum Mode {
     /// The agent prompt: no gutter, UI font, grows up to `PROMPT_MAX_ROWS`,
     /// Enter sends (Shift Enter is a new line).
     Prompt,
+    /// A one-line field (a setting): no gutter, UI font, one row that scrolls
+    /// sideways; pasted line breaks become spaces, Enter commits, Escape
+    /// puts the value back, Tab moves to the next field.
+    Field,
 }
 
 const PROMPT_MAX_ROWS: usize = 8;
@@ -197,9 +207,9 @@ const HUNK_BUTTON_H: f32 = 18.;
 
 /// What a prompt asks of whoever holds it.
 pub enum EditorEvent {
-    /// Enter: send the text.
+    /// Enter: send the text (a field: commit it).
     Submit,
-    /// Escape.
+    /// Escape (a field: put the value back).
     Cancel,
     /// A prompt was pasted an image, for its owner to attach.
     PasteImage(gpui::Image),
@@ -260,6 +270,20 @@ fn file_uri_path(uri: &str) -> Option<std::path::PathBuf> {
 fn file_uris_decode() {
     assert_eq!(file_uri_path("file:///tmp/a%20b.png"), Some("/tmp/a b.png".into()));
     assert_eq!(file_uri_path("/tmp/x"), None);
+}
+
+/// Text for a one-line field: each line break becomes a space.
+fn one_line(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['\n', '\r']) {
+        return text.into();
+    }
+    text.replace("\r\n", " ").replace(['\n', '\r'], " ").into()
+}
+
+#[test]
+fn line_breaks_become_spaces_in_a_field() {
+    assert_eq!(one_line("a\nb\r\nc\rd"), "a b c d");
+    assert!(matches!(one_line("plain"), std::borrow::Cow::Borrowed("plain")));
 }
 
 fn to_utf16(text: &str, byte: usize) -> usize {
@@ -356,6 +380,14 @@ impl Editor {
         editor
     }
 
+    /// An empty one-line field on a scratch buffer, a stop for Tab.
+    pub fn new_field(theme: Theme, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self::new_prompt(theme, cx);
+        editor.mode = Mode::Field;
+        editor.focus = cx.focus_handle().tab_stop(true);
+        editor
+    }
+
     pub fn text(&self, cx: &App) -> String {
         self.buffer.read(cx).buffer.text()
     }
@@ -366,17 +398,20 @@ impl Editor {
         self.delete(Delete::Back, cx);
     }
 
-    /// Enter: a prompt sends, a file gets a new line.
+    /// Enter: a prompt sends, a field commits, a file gets a new line.
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         match self.mode {
-            Mode::Prompt => cx.emit(EditorEvent::Submit),
+            Mode::Prompt | Mode::Field => cx.emit(EditorEvent::Submit),
             Mode::File => self.newline(cx),
         }
     }
 
-    /// Escape: collapses a selection, else tells a prompt's owner.
+    /// Escape: collapses a selection, else tells a prompt's owner. A field's
+    /// owner is told at once, to put its value back.
     pub fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.edit.selections().len() > 1 || !self.edit.primary().is_empty() {
+        if self.mode == Mode::Field {
+            cx.emit(EditorEvent::Cancel);
+        } else if self.edit.selections().len() > 1 || !self.edit.primary().is_empty() {
             let head = self.edit.primary().head;
             self.edit.set_selections(&self.buffer.read(cx).buffer, vec![Selection::caret(head)]);
             cx.notify();
@@ -446,6 +481,8 @@ impl Editor {
     }
 
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = if self.mode == Mode::Field { one_line(text) } else { text.into() };
+        let text = text.as_ref();
         let buffer = self.buffer.clone();
         buffer.update(cx, |f, cx| {
             if let Err(e) = self.edit.insert(&mut f.buffer, Author::User, text) {
@@ -573,6 +610,9 @@ impl Editor {
 
     /// Enter: a new line indented like the current one.
     pub fn newline(&mut self, cx: &mut Context<Self>) {
+        if self.mode == Mode::Field {
+            return;
+        }
         let b = &self.buffer.read(cx).buffer;
         let start = b.line_start(b.line_of(self.edit.primary().head));
         let indent: String = b
@@ -583,8 +623,12 @@ impl Editor {
         self.insert(&format!("\n{indent}"), cx);
     }
 
-    /// Tab: indents with what the line already uses (a tab, else four spaces).
-    pub fn tab(&mut self, cx: &mut Context<Self>) {
+    /// Tab: indents with what the line already uses (a tab, else four
+    /// spaces). In a field it moves to the next field.
+    pub fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Field {
+            return window.focus_next(cx);
+        }
         let b = &self.buffer.read(cx).buffer;
         let start = b.line_start(b.line_of(self.edit.primary().head));
         let unit = if b.char_at(start) == Some('\t') { "\t" } else { "    " };
@@ -735,6 +779,7 @@ impl Editor {
         let hidden = match self.mode {
             Mode::File => self.rows.len().saturating_sub(1),
             Mode::Prompt => self.rows.len().saturating_sub(PROMPT_MAX_ROWS),
+            Mode::Field => 0,
         };
         self.scroll.set_max(hidden as f32 * self.line_h);
     }
@@ -792,7 +837,7 @@ impl Editor {
     fn gutter_w(&self) -> f32 {
         match self.mode {
             Mode::File => 9. * (self.lines.len().max(1).ilog10() as f32 + 1.) + 28.,
-            Mode::Prompt => 0.,
+            Mode::Prompt | Mode::Field => 0.,
         }
     }
 
@@ -801,6 +846,8 @@ impl Editor {
         match self.mode {
             Mode::File => metrics::GAP,
             Mode::Prompt => 8.,
+            // Its owner pads the box.
+            Mode::Field => 0.,
         }
     }
 
@@ -1272,6 +1319,7 @@ impl Render for Editor {
                     let rows = self.rows.len().clamp(1, PROMPT_MAX_ROWS) as f32;
                     d.w_full().h(px(rows * line_h + 2. * pad))
                 }
+                Mode::Field => d.w_full().h(px(line_h + 2. * pad)),
             })
             .flex()
             .flex_col()
