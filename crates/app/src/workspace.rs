@@ -40,7 +40,7 @@ use crate::{
     terminal_view::{TerminalView, TerminalViewEvent},
     terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
-    registry::{self, Module, Registry, RunCommand},
+    registry::{self, Module, Registry, RunCommand, StatusCx, StatusItem, StatusSide},
     sessions_view::{OpenAgent, SessionsEvent, SessionsView},
     settings, settings_view, text_select,
     viewers::{self, ViewerHost},
@@ -507,7 +507,10 @@ impl Workspace {
             .map(|(id, r)| (id, PaneAnim::new(r, r, 1.)))
             .collect();
         project_switcher::remember(&root);
-        Lsp::install(root.clone(), cx);
+        // Modules start watching the project (its language servers, git).
+        for hook in cx.global::<Registry>().project_hooks() {
+            hook(&root, cx);
+        }
         let mut this = Self {
             root,
             switcher: None,
@@ -680,6 +683,51 @@ impl Workspace {
         let tab = self.layout.open(kind);
         self.focus_tab = Some(tab);
         self.changed(cx);
+    }
+
+    /// The bar along the window's bottom: the items modules registered, each
+    /// running its command when clicked.
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let mut items: Vec<StatusItem> = cx.global::<Registry>().status_items().to_vec();
+        items.sort_by_key(|i| i.order);
+        let status = StatusCx { root: &self.root, theme: t };
+        let mut sides: [Vec<gpui::AnyElement>; 2] = Default::default();
+        for item in items {
+            let Some(content) = (item.render)(&status, cx) else { continue };
+            let el = div()
+                .id(ElementId::Name(item.id.clone()))
+                .h_full()
+                .flex()
+                .items_center()
+                .px(px(space::S6))
+                .rounded(px(t.style.row_radius))
+                .child(content)
+                .when_some(item.command, |d, command| {
+                    d.cursor_pointer().hover(|d| d.bg(t.card_hover)).on_click(cx.listener(move |this, _, window, cx| {
+                        if let Err(e) = registry::run(&command, Origin::User, this, window, cx) {
+                            eprintln!("yaat: command {command}: {e:?}");
+                        }
+                    }))
+                });
+            let side = if item.side == StatusSide::Left { 0 } else { 1 };
+            sides[side].push(el.into_any_element());
+        }
+        let [left, mut right] = sides;
+        // The right side reads from the window's edge inward.
+        right.reverse();
+        div()
+            .flex_none()
+            .h(px(t.style.row_h))
+            .flex()
+            .items_center()
+            .gap(px(space::S6))
+            .px(px(t.style.panel_gap + space::S4))
+            .text_size(px(fonts::CAPTION))
+            .text_color(t.text_muted)
+            .children(left)
+            .child(div().flex_1())
+            .children(right)
     }
 
     /// Opens the project switcher. The project chosen opens in this window
@@ -2668,6 +2716,7 @@ impl Render for Workspace {
                     .when(dragging, |d| d.children(self.render_edge_hints(&shown)))
                     .children(self.render_ghost()),
             ))
+            .child(self.render_status_bar(cx))
             .children(self.render_menus(cx))
             .children(self.switcher.as_ref().map(|(switcher, _)| switcher.clone()))
     }

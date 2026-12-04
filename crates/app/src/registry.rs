@@ -111,12 +111,65 @@ pub enum Unavailable {
     Hide,
 }
 
+/// Which end of the status bar an item sits at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusSide {
+    Left,
+    Right,
+}
+
+/// What a status item is drawn for.
+pub struct StatusCx<'a> {
+    pub root: &'a Path,
+    pub theme: yaat_ui::Theme,
+}
+
+/// Draws a status item; None hides it.
+pub type StatusRender = Rc<dyn Fn(&StatusCx, &mut App) -> Option<gpui::AnyElement>>;
+
+/// An item a module shows in the status bar.
+#[derive(Clone)]
+pub struct StatusItem {
+    pub id: SharedString,
+    pub side: StatusSide,
+    /// Lower first, from its end of the bar inward.
+    pub order: i32,
+    pub render: StatusRender,
+    /// The command a click runs.
+    pub command: Option<SharedString>,
+}
+
+pub struct StatusItemBuilder<'a> {
+    registry: &'a mut Registry,
+}
+
+impl StatusItemBuilder<'_> {
+    pub fn order(self, order: i32) -> Self {
+        if let Some(item) = self.registry.status_items.last_mut() {
+            item.order = order;
+        }
+        self
+    }
+
+    pub fn command(self, command: &str) -> Self {
+        if let Some(item) = self.registry.status_items.last_mut() {
+            item.command = Some(command.to_string().into());
+        }
+        self
+    }
+}
+
+/// What a module does when a project opens in a window: start watching it.
+pub type ProjectHook = Rc<dyn Fn(&Path, &mut Context<Workspace>)>;
+
 #[derive(Default)]
 pub struct Registry {
     commands: BTreeMap<SharedString, Command>,
     menu_items: Vec<MenuItem>,
     menu_bar: Vec<MenuBarEntry>,
     viewers: Vec<Viewer>,
+    status_items: Vec<StatusItem>,
+    project_hooks: Vec<ProjectHook>,
     pub settings: SettingsStore,
     /// Bumped whenever a settings layer changes; drops the cache.
     settings_generation: u64,
@@ -320,6 +373,37 @@ impl Registry {
 
     pub fn viewers(&self) -> &[Viewer] {
         &self.viewers
+    }
+
+    /// Registers an item of the status bar: `render` draws it each frame
+    /// (None hides it). The view redraws when the workspace does: a module
+    /// whose state changes notifies it (see `on_project_open`).
+    pub fn status_item(
+        &mut self,
+        id: &str,
+        side: StatusSide,
+        render: impl Fn(&StatusCx, &mut App) -> Option<gpui::AnyElement> + 'static,
+    ) -> StatusItemBuilder<'_> {
+        if self.status_items.iter().any(|i| i.id == id) {
+            self.problems.push(format!("status item {id} registered twice; the last one wins"));
+            self.status_items.retain(|i| i.id != id);
+        }
+        self.status_items.push(StatusItem { id: id.to_string().into(), side, order: 0, render: Rc::new(render), command: None });
+        StatusItemBuilder { registry: self }
+    }
+
+    pub fn status_items(&self) -> &[StatusItem] {
+        &self.status_items
+    }
+
+    /// Runs `hook` whenever a project opens in a window, before anything of
+    /// it is shown.
+    pub fn on_project_open(&mut self, hook: impl Fn(&Path, &mut Context<Workspace>) + 'static) {
+        self.project_hooks.push(Rc::new(hook));
+    }
+
+    pub fn project_hooks(&self) -> Vec<ProjectHook> {
+        self.project_hooks.clone()
     }
 
     pub fn viewer_by_id(&self, id: &str) -> Option<&Viewer> {

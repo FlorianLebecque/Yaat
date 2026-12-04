@@ -9,12 +9,13 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, AppContext, Context, Entity, Global};
+use gpui::{App, AppContext, Context, Entity, Global, div, prelude::*, px};
 use serde::{Deserialize, Serialize};
 use yaat_core::syntax::Language;
 use yaat_lsp::{Client, Diagnostic, ServerEvent, servers};
+use yaat_ui::theme::{metrics, space};
 
-use crate::registry::{self, Module, Registry};
+use crate::registry::{self, Module, Registry, StatusSide};
 
 /// `"lsp"` settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,7 +58,55 @@ pub struct LspModule;
 impl Module for LspModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<LspSettings>();
+        // Each project gets its own servers; the old ones stop with their store.
+        r.on_project_open(|root, cx| {
+            let lsp = Lsp::install(root.to_path_buf(), cx);
+            cx.observe(&lsp, |_, _, cx| cx.notify()).detach();
+        });
+        r.command("lsp.restart", "Restart Language Servers", |_, _, cx| {
+            if let Some(lsp) = Lsp::global(cx) {
+                lsp.update(cx, |lsp, cx| lsp.restart(cx));
+            }
+        });
+        r.status_item("lsp.servers", StatusSide::Right, |s, cx| {
+            let lsp = Lsp::global(cx)?;
+            let states = lsp.read(cx).states();
+            if states.is_empty() {
+                return None;
+            }
+            let t = s.theme;
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S10))
+                    .children(states.into_iter().map(|(name, state)| {
+                        // Starting: faint; ready: like the text around; not running: red.
+                        let color = match state {
+                            ServerState::Starting => t.text_faint,
+                            ServerState::Ready => t.text_muted,
+                            ServerState::Failed => t.ansi[1],
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S4))
+                            .child(div().size(px(metrics::DOT)).rounded_full().bg(color))
+                            .child(name)
+                    }))
+                    .into_any_element(),
+            )
+        })
+        .command("lsp.restart");
     }
+}
+
+/// How a server is doing, for the status bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ServerState {
+    Starting,
+    Ready,
+    Failed,
 }
 
 enum Server {
@@ -91,9 +140,28 @@ impl Global for LspGlobal {}
 impl Lsp {
     /// Starts afresh for the project at `root`: the previous project's
     /// servers stop once nothing holds them.
-    pub fn install(root: PathBuf, cx: &mut App) {
+    pub fn install(root: PathBuf, cx: &mut App) -> Entity<Lsp> {
         let lsp = cx.new(|_| Self { root, servers: HashMap::new(), docs: HashMap::new(), diagnostics: HashMap::new() });
-        cx.set_global(LspGlobal(lsp));
+        cx.set_global(LspGlobal(lsp.clone()));
+        lsp
+    }
+
+    /// Each server started, by program name, and how it is doing.
+    pub fn states(&self) -> Vec<(String, ServerState)> {
+        let mut out: Vec<(String, ServerState)> = self
+            .servers
+            .iter()
+            .map(|(key, server)| {
+                let state = match server {
+                    Server::Starting(_) => ServerState::Starting,
+                    Server::Ready(_) => ServerState::Ready,
+                    Server::Failed => ServerState::Failed,
+                };
+                (key.clone(), state)
+            })
+            .collect();
+        out.sort();
+        out
     }
 
     pub fn global(cx: &App) -> Option<Entity<Lsp>> {
@@ -152,6 +220,18 @@ impl Lsp {
             }
         }
         self.docs.insert(path.to_path_buf(), doc);
+    }
+
+    /// Stops every server and starts them afresh (one installed since, or
+    /// stuck), opening the files they held again.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        let docs: Vec<(PathBuf, u64, String)> = self.docs.drain().map(|(path, d)| (path, d.version, d.text)).collect();
+        self.servers.clear();
+        self.diagnostics.clear();
+        for (path, version, text) in docs {
+            self.sync(&path, version, move |_| text, false, cx);
+        }
+        cx.notify();
     }
 
     /// No tab shows `path` any more: its server forgets it, and so do we,
