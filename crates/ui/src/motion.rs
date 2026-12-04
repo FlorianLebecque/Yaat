@@ -81,14 +81,18 @@ impl Glide {
         self.value = self.target;
     }
 
-    /// Advances `dt` seconds. Returns true while still moving.
+    /// Advances `dt` seconds. Returns true while still moving. It lands when
+    /// the gap is negligible, or when a step no longer moves the value: on
+    /// coordinates in the hundreds, an `f32` step can round to nothing while
+    /// the gap is still above the threshold.
     pub fn tick(&mut self, dt: f32, tau: f32) -> bool {
         let gap = self.target - self.value;
-        if gap.abs() < 1e-4 {
+        let next = self.value + gap * (1. - (-dt / tau).exp());
+        if gap.abs() < 1e-4 || (dt > 0. && next == self.value) {
             self.value = self.target;
             return false;
         }
-        self.value += gap * (1. - (-dt / tau).exp());
+        self.value = next;
         true
     }
 }
@@ -253,5 +257,19 @@ mod tests {
                 prev = v;
             }
         }
+    }
+
+    #[test]
+    fn glide_lands_at_large_coordinates() {
+        // Near 4000 f32 values are ~5e-4 apart, above the 1e-4 threshold: the
+        // last step of a 60 Hz glide rounds to nothing.
+        let mut g = Glide::from_to(3000., 4000.);
+        let frames = (0..10_000).take_while(|_| g.tick(1. / 60., GLIDE_TAU)).count();
+        assert!(frames < 10_000, "never landed");
+        assert_eq!(g.value, 4000.);
+        // A first frame of no time does not land it.
+        let mut g = Glide::from_to(0., 900.);
+        assert!(g.tick(0., GLIDE_TAU));
+        assert_eq!(g.value, 0.);
     }
 }

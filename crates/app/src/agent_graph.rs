@@ -210,8 +210,7 @@ impl Slide {
 }
 
 /// Moves `g` a frame of `dt` seconds; true while it still moves. It lands
-/// once a frame more would not show: on coordinates in the hundreds, a
-/// 60 Hz step can round to nothing and `Glide::tick` would never stop.
+/// once a frame more would not show, sooner than `Glide::tick` would.
 fn glide(g: &mut Glide, dt: f32) -> bool {
     g.tick(dt, motion::GLIDE_TAU);
     if (g.target - g.value).abs() < NEAR {
