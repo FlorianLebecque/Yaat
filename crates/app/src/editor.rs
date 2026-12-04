@@ -312,6 +312,8 @@ pub enum EditorEvent {
     PasteFiles(Vec<std::path::PathBuf>),
     /// Go to definition landed in another file: open it there.
     OpenAt { path: std::path::PathBuf, at: Position, encoding: Encoding },
+    /// The folded blocks changed (their opening lines), for the layout.
+    Folds(Vec<usize>),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -453,6 +455,8 @@ pub struct Editor {
     blocks_seen: usize,
     /// Folded blocks, by opening line.
     folds: std::collections::BTreeSet<usize>,
+    /// The folds last told to the owner.
+    told_folds: std::collections::BTreeSet<usize>,
     /// The buffer version the spans were parsed from.
     parsed_version: Option<u64>,
     scroll: SmoothScroll,
@@ -566,6 +570,7 @@ impl Editor {
             block_anchors: Vec::new(),
             blocks_seen: 0,
             folds: Default::default(),
+            told_folds: Default::default(),
             parsed_version: None,
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
             hscroll: SmoothScroll::free(defaults.font_size),
@@ -774,6 +779,12 @@ impl Editor {
         self.insert(unit, cx);
     }
 
+    /// Folds from a saved layout; they apply once the file is parsed.
+    pub fn restore_folds(&mut self, lines: &[usize]) {
+        self.folds = lines.iter().copied().collect();
+        self.told_folds = self.folds.clone();
+    }
+
     /// The lines folded away, sorted and apart: a fold inside another is
     /// part of it.
     fn folded(&self) -> Vec<std::ops::Range<usize>> {
@@ -876,7 +887,7 @@ impl Editor {
         self.lines = (0..b.line_count()).map(|i| SharedString::from(b.slice(b.line_start(i)..b.line_end(i)))).collect();
         // Blocks, and the folds on them, follow edits until the next parse lands.
         let history = b.history();
-        if self.blocks_seen < history.len() {
+        if self.blocks_seen < history.len() && !self.blocks.is_empty() {
             let mut folds = std::collections::BTreeSet::new();
             for (k, (open, close)) in self.blocks.iter_mut().zip(&mut self.block_anchors) {
                 for tx in &history[self.blocks_seen..] {
@@ -892,8 +903,8 @@ impl Editor {
                 k.hidden = line + 1..if closes { k.last } else { k.last + 1 };
             }
             self.folds = folds;
-            self.blocks_seen = history.len();
         }
+        self.blocks_seen = history.len();
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
 
@@ -950,7 +961,7 @@ impl Editor {
                                 let lines = &this.blocks;
                                 this.folds.retain(|l| lines.binary_search_by_key(l, |k| k.line).is_ok());
                             }
-                            if !this.folds.is_empty() {
+                            if !this.folds.is_empty() || this.folds != this.told_folds {
                                 this.refresh(cx);
                             }
                             cx.notify();
@@ -960,6 +971,10 @@ impl Editor {
                 })
                 .detach();
             }
+        }
+        if self.folds != self.told_folds {
+            self.told_folds = self.folds.clone();
+            cx.emit(EditorEvent::Folds(self.folds.iter().copied().collect()));
         }
         cx.notify();
     }

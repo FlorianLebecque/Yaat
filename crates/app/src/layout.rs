@@ -162,6 +162,9 @@ pub struct Layout {
     /// The Claude Code session each agent tab shows, reopened on restart.
     #[serde(default)]
     pub sessions: BTreeMap<TabId, String>,
+    /// The folded blocks of each file tab, by opening line.
+    #[serde(default)]
+    pub folds: BTreeMap<TabId, Vec<usize>>,
     next_id: u64,
 }
 
@@ -179,6 +182,7 @@ impl Default for Layout {
             active_center: 0,
             expanded: Vec::new(),
             sessions: BTreeMap::new(),
+            folds: BTreeMap::new(),
             next_id: 1,
         };
         for side in DockSide::ALL {
@@ -310,6 +314,7 @@ impl Layout {
             self.detach(tab, pane);
             self.tabs.remove(&tab);
             self.sessions.remove(&tab);
+            self.folds.remove(&tab);
             self.cleanup();
         }
     }

@@ -791,11 +791,21 @@ impl Workspace {
             TabKind::File(relative) => {
                 let buffer = self.buffer_for(self.root.join(relative), cx);
                 let editor = cx.new(|cx| Editor::new(buffer, theme, cx));
-                // Go to definition in another file opens it there.
-                let sub = cx.subscribe(&editor, |this, _, event, cx| {
-                    if let EditorEvent::OpenAt { path, at, encoding } = event {
-                        this.open_file_at(path, *at, *encoding, cx);
+                if let Some(folds) = self.layout.folds.get(&tab) {
+                    editor.update(cx, |e, _| e.restore_folds(folds));
+                }
+                let sub = cx.subscribe(&editor, move |this, _, event, cx| match event {
+                    // Go to definition in another file opens it there.
+                    EditorEvent::OpenAt { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
+                    EditorEvent::Folds(lines) => {
+                        if lines.is_empty() {
+                            this.layout.folds.remove(&tab);
+                        } else {
+                            this.layout.folds.insert(tab, lines.clone());
+                        }
+                        this.changed(cx);
                     }
+                    _ => {}
                 });
                 self.subscriptions.insert(tab, sub);
                 Item::Editor(editor)
