@@ -1,4 +1,4 @@
-//! Sizes come from `scroll_ui::theme` (`space`, `metrics`, `fonts`, or the
+//! Sizes come from `yaat_ui::theme` (`space`, `metrics`, `fonts`, or the
 //! theme's `Style`), a shared component, or a named `const`: never a number typed where it's used. A
 //! hand-typed `px(32.)` is how two buttons that should line up end up 2 px
 //! apart. Zero and 1 px hairlines are exempt.

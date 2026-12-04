@@ -1,6 +1,6 @@
 //! `when` conditions: small expressions over context keys that surfaces
 //! publish, deciding when a command or menu item is available
-//! (Stele: project/scroll/architecture/registries-commands-menus-settings).
+//! (Stele: project/yaat/architecture/registries-commands-menus-settings).
 //!
 //! ```text
 //! resource.ext == 'rs' && pane.tab_count > 1

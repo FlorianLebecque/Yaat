@@ -6,8 +6,8 @@
 //! leaves exactly the room the app's font needs instead of measuring with
 //! its own fonts.
 
-pub use scroll_graph::{EdgePath, LayoutError};
-use scroll_graph::Graph;
+pub use yaat_graph::{EdgePath, LayoutError};
+use yaat_graph::Graph;
 
 use super::{Direction, End, Flowchart, LineStyle, Marker, Shape};
 use crate::{Measure, Rect};
@@ -95,7 +95,7 @@ pub fn node_size(shape: Shape, label: (f32, f32)) -> (f32, f32) {
 /// Lays `chart` out by running `dot`, labels sized by `measure`.
 pub fn layout(chart: &Flowchart, measure: Measure) -> Result<FlowLayout, LayoutError> {
     let sizes = Sizes::new(chart, measure);
-    Ok(read(chart, &sizes, &scroll_graph::dot(&to_dot(chart, &sizes))?))
+    Ok(read(chart, &sizes, &yaat_graph::dot(&to_dot(chart, &sizes))?))
 }
 
 /// Every measured size the layout needs, once.

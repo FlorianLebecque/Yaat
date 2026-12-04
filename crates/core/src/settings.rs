@@ -1,6 +1,6 @@
 //! Settings: each module registers a typed struct with defaults under a
 //! namespace; values come from layered JSON-with-comments files
-//! (Stele: project/scroll/architecture/registries-commands-menus-settings).
+//! (Stele: project/yaat/architecture/registries-commands-menus-settings).
 //!
 //! Layers, last wins: registered defaults < user file < project file <
 //! `"[language]"` sections (user's, then project's):
@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(parsed(&out)["appearance"]["theme"], "light");
 
         // The template: every section commented out.
-        let template = "// Scroll settings.\n{\n  // \"appearance\":\n  // {\"theme\": \"system\"},\n}\n";
+        let template = "// Yaat settings.\n{\n  // \"appearance\":\n  // {\"theme\": \"system\"},\n}\n";
         let out = set_value(template, "appearance", "theme", &"dark".into()).unwrap();
         assert_eq!(parsed(&out)["appearance"]["theme"], "dark");
         assert!(out.contains("// {\"theme\": \"system\"},"), "comments stay: {out}");

@@ -124,7 +124,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("scroll-tree-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yaat-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src/inner")).unwrap();
         std::fs::write(dir.join("src/inner/deep.rs"), "").unwrap();

@@ -1,4 +1,4 @@
-//! Viewer tabs: non-text views of a file (Stele: project/scroll/architecture/
+//! Viewer tabs: non-text views of a file (Stele: project/yaat/architecture/
 //! viewer-tabs). Modules register a viewer for file extensions; the workspace
 //! opens a file in its default viewer, else the text editor, and offers the
 //! others under Open With.
@@ -9,7 +9,7 @@ use std::{
 };
 
 use gpui::{AnyView, App, Entity, SharedString};
-use scroll_ui::Theme;
+use yaat_ui::Theme;
 
 use crate::buffers::FileBuffer;
 
@@ -112,6 +112,6 @@ mod tests {
             v.condition(),
             "resource.path && !resource.is_dir && (resource.ext == 'png' || resource.ext == 'jpg')"
         );
-        assert!(scroll_core::when::When::parse(&v.condition()).is_ok());
+        assert!(yaat_core::when::When::parse(&v.condition()).is_ok());
     }
 }

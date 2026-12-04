@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, div, prelude::*, px};
-use scroll_agent::claude::history::{self, StoredSession};
-use scroll_ui::{
+use yaat_agent::claude::history::{self, StoredSession};
+use yaat_ui::{
     Theme,
     components::{PLUS_ICON, ScrollArea, icon_button},
     theme::{fonts, metrics, space},

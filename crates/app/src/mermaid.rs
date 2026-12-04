@@ -1,5 +1,5 @@
-//! Mermaid diagrams inside Markdown (Stele: project/scroll/architecture/
-//! markdown-and-mermaid). `scroll-mermaid` parses and lays out; this draws.
+//! Mermaid diagrams inside Markdown (Stele: project/yaat/architecture/
+//! markdown-and-mermaid). `yaat-mermaid` parses and lays out; this draws.
 //!
 //! Layout runs in the background (flowcharts call Graphviz `dot`) and is
 //! cached by source. While a changed diagram is laid out again, the closest
@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, BorderStyle, Bounds, Global, Hsla, PathBuilder, Pixels, Point, SharedString, Window, canvas, div,
     font, point, prelude::*, px, quad, size,
 };
-use scroll_mermaid::{
+use yaat_mermaid::{
     Diagram, Rect,
     flowchart::{
         LineStyle, Marker, Shape,
@@ -23,7 +23,7 @@ use scroll_mermaid::{
         layout::{self as seq, ACTOR_FIGURE_H, SequenceLayout},
     },
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     theme::{fonts, metrics, space},
 };
@@ -84,7 +84,7 @@ impl Cache {
 /// A Mermaid block: the diagram, or its source with a note when it cannot
 /// be drawn.
 pub fn render(src: &str, theme: Theme, cx: &mut App) -> AnyElement {
-    let diagram = scroll_mermaid::parse(src);
+    let diagram = yaat_mermaid::parse(src);
     if let Diagram::Unsupported { kind } = &diagram {
         let note = if kind.is_empty() {
             "An empty Mermaid diagram.".to_string()

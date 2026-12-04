@@ -1,5 +1,5 @@
 //! Design tokens from the shared Interfaces design (Stele: project/interfaces/design),
-//! as Scroll applies them (project/scroll/architecture/design-follows-interfaces).
+//! as Yaat applies them (project/yaat/architecture/design-follows-interfaces).
 //! A theme is a design language (`Style`: shape, borders, shadows, type) and the colours
 //! painted with it, in a dark and a light variant. Built in: Glass (the
 //! Interfaces look) and Solid (opaque, flush, flat).
@@ -208,12 +208,12 @@ impl Style {
 }
 
 /// Who did something: tints the brief flash that marks every change
-/// (Stele: project/scroll/architecture/every-action-shows-its-origin).
+/// (Stele: project/yaat/architecture/every-action-shows-its-origin).
 #[derive(Clone, Copy)]
 pub struct Origins {
     /// The user: the accent, as everything the user makes active.
     pub user: Hsla,
-    /// Scroll itself (restore, disk changes, cleanup): neutral white.
+    /// Yaat itself (restore, disk changes, cleanup): neutral white.
     pub system: Hsla,
     /// An agent: a warm hue the accent never takes.
     pub agent: Hsla,
@@ -322,7 +322,7 @@ impl Theme {
     }
 
     /// Light values from design/glass, design/hairline and design/accent.
-    /// No top highlight in light mode; editor, shadow and origins are Scroll's.
+    /// No top highlight in light mode; editor, shadow and origins are Yaat's.
     pub fn light() -> Self {
         Self {
             is_dark: false,

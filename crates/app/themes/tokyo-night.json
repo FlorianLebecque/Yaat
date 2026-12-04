@@ -1,4 +1,4 @@
-// Tokyo Night for Scroll. Dark = Tokyo Night "night", light = Tokyo Night "day".
+// Tokyo Night for Yaat. Dark = Tokyo Night "night", light = Tokyo Night "day".
 // Credit: Folke Lemaitre, tokyonight.nvim (after enkia's Tokyo Night). Licence: MIT.
 // Sources:
 //   https://github.com/folke/tokyonight.nvim/blob/main/lua/tokyonight/colors/storm.lua and night.lua (palette)

@@ -1,10 +1,10 @@
 //! Drives `ClaudeSession` against a fake `claude` (tests/fixtures/fake_claude.py).
 
-use scroll_agent::{AgentEvent, AgentSession, PermissionDecision, claude::{ClaudeConfig, ClaudeSession}};
+use yaat_agent::{AgentEvent, AgentSession, PermissionDecision, claude::{ClaudeConfig, ClaudeSession}};
 
 #[test]
 fn edits_permissions_modes_and_shutdown_wait_for_background_work() {
-    let dir = std::env::temp_dir().join(format!("scroll-agent-session-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("yaat-agent-session-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("hello.txt"), "hello world\n").unwrap();

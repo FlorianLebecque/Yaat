@@ -1,4 +1,4 @@
-//! The panel system's model (Stele: project/scroll/architecture/panel-system):
+//! The panel system's model (Stele: project/yaat/architecture/panel-system):
 //! every tab lives in a pane. The editor area and each of the three docks is
 //! a region: a tree of splits whose leaves are panes. The editor area splits
 //! both ways; side docks only stack (column), the bottom dock only goes side
@@ -26,7 +26,7 @@ pub enum TabKind {
     Terminal,
     /// The open terminals.
     Terminals,
-    /// A file in a viewer (Stele: project/scroll/architecture/viewer-tabs):
+    /// A file in a viewer (Stele: project/yaat/architecture/viewer-tabs):
     /// the viewer's registered id, the path relative to the project root.
     Viewer { viewer: String, path: PathBuf },
 }
@@ -773,7 +773,7 @@ mod tests {
 
     #[test]
     fn round_trips_through_json_and_drops_missing_files() {
-        let root = std::env::temp_dir().join(format!("scroll-layout-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("yaat-layout-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("kept.rs"), "").unwrap();
         let mut l = Layout::default();

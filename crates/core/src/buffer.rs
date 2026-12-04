@@ -3,7 +3,7 @@
 //! agent changes can be reviewed against a baseline (see `review`).
 //!
 //! Offsets are UTF-8 byte offsets into the text and must fall on char
-//! boundaries. Decisions: Stele `project/scroll/architecture/agent-edits-are-reviewed-proposals`.
+//! boundaries. Decisions: Stele `project/yaat/architecture/agent-edits-are-reviewed-proposals`.
 
 use std::{collections::BTreeMap, fmt, ops::Range};
 

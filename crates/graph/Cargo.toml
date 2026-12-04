@@ -1,6 +1,6 @@
 [package]
-name = "scroll-graph"
-description = "Scroll's Graphviz runner: runs `dot -Tjson` and reads boxes and edge splines back. No GPUI."
+name = "yaat-graph"
+description = "Yaat's Graphviz runner: runs `dot -Tjson` and reads boxes and edge splines back. No GPUI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,13 +1,13 @@
 ---
 name: gitea
-description: Scroll's plan lives in Gitea (phases as milestones, features as issues with a checklist of commits) and its lasting knowledge in Stele. Use when the user asks what is to be done, what's left on a feature or phase, to start, resume or finish a feature, to file a bug or debt, or to record an open question; and after a commit that ticks off a checklist item.
+description: Yaat's plan lives in Gitea (phases as milestones, features as issues with a checklist of commits) and its lasting knowledge in Stele. Use when the user asks what is to be done, what's left on a feature or phase, to start, resume or finish a feature, to file a bug or debt, or to record an open question; and after a commit that ticks off a checklist item.
 ---
 
-# Scroll's plan in Gitea
+# Yaat's plan in Gitea
 
 Temporary information (roadmap, features to build, bugs, progress) lives in Gitea
 issues and milestones on `git.formfl.be/florian/Scroll`. What stays true once the work
-is done (architecture decisions, specs, build facts) lives in Stele under `project/scroll`.
+is done (architecture decisions, specs, build facts) lives in Stele under `project/yaat`.
 Nothing about the plan is committed to the repo.
 
 | Artifact | Is | Holds |

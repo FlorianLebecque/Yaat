@@ -1,5 +1,5 @@
 //! Markdown as blocks of styled text, for one renderer shared by `.md`
-//! preview tabs and agent replies (Stele: project/scroll/architecture/
+//! preview tabs and agent replies (Stele: project/yaat/architecture/
 //! markdown-and-mermaid). Parsed by pulldown-cmark (CommonMark plus tables,
 //! strikethrough and task lists).
 //!

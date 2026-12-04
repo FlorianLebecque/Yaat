@@ -1,6 +1,6 @@
 //! The settings tab: every registered setting with a control, for the user
 //! or the project file, generated from each module's `Settings::FIELDS`
-//! (Stele: project/scroll/architecture/registries-commands-menus-settings).
+//! (Stele: project/yaat/architecture/registries-commands-menus-settings).
 //!
 //! Edits go through the file's shared buffer, so an open JSON tab follows,
 //! and keep the file's comments and layout. `"[language]"` sections are
@@ -12,11 +12,11 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, FontWeight, ScrollEvent,
     Subscription, Window, div, prelude::*, px,
 };
-use scroll_core::{
+use yaat_core::{
     buffer::Author,
     settings::{Field, Kind, Source, remove_value, set_value},
 };
-use scroll_ui::{
+use yaat_ui::{
     Theme,
     components::ScrollArea,
     motion,

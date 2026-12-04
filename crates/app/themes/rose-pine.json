@@ -1,4 +1,4 @@
-// Rose Pine for Scroll: dark = Rose Pine (main), light = Rose Pine Dawn.
+// Rose Pine for Yaat: dark = Rose Pine (main), light = Rose Pine Dawn.
 // Palette: https://github.com/rose-pine/palette (dist/css/rose-pine.css) and
 // https://github.com/rose-pine/neovim (lua/rose-pine/palette.lua: _nc, Dawn text #464261)
 // Syntax mapping: https://github.com/rose-pine/neovim (lua/rose-pine.lua); accent = rose, the

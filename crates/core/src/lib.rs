@@ -1,4 +1,4 @@
-//! Scroll's editor model. Nothing in this crate depends on GPUI.
+//! Yaat's editor model. Nothing in this crate depends on GPUI.
 
 pub mod buffer;
 pub mod editing;

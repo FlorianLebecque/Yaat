@@ -1,4 +1,4 @@
-//! Scroll's LikeC4 pipeline (Stele: project/scroll/architecture/c4-diagrams):
+//! Yaat's LikeC4 pipeline (Stele: project/yaat/architecture/c4-diagrams):
 //! parse `.c4` files, compute views, lay them out with Graphviz. No GPUI.
 
 pub mod layout;
@@ -89,7 +89,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("scroll-c4-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yaat-c4-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

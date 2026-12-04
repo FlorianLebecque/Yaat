@@ -1,6 +1,6 @@
 [package]
-name = "scroll-ui"
-description = "Scroll's design tokens, theme, components and motion helpers."
+name = "yaat-ui"
+description = "Yaat's design tokens, theme, components and motion helpers."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use scroll_core::buffer::{Author, Buffer, EditError};
+use yaat_core::buffer::{Author, Buffer, EditError};
 
 pub struct FileBuffer {
     pub path: PathBuf,

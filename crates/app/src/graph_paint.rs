@@ -1,5 +1,5 @@
 //! How every graph edge is painted (Mermaid flowcharts, the C4 tab, the agent
-//! graph): a `scroll-graph` spline and its arrowhead. `at` maps a diagram
+//! graph): a `yaat-graph` spline and its arrowhead. `at` maps a diagram
 //! point to the window, so each caller keeps its own origin and camera.
 
 use gpui::{Hsla, PathBuilder, Pixels, Point, Window, px};

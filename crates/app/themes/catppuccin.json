@@ -1,4 +1,4 @@
-// Catppuccin for Scroll: dark = Mocha, light = Latte.
+// Catppuccin for Yaat: dark = Mocha, light = Latte.
 // Palette and ANSI colours: https://github.com/catppuccin/palette (palette.json, ansiColors)
 // Syntax mapping: https://github.com/catppuccin/nvim (lua/catppuccin/groups/syntax.lua, treesitter.lua)
 // Catppuccin is MIT licensed, Copyright (c) 2021 Catppuccin. https://catppuccin.com

@@ -13,8 +13,8 @@ use std::{collections::HashMap, time::Instant};
 use gpui::{
     App, BorrowAppContext as _, Context, Global, Window, WindowAppearance, WindowBackgroundAppearance, WindowId,
 };
-use scroll_core::settings::{Field, Kind, Settings, Source, set_value};
-use scroll_ui::{Theme, motion};
+use yaat_core::settings::{Field, Kind, Settings, Source, set_value};
+use yaat_ui::{Theme, motion};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -89,7 +89,7 @@ const MODE_FIELD: Field = Field {
 };
 const THEME_TITLE: &str = "Theme";
 const THEME_HELP: &str =
-    "Solid, Glass, a shipped theme (Nord, Dracula, …), or a theme file in ~/.config/scroll/themes (View › New Theme…).";
+    "Solid, Glass, a shipped theme (Nord, Dracula, …), or a theme file in ~/.config/yaat/themes (View › New Theme…).";
 
 impl Settings for AppearanceSettings {
     const NAMESPACE: &'static str = NAMESPACE;

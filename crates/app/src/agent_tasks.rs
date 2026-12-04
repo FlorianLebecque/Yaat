@@ -2,7 +2,7 @@
 //! tab tracks them from Claude Code's `task_*` events, and which of them the
 //! agent graph stacks into one "N done" card. No GPUI.
 
-use scroll_agent::{TaskFinished, TaskInfo, TaskProgress, TaskStarted};
+use yaat_agent::{TaskFinished, TaskInfo, TaskProgress, TaskStarted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TaskStatus {

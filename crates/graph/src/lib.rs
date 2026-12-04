@@ -1,4 +1,4 @@
-//! Graphviz for Scroll's diagrams (C4 views, Mermaid flowcharts, the agent
+//! Graphviz for Yaat's diagrams (C4 views, Mermaid flowcharts, the agent
 //! graph): runs `dot -Tjson` on a DOT source and reads back what it placed,
 //! by object name and edge id. Coordinates come back in points, origin top
 //! left, y down. No GPUI.
