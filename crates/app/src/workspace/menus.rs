@@ -51,6 +51,8 @@ pub enum MenuTarget {
     /// A file's text, in the tab shown.
     Editor(TabId),
     Entry { path: PathBuf, is_dir: bool },
+    /// Selectable text (an agent transcript, a Markdown preview), in the tab shown.
+    Text(TabId),
 }
 
 impl MenuTarget {
@@ -61,6 +63,7 @@ impl MenuTarget {
             MenuTarget::Strip(_) => "pane.strip",
             MenuTarget::Editor(_) => "editor",
             MenuTarget::Entry { .. } => "file_tree.entry",
+            MenuTarget::Text(_) => "text",
         }
     }
 }

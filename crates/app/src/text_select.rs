@@ -13,12 +13,14 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, EntityId, FocusHandle, GlobalElementId,
+    AnyElement, App, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Element, ElementId, EntityId, FocusHandle, GlobalElementId,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, SharedString, Styled, StyledText, TextLayout, Window, WrappedLineLayout, canvas,
     fill, point, px, size,
 };
-use scroll_core::text_select::{Break, Piece, PieceId, Pos, Row, Selection, Unit, extend, row_spans, unit_at};
+use scroll_core::text_select::{
+    Break, Piece, PieceId, Pos, Row, Selection, Unit, copy_text, extend, row_spans, select_all, unit_at,
+};
 use scroll_ui::{
     Theme,
     components::ScrollArea,
@@ -27,8 +29,49 @@ use scroll_ui::{
 
 use crate::{
     editor::{EditorSettings, motion_scale},
-    registry,
+    registry::{self, Module, Registry},
 };
+
+/// The GPUI key context of selectable text that has the focus.
+const KEY_CONTEXT: &str = "TextSelect";
+
+pub struct TextSelectModule;
+
+impl Module for TextSelectModule {
+    fn register(&self, r: &mut Registry) {
+        // On the text right-clicked, else the selectable text last pressed
+        // (the keys reach these only while it has the focus).
+        r.command("text.copy", "Copy", |w, _, cx| {
+            if let Some(s) = w.text_target(cx) {
+                s.copy(cx);
+            }
+        })
+        .key("ctrl-c")
+        .key_context(KEY_CONTEXT)
+        .when("text.selection");
+        r.command("text.select_all", "Select All", |w, window, cx| {
+            if let Some(s) = w.text_target(cx) {
+                s.select_all(window, cx);
+            }
+        })
+        .key("ctrl-a")
+        .key_context(KEY_CONTEXT)
+        .when("text.selectable");
+        r.menu_command("text", "text.copy").group("1_copy").order(0);
+        r.menu_command("text", "text.select_all").group("1_copy").order(1);
+    }
+}
+
+/// The selectable text pressed last: what Copy and Select All act on.
+#[derive(Default)]
+struct Active(Option<std::rc::Weak<RefCell<TextSelect>>>);
+
+impl gpui::Global for Active {}
+
+/// The selectable text pressed last, if its view is still there.
+pub fn active(cx: &App) -> Option<Selectable> {
+    cx.try_global::<Active>()?.0.as_ref()?.upgrade().map(Selectable)
+}
 
 /// A view's selectable text: the selection, and the pieces drawn last frame.
 /// Shared by the view and the elements it draws.
@@ -53,6 +96,8 @@ pub struct TextSelect {
     area: Bounds<Pixels>,
     /// The last frame the view scrolled for a drag past its edge.
     edge_frame: Option<Instant>,
+    /// The view that draws it, to redraw when it changes.
+    view: Option<EntityId>,
 }
 
 /// Dragging past the top or bottom scrolls this many pixels a second for
@@ -81,7 +126,44 @@ impl Selectable {
             pointer: Point::default(),
             area: Bounds::default(),
             edge_frame: None,
+            view: None,
         })))
+    }
+
+    /// The focus it takes once something is selected; track it, with
+    /// `key_context`, on the element around the text.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.0.borrow().focus.clone()
+    }
+
+    pub fn key_context(&self) -> &'static str {
+        KEY_CONTEXT
+    }
+
+    /// The view that draws it.
+    pub fn view(&self) -> Option<EntityId> {
+        self.0.borrow().view
+    }
+
+    /// Puts the selection, as plain text, on the clipboard.
+    pub fn copy(&self, cx: &mut App) {
+        let s = self.0.borrow();
+        let Some(sel) = s.selection.filter(|s| !s.is_empty()) else { return };
+        let text = copy_text(&s.pieces(), &sel);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    /// Selects every piece drawn, and takes the focus.
+    pub fn select_all(&self, window: &mut Window, cx: &mut App) {
+        let (focus, view) = {
+            let mut s = self.0.borrow_mut();
+            s.selection = select_all(&s.pieces());
+            (s.focus.clone(), s.view)
+        };
+        window.focus(&focus, cx);
+        if let Some(view) = view {
+            cx.notify(view);
+        }
     }
 
     /// While a drag is held past the area's top or bottom, scrolls `scroll`
@@ -169,6 +251,7 @@ impl Selectable {
     /// it in the area, absolutely placed). Presses inside start selections;
     /// drags go on anywhere in the window. `view` is notified as it changes.
     pub fn mouse_layer(&self, view: EntityId) -> impl IntoElement {
+        self.0.borrow_mut().view = Some(view);
         let this = self.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -176,10 +259,20 @@ impl Selectable {
                 this.0.borrow_mut().area = bounds;
                 let (down, moved, up) = (this.clone(), this.clone(), this);
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hitbox.is_hovered(window) {
-                        down.press(e.position, e.click_count, e.modifiers.shift);
-                        cx.notify(view);
+                    if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                        return;
                     }
+                    cx.set_global(Active(Some(Rc::downgrade(&down.0))));
+                    match e.button {
+                        MouseButton::Left => down.press(e.position, e.click_count, e.modifiers.shift),
+                        // A right click keeps the selection, for the context menu's Copy.
+                        MouseButton::Right => {
+                            let focus = down.focus_handle();
+                            window.focus(&focus, cx);
+                        }
+                        _ => return,
+                    }
+                    cx.notify(view);
                 });
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                     if phase != DispatchPhase::Bubble || moved.0.borrow().drag.is_none() {
@@ -251,6 +344,13 @@ impl Selectable {
 }
 
 impl TextSelect {
+    /// The pieces drawn, in document order.
+    fn pieces(&self) -> Vec<Piece<SharedString>> {
+        let mut out: Vec<_> = self.pieces.iter().map(|d| d.piece.clone()).collect();
+        out.sort_by_key(|p| p.id);
+        out
+    }
+
     /// The position under `p` (window coordinates), as last drawn: in the
     /// piece whose rows span its height (the nearest sideways); between
     /// pieces, the start of the next one down; past them all, the end.
