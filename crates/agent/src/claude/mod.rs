@@ -58,7 +58,18 @@ impl ClaudeConfig {
         }
     }
 
-    fn args(&self) -> Vec<String> {
+    /// Whether this `claude` routes aliased tool calls; asked once per session
+    /// (`--version` takes milliseconds). Unknown counts as no.
+    fn has_tool_aliases(&self) -> bool {
+        Command::new(&self.program)
+            .arg("--version")
+            .output()
+            .ok()
+            .and_then(|o| tools::parse_version(&String::from_utf8_lossy(&o.stdout)))
+            .is_some_and(|v| v >= tools::ALIASES_SINCE)
+    }
+
+    fn args(&self, aliases: bool) -> Vec<String> {
         let mcp = json!({ "mcpServers": { (tools::SERVER): { "type": "sdk", "name": tools::SERVER } } });
         let mut a: Vec<String> = [
             "-p",
@@ -72,7 +83,8 @@ impl ClaudeConfig {
         .map(String::from)
         .into();
         a.extend(["--mcp-config".into(), mcp.to_string()]);
-        a.extend(["--disallowedTools".into(), tools::DISALLOWED.into()]);
+        let disallowed = if aliases { tools::DISALLOWED } else { tools::DISALLOWED_WITHOUT_ALIASES };
+        a.extend(["--disallowedTools".into(), disallowed.into()]);
         a.extend(["--allowedTools".into(), tools::ALLOWED.into()]);
         if let Some(m) = &self.model {
             a.extend(["--model".into(), m.clone()]);
@@ -139,8 +151,9 @@ impl ClaudeSession {
     /// Starts `claude` and returns the session and its event stream. The
     /// stream ends after `AgentEvent::Exited`.
     pub fn spawn(config: ClaudeConfig) -> anyhow::Result<(Self, Receiver<AgentEvent>)> {
+        let aliases = config.has_tool_aliases();
         let mut child = Command::new(&config.program)
-            .args(config.args())
+            .args(config.args(aliases))
             .current_dir(&config.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -162,7 +175,11 @@ impl ClaudeSession {
             }),
         };
 
-        session.request(Pending::Init, json!({ "subtype": "initialize", "sdkMcpServers": [tools::SERVER] }))?;
+        let mut init = json!({ "subtype": "initialize", "sdkMcpServers": [tools::SERVER] });
+        if aliases {
+            init["toolAliases"] = tools::ALIASES.iter().map(|(from, to)| (from.to_string(), json!(to))).collect();
+        }
+        session.request(Pending::Init, init)?;
         // The effort comes from flags and several settings files; ask which won.
         session.request(Pending::Settings, json!({ "subtype": "get_settings" }))?;
 

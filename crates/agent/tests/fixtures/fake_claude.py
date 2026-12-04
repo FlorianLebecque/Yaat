@@ -39,12 +39,17 @@ def control(req_id, request):
             return m["response"]
 
 args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.311 (Claude Code)")
+    sys.exit(0)
 assert "--permission-prompt-tool" in args and args[args.index("--permission-prompt-tool") + 1] == "stdio", args
-assert "Edit,MultiEdit,Write,NotebookEdit" in args, args
+# Edit and Write stay on: their calls are aliased to Yaat's tools.
+assert args[args.index("--disallowedTools") + 1] == "MultiEdit,NotebookEdit", args
 assert args[args.index("--effort") + 1] == "high", args
 
 init = read()
 assert init["request"]["subtype"] == "initialize" and init["request"]["sdkMcpServers"] == ["yaat"], init
+assert init["request"]["toolAliases"] == {"Edit": "mcp__yaat__edit_file", "Write": "mcp__yaat__write_file"}, init
 out({"type": "control_response", "response": {"subtype": "success", "request_id": init["request_id"], "response": {}}})
 
 user = read()

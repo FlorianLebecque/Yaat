@@ -12,8 +12,24 @@ use crate::FileEdit;
 pub(crate) const SERVER: &str = "yaat";
 /// Tool names as Claude sees them, pre-allowed so they never prompt.
 pub(crate) const ALLOWED: &str = "mcp__yaat__edit_file,mcp__yaat__write_file";
-/// Built-ins replaced by the tools above.
-pub(crate) const DISALLOWED: &str = "Edit,MultiEdit,Write,NotebookEdit";
+/// Built-ins whose calls go to the tools above, by `initialize`'s
+/// `toolAliases`: the model (and every subagent) keeps the Edit and Write it
+/// knows, with their full schemas, and Yaat still makes every write. They take
+/// the same arguments. Without the aliases, the MCP tools sit deferred behind
+/// ToolSearch and subagents call the disabled built-ins first.
+pub(crate) const ALIASES: [(&str, &str); 2] = [("Edit", "mcp__yaat__edit_file"), ("Write", "mcp__yaat__write_file")];
+/// Built-ins that write files with other arguments: always off.
+pub(crate) const DISALLOWED: &str = "MultiEdit,NotebookEdit";
+/// Off too when the CLI cannot alias them, so no write bypasses Yaat.
+pub(crate) const DISALLOWED_WITHOUT_ALIASES: &str = "Edit,MultiEdit,Write,NotebookEdit";
+/// The first Claude Code version checked to route aliased calls (2.1.311).
+pub(crate) const ALIASES_SINCE: (u32, u32, u32) = (2, 1, 311);
+
+/// `claude --version` prints `2.1.311 (Claude Code)`.
+pub(crate) fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+    let mut n = s.split_whitespace().next()?.split('.').map(|p| p.parse::<u32>().ok());
+    Some((n.next()??, n.next()??, n.next()??))
+}
 
 pub(crate) struct Tools {
     pub cwd: PathBuf,
@@ -133,6 +149,15 @@ fn definitions() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_gate_the_aliases() {
+        assert_eq!(parse_version("2.1.311 (Claude Code)\n"), Some((2, 1, 311)));
+        assert!(parse_version("2.1.327 (Claude Code)").unwrap() >= ALIASES_SINCE);
+        assert!(parse_version("2.1.99 (Claude Code)").unwrap() < ALIASES_SINCE);
+        assert_eq!(parse_version("claude: command not found"), None);
+        assert_eq!(parse_version(""), None);
+    }
 
     fn call(tools: &Tools, name: &str, args: Value) -> (Value, Option<FileEdit>) {
         tools.handle(&json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call",
