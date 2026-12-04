@@ -332,6 +332,8 @@ pub struct Block {
     /// The lines after it up to its end; a last line that only closes it
     /// (`}`, `</div>`, `else:` of the next branch) stays visible too.
     pub hidden: Range<usize>,
+    /// Its last line: the closing one, or the last of `hidden`.
+    pub last: usize,
     /// Bytes of leading whitespace on `line`.
     pub indent: usize,
 }
@@ -360,7 +362,7 @@ pub fn blocks(language: Language, source: &str) -> Option<Vec<Block>> {
             if !hidden.is_empty() && slot.as_ref().is_none_or(|b| hidden.end < b.hidden.end) {
                 let line = lines[start.row];
                 let indent = line.len() - line.trim_start().len();
-                *slot = Some(Block { line: start.row, hidden, indent });
+                *slot = Some(Block { line: start.row, hidden, last, indent });
             }
         }
         descended = last > start.row && cursor.goto_first_child();

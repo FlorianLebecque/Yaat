@@ -26,7 +26,7 @@ use yaat_core::{
     editing::{Delete, EditState, Motion, Selection},
     fresh::Fresh,
     review::Hunk,
-    syntax::{self, Kind, Language, LineSpans},
+    syntax::{self, Block, Kind, Language, LineSpans},
 };
 use yaat_ui::{
     Theme,
@@ -92,6 +92,19 @@ pub struct EditorSettings {
     pub motion: f32,
     /// The band behind each line holding a caret.
     pub line_highlight: LineHighlight,
+    /// Vertical guides down each block of code.
+    pub guides: Guides,
+}
+
+/// Which blocks `editor.guides` draws a guide down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Guides {
+    None,
+    /// Only the block around the caret.
+    Active,
+    #[default]
+    All,
 }
 
 /// Where `editor.line_highlight` draws the caret line's band.
@@ -112,7 +125,7 @@ pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All }
+        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All }
     }
 }
 
@@ -152,6 +165,12 @@ impl yaat_core::settings::Settings for EditorSettings {
                 title: "Caret line",
                 help: "The band behind each line holding a caret: across the line numbers, the text, both, or none.",
                 kind: Kind::Choice(&["all", "line", "gutter", "none"]),
+            },
+            Field {
+                key: "guides",
+                title: "Block guides",
+                help: "A line down each block of code, from where it opens to where it closes; the one around the caret in the accent.",
+                kind: Kind::Choice(&["all", "active", "none"]),
             },
         ]
     };
@@ -422,6 +441,8 @@ pub struct Editor {
     hunks: Vec<Hunk>,
     /// Colored spans per line; empty until the background parse lands.
     spans: Vec<LineSpans>,
+    /// Blocks of code by opening line, from the same parse as `spans`.
+    blocks: Vec<Block>,
     /// The buffer version the spans were parsed from.
     parsed_version: Option<u64>,
     scroll: SmoothScroll,
@@ -531,6 +552,7 @@ impl Editor {
             font_size: defaults.font_size,
             hunks: Vec::new(),
             spans: Vec::new(),
+            blocks: Vec::new(),
             parsed_version: None,
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
             hscroll: SmoothScroll::free(defaults.font_size),
@@ -784,16 +806,18 @@ impl Editor {
             if let Some(language) = Language::for_path(&file.path) {
                 // Parse off the main thread; old colors stay until it lands.
                 cx.spawn(async move |this, cx| {
-                    let spans = cx.background_executor().spawn(async move { syntax::highlight(language, &text) }).await;
-                    if let Some(spans) = spans {
-                        this.update(cx, |this, cx| {
-                            if this.parsed_version == Some(version) {
-                                this.spans = spans;
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                    }
+                    let (spans, blocks) = cx
+                        .background_executor()
+                        .spawn(async move { (syntax::highlight(language, &text), syntax::blocks(language, &text)) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if this.parsed_version == Some(version) {
+                            this.spans = spans.unwrap_or(std::mem::take(&mut this.spans));
+                            this.blocks = blocks.unwrap_or(std::mem::take(&mut this.blocks));
+                            cx.notify();
+                        }
+                    })
+                    .ok();
                 })
                 .detach();
             }
@@ -1492,6 +1516,12 @@ impl Render for Editor {
         band_ys.sort_by_key(|(row, _)| *row);
         band_ys.dedup_by_key(|(row, _)| *row);
         let band_bg = Hsla { a: if focused { 0.06 } else { 0.03 }, ..t.text };
+        // Block guides: the innermost block around the main caret is active.
+        let caret_line = b.line_of(self.edit.primary().head);
+        let active_block = self.blocks.iter().filter(|k| (k.line..=k.last).contains(&caret_line)).max_by_key(|k| k.line).map(|k| k.line);
+        let guides = if self.mode == Mode::File { settings.guides } else { Guides::None };
+        let space_w = self.shape(&" ".into(), window).width.as_f32();
+        let (guide_color, active_guide_color) = (Hsla { a: 0.16, ..t.text }, Hsla { a: 0.6, ..t.accent });
 
         // Per visible line: selected byte spans (and whether the selection
         // runs past the line's end) and text fading in.
@@ -1597,6 +1627,21 @@ impl Render for Editor {
                         let past_w = self.font_size * 0.3;
                         // A line with problems: its number in the worst one's colour, each underlined.
                         let line_problems = problems.get(ix).filter(|_| whole);
+                        // Guides of the blocks this line is inside, through its indentation only.
+                        let lead = full.len() - full.trim_start().len();
+                        let blank = lead == full.len();
+                        let guide_divs = self
+                            .blocks
+                            .iter()
+                            .take_while(|k| k.line < line_ix)
+                            .filter(|k| k.hidden.contains(&line_ix) && (blank || lead > k.indent) && whole)
+                            .filter(|k| guides == Guides::All || (guides == Guides::Active && Some(k.line) == active_block))
+                            .map(|k| {
+                                let gx = if blank { k.indent as f32 * space_w } else { x(k.indent) };
+                                let color = if Some(k.line) == active_block { active_guide_color } else { guide_color };
+                                div().absolute().top(px(0.)).bottom(px(0.)).left(px(gx)).w(px(1.)).bg(color)
+                            })
+                            .collect::<Vec<_>>();
                         let underlines = line_problems.into_iter().flat_map(|(_, all)| all).map(|(r, s)| {
                             let (left, right) = (x(r.start), x(r.end));
                             div()
@@ -1630,6 +1675,7 @@ impl Render for Editor {
                                         let right = right.max(left) + if past { past_w } else { 0. };
                                         div().absolute().top(px(0.)).bottom(px(0.)).left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
+                                    .children(guide_divs)
                                     .children(underlines)
                                     .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
                             ))
