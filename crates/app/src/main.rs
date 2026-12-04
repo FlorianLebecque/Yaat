@@ -16,6 +16,7 @@ mod settings_view;
 mod markdown;
 mod markdown_view;
 mod terminal_view;
+mod terminals_view;
 mod text_select;
 mod themes;
 mod mermaid;
