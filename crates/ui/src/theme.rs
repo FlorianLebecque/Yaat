@@ -49,6 +49,10 @@ pub struct Theme {
     pub origin: Origins,
 }
 
+/// The built-in styles' typefaces.
+const FONT_UI: &str = "Inter";
+const FONT_CODE: &str = "JetBrains Mono";
+
 /// The design language: how surfaces are shaped, separated and raised,
 /// apart from their colours. Views read sizes from here, not from consts, so
 /// a theme can change them.
@@ -90,8 +94,8 @@ impl Style {
             small_radius: 4.,
             row_h: 26.,
             depth: true,
-            font_ui: fonts::UI,
-            font_code: fonts::CODE,
+            font_ui: FONT_UI,
+            font_code: FONT_CODE,
         }
     }
 
@@ -107,8 +111,8 @@ impl Style {
             small_radius: 3.,
             row_h: 24.,
             depth: false,
-            font_ui: fonts::UI,
-            font_code: fonts::CODE,
+            font_ui: FONT_UI,
+            font_code: FONT_CODE,
         }
     }
 
@@ -417,27 +421,15 @@ impl Theme {
 /// The theme in use, for views to read as they render.
 impl gpui::Global for Theme {}
 
-/// Sizes no theme changes. Those a theme does (panel gap, radii, row height)
-/// are in `Style`; the consts for them here are Glass's, kept until every view
-/// reads `Theme::style`.
+/// Sizes no theme changes. Those a theme does (panel gap, radii, row height,
+/// typefaces) are in `Style`, read through `Theme::style`.
 pub mod metrics {
+    /// Padding inside a panel.
     pub const GAP: f32 = 10.;
-    /// Between panels, and between panels and the window edge: tighter than
-    /// `GAP` (padding inside a panel), still wide enough to grab a resize handle.
-    pub const PANEL_GAP: f32 = 6.;
-    pub const PANEL_RADIUS: f32 = 14.;
-    pub const ROW_INSET: f32 = 4.;
-    pub const ROW_RADIUS: f32 = PANEL_RADIUS - ROW_INSET;
-    /// List rows and the headers above them.
-    pub const ROW_H: f32 = 26.;
     /// A square icon button: the activity bar's.
     pub const ICON_BUTTON: f32 = 32.;
-    /// An icon button inside a row, inset from its edges.
-    pub const ICON_BUTTON_SMALL: f32 = ROW_H - ROW_INSET;
     /// Icons fill this share of their button.
     pub const ICON_SCALE: f32 = 0.5625;
-    /// Small elements: badges, chips, tags, inline code.
-    pub const SMALL_RADIUS: f32 = 4.;
     /// Inline icons beside text.
     pub const ICON: f32 = 16.;
     /// Status dots.
@@ -447,8 +439,8 @@ pub mod metrics {
 }
 
 /// The spacing scale: every padding, margin and gap is one of these (or a
-/// sum or difference of them). `GAP`, `PANEL_GAP` and `ROW_INSET` in
-/// `metrics` are named steps of it.
+/// sum or difference of them). `metrics::GAP` and the built-in styles'
+/// panel gap and row inset are named steps of it.
 pub mod space {
     pub const S2: f32 = 2.;
     pub const S4: f32 = 4.;
@@ -460,9 +452,8 @@ pub mod space {
     pub const S24: f32 = 24.;
 }
 
+/// Type sizes; the typefaces are the theme's (`Style::font_ui`, `font_code`).
 pub mod fonts {
-    pub const UI: &str = "Inter";
-    pub const CODE: &str = "JetBrains Mono";
     /// Labels and body.
     pub const BODY: f32 = 14.;
     /// Secondary text.
