@@ -283,7 +283,12 @@ impl SettingsView {
         let write = move |v: Option<Value>| {
             let me = me.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                me.update(cx, |this, cx| this.write(ns, f.key, v.clone(), cx)).ok();
+                me.update(cx, |this, cx| {
+                    // A field being typed in shows the value too, so leaving it saves nothing over it.
+                    this.show(ns, f.key, v.clone().unwrap_or(Value::Null), cx);
+                    this.write(ns, f.key, v.clone(), cx);
+                })
+                .ok();
             }
         };
         let id = |part: &str| ElementId::Name(format!("{ns}.{}-{part}", f.key).into());
