@@ -404,6 +404,10 @@ const MODES: [&str; 3] = ["default", "auto", "plan"];
 
 /// The effort levels `alt-e` cycles through, lowest first.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORT_LABELS: [&str; 5] = ["Low", "Medium", "High", "Extra high", "Max"];
+/// One stop of the effort slider; five of them with their gaps span about two gauges.
+const EFFORT_STOP_W: f32 = 10.;
+const EFFORT_STOP_GAP: f32 = 2.;
 
 fn mode_label(mode: &str) -> String {
     match mode {
@@ -1429,12 +1433,20 @@ impl AgentView {
     /// choice is what it starts at.
     fn cycle_effort(&mut self, cx: &mut Context<Self>) {
         let at = self.effort.as_deref().and_then(|e| EFFORTS.iter().position(|x| *x == e));
-        let next = EFFORTS[at.map_or(0, |i| (i + 1) % EFFORTS.len())].to_string();
+        self.set_effort(EFFORTS[at.map_or(0, |i| (i + 1) % EFFORTS.len())], cx);
+    }
+
+    /// Before the session starts, the level is what it starts at.
+    fn set_effort(&mut self, level: &str, cx: &mut Context<Self>) {
+        // Dragging along the slider repeats the stop it is on.
+        if self.effort.as_deref() == Some(level) {
+            return;
+        }
         if let Some(s) = &self.session {
-            let _ = s.set_effort(&next);
+            let _ = s.set_effort(level);
         }
         // Shown at once; the session confirms with Effort.
-        self.effort = Some(next);
+        self.effort = Some(level.to_string());
         cx.notify();
     }
 
@@ -1731,20 +1743,31 @@ impl AgentView {
             .text_color(if self.mode.as_deref() == Some("default") { t.text_muted } else { t.text })
             .child(self.mode.as_deref().map_or_else(|| "Claude's default".into(), mode_label))
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
+        // A slider of the five levels: filled up to the one in use; click or drag along it.
+        let at = self.effort.as_deref().and_then(|e| EFFORTS.iter().position(|x| *x == e));
+        let stops = EFFORTS.iter().enumerate().map(|(i, level)| {
+            let fill = if at.is_some_and(|a| i <= a) { t.accent } else { t.card };
+            div()
+                .id(("effort-stop", i))
+                .py(px(space::S4))
+                .cursor_pointer()
+                .child(div().w(px(EFFORT_STOP_W)).h(px(GAUGE_H)).rounded_full().bg(fill))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| this.set_effort(level, cx)))
+                .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
+                    if e.pressed_button == Some(gpui::MouseButton::Left) {
+                        this.set_effort(level, cx);
+                    }
+                }))
+        });
         let effort = div()
             .id("thinking-effort")
-            .px(px(space::S6))
-            .rounded(px(t.style.small_radius))
-            .cursor_pointer()
-            .bg(t.card)
-            .hover(|d| d.bg(t.card_hover))
-            .text_color(t.text_muted)
-            .child(match self.effort.as_deref() {
-                Some("xhigh") => "Effort XHigh".to_string(),
-                Some(e) if !e.is_empty() => format!("Effort {}{}", e[..1].to_uppercase(), &e[1..]),
-                _ => "Effort".to_string(),
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.cycle_effort(cx)));
+            .flex()
+            .items_center()
+            .gap(px(space::S4))
+            .child(div().text_color(t.text_faint).child("Effort"))
+            .child(div().flex().items_center().gap(px(EFFORT_STOP_GAP)).children(stops))
+            // Unknown until the session starts and reports the level its settings chose.
+            .child(div().text_color(t.text_muted).child(at.map_or("Default", |a| EFFORT_LABELS[a])));
         // "Agents · 1/3 running": subagents and background commands, each opening its modal.
         let button = |id: &'static str, name: &str, commands: bool, modal: Modal| {
             let tasks = self.tasks.iter().filter(|t| t.is_command() == commands);
