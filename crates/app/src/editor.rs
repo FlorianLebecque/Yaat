@@ -315,6 +315,8 @@ enum Row {
 
 pub struct Editor {
     mode: Mode,
+    /// What an empty prompt shows.
+    placeholder: SharedString,
     buffer: Entity<FileBuffer>,
     /// Lines as the buffer splits them (on `\n`), without line breaks.
     lines: Vec<SharedString>,
@@ -388,6 +390,12 @@ impl Editor {
         editor
     }
 
+    /// A prompt's text while empty ("Ask Claude" by default).
+    pub fn with_placeholder(mut self, text: impl Into<SharedString>) -> Self {
+        self.placeholder = text.into();
+        self
+    }
+
     pub fn text(&self, cx: &App) -> String {
         self.buffer.read(cx).buffer.text()
     }
@@ -427,6 +435,7 @@ impl Editor {
         let defaults = EditorSettings::default();
         let mut editor = Self {
             mode: Mode::File,
+            placeholder: "Ask Claude".into(),
             buffer,
             lines: Vec::new(),
             rows: Vec::new(),
@@ -1393,7 +1402,7 @@ impl Render for Editor {
                                 .flex()
                                 .items_center()
                                 .text_color(t.text_faint)
-                                .child("Ask Claude")
+                                .child(self.placeholder.clone())
                                 .with_animation(
                                     "prompt-placeholder",
                                     gpui::Animation::new(motion::TEXT_IN.mul_f32(self.motion_scale.max(0.01))).with_easing(motion::standard()),
