@@ -188,7 +188,6 @@ const TITLEBAR_H: f32 = 40.;
 const TAB_STRIP_H: f32 = 38.;
 const TAB_H: f32 = 28.;
 const TAB_GAP: f32 = 2.;
-const STRIP_PAD: f32 = metrics::ROW_INSET + 1.;
 /// Tab width beyond its title: left padding, gap, close button, right padding.
 const TAB_CHROME: f32 = space::S12 + space::S6 + TAB_CLOSE + space::S6;
 /// A tab's close button.
@@ -207,11 +206,38 @@ const EDGE_HINT: f32 = 3.;
 /// How close to the window edge a dragged tab opens a hidden dock.
 const EDGE_ZONE: f32 = 44.;
 const SAVE_AFTER: Duration = Duration::from_millis(400);
-/// The activity bar's width: `PANEL_GAP`, then its buttons. `main`'s left
-/// padding is the matching gap on their right, so they sit centred.
-const ACTIVITY_W: f32 = metrics::PANEL_GAP + metrics::ICON_BUTTON;
+/// The least space around the activity bar's buttons: flush, where no panel
+/// gap pads them, they keep this much from the window edge and the hairlines.
+const ACTIVITY_PAD: f32 = space::S4;
 /// The titlebar's accent dot, centred over the activity bar.
 const DOT: f32 = 8.;
+
+/// Theme-dependent sizes of the workspace chrome, from `Theme::style`.
+trait Chrome {
+    /// A tab strip's padding before its first tab and after its last.
+    fn strip_pad(&self) -> f32;
+    /// The activity bar's padding left of its buttons: the panel gap, at
+    /// least `ACTIVITY_PAD`. On their right, `main`'s left padding (the panel
+    /// gap) plus whatever is short of the same, so the buttons sit centred.
+    fn activity_pad(&self) -> f32;
+    /// The thickness of a resize handle's grab area: the gap it fills, or,
+    /// flush, `metrics::HANDLE` centred on the hairline.
+    fn handle_w(&self) -> f32;
+}
+
+impl Chrome for Theme {
+    fn strip_pad(&self) -> f32 {
+        self.style.row_inset + 1.
+    }
+
+    fn activity_pad(&self) -> f32 {
+        self.style.panel_gap.max(ACTIVITY_PAD)
+    }
+
+    fn handle_w(&self) -> f32 {
+        if self.style.flush() { metrics::HANDLE } else { self.style.panel_gap }
+    }
+}
 
 /// What a dragged tab carries.
 #[derive(Clone)]
@@ -255,12 +281,12 @@ impl Render for TabChip {
             .px(px(space::S12))
             .flex()
             .items_center()
-            .rounded(px(metrics::ROW_RADIUS))
+            .rounded(px(t.style.row_radius))
             .bg(t.glass_raised)
             .border_1()
             .border_color(t.accent_fill_strong)
-            .shadow_lg()
-            .font_family(fonts::UI)
+            .when(t.style.depth, |d| d.shadow_lg())
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .text_color(t.text)
             .child(self.title.clone())
@@ -894,13 +920,22 @@ impl Workspace {
         const AGENTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
         let t = self.theme;
         let icons = [("activity-files", FILES, TabKind::FileTree), ("activity-agents", AGENTS, TabKind::Agents)];
-        div().w(px(ACTIVITY_W)).pl(px(metrics::PANEL_GAP)).flex_none().flex().flex_col().gap(px(metrics::ROW_INSET)).children(
-            icons.into_iter().map(|(id, icon, kind)| {
+        let (gap, pad) = (t.style.panel_gap, t.activity_pad());
+        div()
+            .pl(px(pad))
+            .pr(px(pad - gap))
+            .pt(px(pad - gap))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(t.style.row_inset))
+            // Flush, a hairline parts the bar from the panels.
+            .when(t.style.flush(), |d| d.border_r_1().border_color(t.hairline))
+            .children(icons.into_iter().map(|(id, icon, kind)| {
                 let lit = self.layout.find_tab(&kind).is_some_and(|tab| self.shown_in_left_dock(tab));
                 icon_button(&t, id, icon, metrics::ICON_BUTTON, lit)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_view(kind.clone(), cx)))
-            }),
-        )
+            }))
     }
 
     /// Ctrl Shift `: a new shell, as a tab in the bottom dock.
@@ -1131,7 +1166,7 @@ impl Workspace {
 
     /// Where each tab of a pane sits in its strip: (tab, x, width).
     fn tab_slots(&self, layout: &Layout, pane: PaneId, window: &Window) -> Vec<(TabId, f32, f32)> {
-        let mut x = STRIP_PAD;
+        let mut x = self.theme.strip_pad();
         layout.panes[&pane]
             .tabs
             .iter()
@@ -1139,7 +1174,7 @@ impl Workspace {
                 let title = self.tab_title(tab, &layout.tabs[&tab]);
                 let run = TextRun {
                     len: title.len(),
-                    font: font(fonts::UI),
+                    font: font(self.theme.style.font_ui),
                     color: self.theme.text,
                     background_color: None,
                     underline: None,
@@ -1162,7 +1197,7 @@ impl Workspace {
     /// against the committed layout, never the preview, so a preview can't
     /// move the target out from under the pointer.
     fn committed_rects(&self, main: Rect) -> (Vec<(DockSide, Rect)>, Rect) {
-        let (gap, l) = (metrics::PANEL_GAP, &self.layout);
+        let (gap, l) = (self.theme.style.panel_gap, &self.layout);
         let inner = Rect { x: main.x + gap, y: main.y, w: main.w - 2. * gap, h: main.h - gap };
         let mut center = inner;
         let mut docks = Vec::new();
@@ -1304,7 +1339,8 @@ impl Workspace {
 
     /// Where the ghost goes for a target, in window pixels.
     fn ghost_rect(&self, target: Target, window: &Window) -> Option<Rect> {
-        let (gap, half) = (metrics::PANEL_GAP, metrics::PANEL_GAP / 2.);
+        let gap = self.theme.style.panel_gap;
+        let half = gap / 2.;
         let main = self.main_px;
         let (_, center) = self.committed_rects(main);
         // A pane's island, without the gaps around it.
@@ -1337,7 +1373,7 @@ impl Workspace {
                 let slots = self.tab_slots(&self.layout, pane, window);
                 let x = match slots.get(i) {
                     Some((_, x, _)) => x - TAB_GAP / 2.,
-                    None => slots.last().map_or(STRIP_PAD, |(_, x, w)| x + w + TAB_GAP / 2.),
+                    None => slots.last().map_or(self.theme.strip_pad(), |(_, x, w)| x + w + TAB_GAP / 2.),
                 } - self.strip_offset(pane);
                 Rect { x: r.x + x - 1., y: r.y + (TAB_STRIP_H - TAB_H) / 2., w: 2., h: TAB_H }
             }
@@ -1365,7 +1401,10 @@ impl Workspace {
         let side = event.drag(cx).0;
         let b = event.bounds;
         let p = event.event.position;
-        let (gap, half) = (metrics::PANEL_GAP, metrics::PANEL_GAP / 2.);
+        // The pointer holds the handle's centre: the middle of the gap, or,
+        // flush, the hairline.
+        let gap = self.theme.style.panel_gap;
+        let half = gap / 2.;
         let (size, max) = match side {
             DockSide::Left => ((p.x - b.left()).as_f32() - gap - half, b.size.width.as_f32() * 0.6),
             DockSide::Right => ((b.right() - p.x).as_f32() - gap - half, b.size.width.as_f32() * 0.6),
@@ -1409,7 +1448,7 @@ impl Workspace {
     /// How far a strip can scroll: its tabs' width past its visible width.
     fn strip_max(&self, layout: &Layout, pane: PaneId, window: &Window) -> f32 {
         let width = self.strip_widths.borrow().get(&pane).copied().unwrap_or(f32::MAX);
-        let content = self.tab_slots(layout, pane, window).last().map_or(0., |(_, x, w)| x + w + STRIP_PAD);
+        let content = self.tab_slots(layout, pane, window).last().map_or(0., |(_, x, w)| x + w + self.theme.strip_pad());
         (content - width).max(0.)
     }
 
@@ -1563,10 +1602,11 @@ impl Workspace {
                 && let (Some(width), Some((_, x, w))) =
                     (width, slots.iter().find(|(t, _, _)| Some(*t) == active))
             {
-                if *x - STRIP_PAD < scroll.target {
-                    scroll.target = x - STRIP_PAD;
-                } else if x + w + STRIP_PAD > scroll.target + width {
-                    scroll.target = x + w + STRIP_PAD - width;
+                let pad = self.theme.strip_pad();
+                if *x - pad < scroll.target {
+                    scroll.target = x - pad;
+                } else if x + w + pad > scroll.target + width {
+                    scroll.target = x + w + pad - width;
                 }
             }
             scroll.target = scroll.target.clamp(0., max);
@@ -1702,9 +1742,11 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(metrics::PANEL_GAP + (metrics::ICON_BUTTON - DOT) / 2.))
+            .pl(px(t.activity_pad() + (metrics::ICON_BUTTON - DOT) / 2.))
             .pr(px(metrics::GAP * 1.5))
             .gap(px(metrics::GAP))
+            // Flush, a hairline parts the bar from the panels below.
+            .when(t.style.flush(), |d| d.border_b_1().border_color(t.hairline))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(div().size(px(DOT)).rounded_full().bg(t.accent))
             .child(self.render_menu_bar(cx))
@@ -1737,7 +1779,7 @@ impl Workspace {
                         .gap(px(space::S6))
                         .px(px(space::S8))
                         .h(px(TITLE_BUTTON_H))
-                        .rounded(px(metrics::ROW_RADIUS - 2.))
+                        .rounded(px((t.style.row_radius - 2.).max(0.)))
                         .cursor_pointer()
                         .hover(|d| d.bg(t.card_hover))
                         .text_size(px(fonts::SECONDARY))
@@ -1779,7 +1821,7 @@ impl Workspace {
             .gap(px(space::S6))
             .px(px(space::S8))
             .h(px(TITLE_BUTTON_H))
-            .rounded(px(metrics::ROW_RADIUS - 2.))
+            .rounded(px((t.style.row_radius - 2.).max(0.)))
             .cursor_pointer()
             .hover(|d| d.bg(t.card_hover))
             .text_size(px(fonts::SECONDARY))
@@ -1844,7 +1886,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(space::S6))
-            .rounded(px(metrics::ROW_RADIUS))
+            .rounded(px(t.style.row_radius))
             .cursor_pointer()
             .text_size(px(fonts::BODY))
             .whitespace_nowrap()
@@ -1863,7 +1905,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .relative()
-                    .rounded(px(metrics::SMALL_RADIUS))
+                    .rounded(px(t.style.small_radius))
                     .text_color(t.text_faint)
                     .hover(|d| d.bg(t.card_hover).text_color(t.text))
                     // Unsaved: a dot in the close button's place, which the
@@ -1958,7 +2000,7 @@ impl Workspace {
                     .left(px(x.value - self.strip_offset(pane_id)))
                     .w(px(w.value))
                     .h(px(TAB_H))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(if accent { t.accent_fill } else { t.card })
             }))
             .children(self.leaving_tabs.iter().filter(|l| l.pane == pane_id).map(|l| {
@@ -2007,16 +2049,20 @@ impl Workspace {
             None => div().into_any_element(),
         };
 
+        let flush = t.style.flush();
         let island = match dock {
             Some(_) => glass(&t),
             None => div()
-                .rounded(px(metrics::PANEL_RADIUS))
+                .rounded(px(t.style.panel_radius))
                 .overflow_hidden()
                 .bg(t.editor)
                 .border_1()
                 .border_color(t.hairline)
-                .shadow_md(),
+                .when(t.style.depth, |d| d.shadow_md()),
         };
+        // Flush, the hairlines between panes are drawn by `render_region`
+        // and `render_dock`, not by each pane's own border.
+        let island = if flush { island.border_0().relative().rounded(px(t.style.panel_radius)) } else { island };
         let flash = self.flash_level(Flash::Pane(pane_id)).map(|(o, v)| {
             let c = self.origin_color(o);
             gpui::Hsla { a: c.a * 0.55 * v, ..c }
@@ -2025,8 +2071,8 @@ impl Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(fonts::UI)
-            .when_some(flash, |d, c| d.border_color(c))
+            .font_family(t.style.font_ui)
+            .when_some(flash.filter(|_| !flush), |d, c| d.border_color(c))
             .when(dock.is_none(), |d| {
                 d.on_mouse_down(
                     MouseButton::Left,
@@ -2056,14 +2102,21 @@ impl Workspace {
                         )
                     })
             })
+            // Flush, a pane has no border of its own to flash: an outline
+            // just inside its edge flashes instead.
+            .when_some(flash.filter(|_| flush), |d, c| {
+                d.child(div().absolute().top_0().left_0().size_full().border_1().border_color(c))
+            })
     }
 
     /// A region: panes placed at their gliding rects, ghosts of removed panes
     /// under them, resize handles between them.
     fn render_region(&self, shown: &Layout, region: Region, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let half = metrics::PANEL_GAP / 2.;
-        // Gaps sit between panes, not at the area's outer edges.
+        let (half, flush) = (t.style.panel_gap / 2., t.style.flush());
+        // Gaps sit between panes, not at the area's outer edges. Flush, a
+        // hairline on a pane's left and top inner edges parts it from the
+        // pane before: one line per seam.
         let place = |d: Div, r: Rect| {
             let edge = 1e-3;
             d.absolute()
@@ -2075,12 +2128,17 @@ impl Workspace {
                 .when(r.x + r.w < 1. - edge, |d| d.pr(px(half)))
                 .when(r.y > edge, |d| d.pt(px(half)))
                 .when(r.y + r.h < 1. - edge, |d| d.pb(px(half)))
+                .when(flush, |d| {
+                    d.border_color(t.hairline)
+                        .when(r.x > edge, |d| d.border_l_1())
+                        .when(r.y > edge, |d| d.border_t_1())
+                })
         };
 
         let ghosts = self.ghosts.iter().map(|g| {
             place(div(), g.rect)
                 .opacity(g.opacity.value)
-                .child(div().size_full().rounded(px(metrics::PANEL_RADIUS)).bg(t.editor).border_1().border_color(t.hairline))
+                .child(div().size_full().rounded(px(t.style.panel_radius)).bg(t.editor).border_1().border_color(t.hairline))
         });
         let dock = match region {
             Region::Dock(side) => Some(side),
@@ -2106,11 +2164,14 @@ impl Workspace {
                     let row = h.axis == Axis::Row;
                     let id = ElementId::Name(format!("split-handle-{region:?}-{:?}-{}", h.path, h.index).into());
                     let value = SplitResize { region, path: h.path.clone(), index: h.index, axis: h.axis, split: h.split };
+                    // Centred on the seam: filling the gap, or, flush,
+                    // straddling the hairline.
+                    let grab = t.handle_w() / 2.;
                     let handle = self.render_handle(id, row, value).absolute();
                     let handle = if row {
-                        handle.left(relative(h.at)).ml(px(-half)).top(relative(h.split.y)).h(relative(h.split.h))
+                        handle.left(relative(h.at)).ml(px(-grab)).top(relative(h.split.y)).h(relative(h.split.h))
                     } else {
-                        handle.top(relative(h.at)).mt(px(-half)).left(relative(h.split.x)).w(relative(h.split.w))
+                        handle.top(relative(h.at)).mt(px(-grab)).left(relative(h.split.x)).w(relative(h.split.w))
                     };
                     handle.into_any_element()
                 })
@@ -2130,12 +2191,14 @@ impl Workspace {
             .children(handles)
     }
 
-    /// The gap between two islands, dragged to resize them. A faint grip
-    /// shows on hover.
+    /// The gap between two islands, dragged to resize them; flush, a
+    /// `metrics::HANDLE` wide strip the caller centres on the hairline. A
+    /// faint grip shows on hover.
     fn render_handle<T: Clone + 'static>(&self, id: ElementId, vertical_bar: bool, value: T) -> gpui::Stateful<Div> {
         let t = self.theme;
         let group: SharedString = format!("handle-{id}").into();
         let flag = self.drag.clone();
+        let w = t.handle_w();
         div()
             .id(id)
             .group(group.clone())
@@ -2145,16 +2208,17 @@ impl Workspace {
             .justify_center()
             .map(|d| {
                 if vertical_bar {
-                    d.w(px(metrics::PANEL_GAP)).h_full().cursor(CursorStyle::ResizeLeftRight)
+                    d.w(px(w)).h_full().cursor(CursorStyle::ResizeLeftRight)
                 } else {
-                    d.h(px(metrics::PANEL_GAP)).w_full().cursor(CursorStyle::ResizeUpDown)
+                    d.h(px(w)).w_full().cursor(CursorStyle::ResizeUpDown)
                 }
             })
             .child(
                 div()
                     .rounded_full()
                     .map(|d| if vertical_bar { d.w(px(GRIP_W)).h(px(GRIP_LEN)) } else { d.h(px(GRIP_W)).w(px(GRIP_LEN)) })
-                    .group_hover(group, |s| s.bg(t.hairline)),
+                    // Flush, over a hairline of the same colour it would not show.
+                    .group_hover(group, |s| s.bg(if t.style.flush() { t.text_faint } else { t.hairline })),
             )
             .on_drag(value, move |_, _, _, cx| {
                 flag.set(Some(DragKind::Resize));
@@ -2171,30 +2235,49 @@ impl Workspace {
         if !anim.mounted {
             return None;
         }
+        let t = self.theme;
+        let flush = t.style.flush();
         let dock = shown.dock(side);
         let size = dock.size;
-        let slot = size + metrics::PANEL_GAP;
+        let slot = size + t.style.panel_gap;
         let open = anim.visible;
         let (decel, accel) = (motion::emph_decel(), motion::emph_accel());
         let bottom = side == DockSide::Bottom;
         let pane = self
             .render_region(shown, Region::Dock(side), window, cx)
             .flex_none()
-            .map(|d| if bottom { d.h(px(size)).w_full() } else { d.w(px(size)).h_full() });
+            .map(|d| if bottom { d.h(px(size)).w_full() } else { d.w(px(size)).h_full() })
+            // Flush, the hairline toward the editor area.
+            .when(flush, |d| {
+                let d = d.border_color(t.hairline);
+                match side {
+                    DockSide::Left => d.border_r_1(),
+                    DockSide::Right => d.border_l_1(),
+                    DockSide::Bottom => d.border_t_1(),
+                }
+            });
         let handle = self.render_handle(
             ElementId::NamedInteger("dock-handle".into(), side as u64),
             !bottom,
             DockResize(side),
         );
+        // Flush, the handle straddles the hairline and takes no room: half of
+        // it lies over the editor area, painted after this dock as it comes
+        // later. The left dock comes before the editor area, which would
+        // cover that half, so its handle is the editor area's
+        // (`render_left_dock_handle`).
+        let grab = t.handle_w() / 2.;
         let inner = div().flex().flex_none().map(|d| match side {
+            DockSide::Left if flush => d.h_full().child(pane),
             DockSide::Left => d.h_full().child(pane).child(handle),
+            DockSide::Right if flush => d.h_full().child(handle.ml(px(-grab)).mr(px(-grab))).child(pane),
             DockSide::Right => d.h_full().child(handle).child(pane),
+            DockSide::Bottom if flush => d.w_full().flex_col().child(handle.mt(px(-grab)).mb(px(-grab))).child(pane),
             DockSide::Bottom => d.w_full().flex_col().child(handle).child(pane),
         });
         Some(
             div()
                 .flex_none()
-                .overflow_hidden()
                 .flex()
                 .map(|d| match side {
                     DockSide::Left => d.h_full(),
@@ -2209,18 +2292,36 @@ impl Workspace {
                     move |d, p| {
                         let f = if open { p } else { 1. - p };
                         let d = if bottom { d.h(px(slot * f)) } else { d.w(px(slot * f)) };
-                        d.opacity(f)
+                        // Clipped while it slides; open and flush, its
+                        // handle reaches past it over the editor area.
+                        d.opacity(f).when(!(flush && open && p > 0.99), |d| d.overflow_hidden())
                     },
                 )
                 .into_any_element(),
         )
     }
 
+    /// Flush, the left dock's resize handle: on the editor area's left edge,
+    /// straddling the dock's hairline. It follows the dock as it slides.
+    fn render_left_dock_handle(&self) -> Option<AnyElement> {
+        let t = self.theme;
+        if !t.style.flush() || !self.docks[&DockSide::Left].mounted {
+            return None;
+        }
+        let handle = self.render_handle(
+            ElementId::NamedInteger("dock-handle".into(), DockSide::Left as u64),
+            true,
+            DockResize(DockSide::Left),
+        );
+        Some(handle.absolute().top_0().left(px(-t.handle_w() / 2.)).into_any_element())
+    }
+
     /// While a tab is dragged, each hidden dock shows a faint bar at its
     /// window edge: bring the tab there to open it.
     fn render_edge_hints(&self, shown: &Layout) -> Vec<AnyElement> {
         let t = self.theme;
-        let gap = metrics::PANEL_GAP;
+        // Bottom: centred in the gap below the panels; flush, on the edge.
+        let bottom = ((t.style.panel_gap - EDGE_HINT) / 2.).max(0.);
         DockSide::ALL
             .into_iter()
             .filter(|s| !shown.dock_visible(*s) && !self.layout.dock_visible(*s))
@@ -2232,7 +2333,7 @@ impl Workspace {
                     .map(|d| match side {
                         DockSide::Left => d.left(px(EDGE_HINT)).top(relative(0.3)).bottom(relative(0.3)).w(px(EDGE_HINT)),
                         DockSide::Right => d.right(px(EDGE_HINT)).top(relative(0.3)).bottom(relative(0.3)).w(px(EDGE_HINT)),
-                        DockSide::Bottom => d.bottom(px((gap - EDGE_HINT) / 2.)).left(relative(0.35)).right(relative(0.35)).h(px(EDGE_HINT)),
+                        DockSide::Bottom => d.bottom(px(bottom)).left(relative(0.35)).right(relative(0.35)).h(px(EDGE_HINT)),
                     })
                     .with_animation(
                         ElementId::NamedInteger("edge-hint".into(), side as u64),
@@ -2263,7 +2364,7 @@ impl Workspace {
                 .top(px(r.y - main.y))
                 .w(px(r.w.max(0.)))
                 .h(px(r.h.max(0.)))
-                .rounded(px((r.w.min(r.h) / 2.).min(metrics::PANEL_RADIUS)))
+                .rounded(px((r.w.min(r.h) / 2.).min(t.style.panel_radius)))
                 .opacity(opacity)
                 .map(|d| {
                     if caret {
@@ -2370,7 +2471,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(t.backdrop)
             .text_color(t.text)
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .line_height(relative(1.4))
             .child(self.render_titlebar(cx))
             .child(div().flex_1().min_h_0().flex().child(self.render_activity_bar(cx)).child(
@@ -2380,8 +2481,8 @@ impl Render for Workspace {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .px(px(metrics::PANEL_GAP))
-                    .pb(px(metrics::PANEL_GAP))
+                    .px(px(t.style.panel_gap))
+                    .pb(px(t.style.panel_gap))
                     .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DockResize>, _, cx| {
                         this.resize_dock(event, cx)
                     }))
@@ -2396,8 +2497,10 @@ impl Render for Workspace {
                             .h_full()
                             .flex()
                             .flex_col()
+                            .relative()
                             .child(self.render_region(&shown, Region::Center, window, cx).flex_1().min_h_0())
-                            .children(self.render_dock(&shown, DockSide::Bottom, window, cx)),
+                            .children(self.render_dock(&shown, DockSide::Bottom, window, cx))
+                            .children(self.render_left_dock_handle()),
                     )
                     .children(self.render_dock(&shown, DockSide::Right, window, cx))
                     .when(dragging, |d| d.children(self.render_edge_hints(&shown)))
