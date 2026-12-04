@@ -33,7 +33,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    agent_graph, ask,
+    agent_graph,
+    agent_tasks::{self, Task, TaskStatus},
+    ask,
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
     registry::{self, Module, Registry},
@@ -448,29 +450,6 @@ enum EntryKind {
     Notice(SharedString),
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum TaskStatus {
-    Running,
-    Completed,
-    Failed,
-    Stopped,
-}
-
-/// A subagent or background command, from its `task_*` events.
-struct Task {
-    info: TaskInfo,
-    /// The tool call that started it: for a subagent, the `parent` of its messages.
-    tool_use_id: Option<String>,
-    status: TaskStatus,
-    /// What it is doing now ("Running cargo test").
-    activity: Option<String>,
-    tool_uses: Option<u64>,
-    tokens: Option<u64>,
-    summary: Option<String>,
-    /// A background command's output (its last lines), read once when it ends.
-    output: Option<String>,
-}
-
 /// What a key does in a focused AskUserQuestion card.
 #[derive(Clone, Copy)]
 enum QuestionKey {
@@ -501,13 +480,16 @@ enum Modal {
     Commands,
 }
 
-/// The agent graph's shape (each node's parent) and its layout, or why there is none.
-type GraphLayout = (Vec<Option<usize>>, Result<agent_graph::Layout, SharedString>);
+/// The agent graph's shape (each node's parent), the item of each node, and
+/// its layout, or why there is none.
+type GraphLayout = (Vec<Option<usize>>, Vec<usize>, Result<agent_graph::Layout, SharedString>);
 
-/// A background command, not a subagent.
-fn is_command(task: &Task) -> bool {
-    task.info.task_type != "local_agent"
-}
+/// The graph's item for the main agent; subagent task `i` is item `i + 1`.
+const MAIN_ITEM: usize = 0;
+/// The graph's item for the subagents done in earlier turns, stacked.
+const STACK_ITEM: usize = usize::MAX;
+/// The titles a stack's card names.
+const STACK_TITLES: usize = 3;
 
 struct Entry {
     id: u64,
@@ -540,6 +522,8 @@ pub struct AgentView {
     background: Vec<TaskInfo>,
     /// Every task of the session (subagents, background commands), in start order, kept after they end.
     tasks: Vec<Task>,
+    /// The user's prompts so far: the turn a task runs in.
+    turn: u64,
     /// The open modal.
     modal: Option<Modal>,
     /// What it shows, drilled into: a graph node, or a command's task index.
@@ -549,8 +533,8 @@ pub struct AgentView {
     modal_focus: FocusHandle,
     /// The agent graph's last layout, with the shape (each node's parent) it is for.
     graph_layout: Option<GraphLayout>,
-    /// The shape being laid out now.
-    graph_pending: Option<Vec<Option<usize>>>,
+    /// The shape being laid out now, and its items.
+    graph_pending: Option<(Vec<Option<usize>>, Vec<usize>)>,
     busy: bool,
     /// What the main thread is doing while busy: "Thinking", "Writing", "Running Bash"…
     activity: SharedString,
@@ -664,6 +648,7 @@ impl AgentView {
             asking: None,
             background: Vec::new(),
             tasks: Vec::new(),
+            turn: 0,
             modal: None,
             drill: None,
             modal_closing: false,
@@ -725,6 +710,7 @@ impl AgentView {
                                 cx.emit(AgentViewEvent::Titled(text.clone().into()));
                             }
                             this.push(None, EntryKind::User(text.into(), Vec::new()));
+                            this.turn += 1;
                         }
                         Replay::Event(e) => this.on_event(e, cx),
                     }
@@ -822,6 +808,7 @@ impl AgentView {
         match self.start(cx).and_then(|s| s.prompt(&text, &attachments)) {
             Ok(()) => {
                 self.activity = THINKING.into();
+                self.turn += 1;
                 self.set_busy(cx);
             }
             Err(e) => {
@@ -1022,7 +1009,14 @@ impl AgentView {
             cx.notify();
             return;
         }
-        self.drill = Some(agent_graph::Drill::new(modal == Modal::Graph, picked, cx.entity_id()));
+        // A stacked subagent opens through the stack's page.
+        let stacked =
+            |item: usize| item.checked_sub(1).is_some_and(|ti| agent_tasks::stacked(&self.tasks, self.turn).contains(&ti));
+        let path = match picked {
+            Some(item) if modal == Modal::Graph && stacked(item) => vec![STACK_ITEM, item],
+            picked => picked.into_iter().collect(),
+        };
+        self.drill = Some(agent_graph::Drill::new(modal == Modal::Graph, &path, cx.entity_id()));
         self.modal = Some(modal);
         self.modal_closing = false;
         // Escape closes the modal, not the turn: take focus from the prompt.
@@ -1030,21 +1024,20 @@ impl AgentView {
         cx.notify();
     }
 
-    /// Each subagent's task index, in start order: graph node `n` is
-    /// `agent_tasks()[n - 1]`; node 0 is the main agent.
+    /// Each subagent's task index, in start order.
     fn agent_tasks(&self) -> Vec<usize> {
-        (0..self.tasks.len()).filter(|&i| !is_command(&self.tasks[i])).collect()
+        (0..self.tasks.len()).filter(|&i| !self.tasks[i].is_command()).collect()
     }
 
-    /// The graph node of subagent task `task`.
+    /// The graph item of subagent task `task`.
     fn node_of(&self, task: usize) -> Option<usize> {
-        self.agent_tasks().iter().position(|&i| i == task).map(|n| n + 1)
+        self.tasks.get(task).filter(|t| !t.is_command()).map(|_| task + 1)
     }
 
     /// The task a tool-call entry started, when it is a subagent.
     fn subagent_at(&self, ix: usize) -> Option<usize> {
         self.tasks.iter().position(|t| {
-            t.info.task_type == "local_agent" && t.tool_use_id.as_ref().and_then(|id| self.tools.get(id)) == Some(&ix)
+            t.info.task_type == "local_agent" && t.started_by().and_then(|id| self.tools.get(id)) == Some(&ix)
         })
     }
 
@@ -1097,11 +1090,29 @@ impl AgentView {
     /// What a graph node did, the page it drills into: the main agent's or a
     /// subagent's transcript.
     fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
-        let task = node.checked_sub(1).and_then(|n| self.agent_tasks().get(n).map(|&i| &self.tasks[i]));
-        let parent = task.and_then(|t| t.tool_use_id.clone());
-        let shown = (0..self.entries.len()).filter(|&ix| self.entries[ix].parent == parent).collect();
+        let task = node.checked_sub(1).and_then(|ti| self.tasks.get(ti));
+        // A subagent's messages, before and after any resume; the main agent's.
+        let shown = (0..self.entries.len())
+            .filter(|&ix| match (task, &self.entries[ix].parent) {
+                (Some(t), Some(p)) => t.owns(p),
+                (None, p) => p.is_none(),
+                (Some(_), None) => false,
+            })
+            .collect();
         let body = self.render_transcript(shown, false, cx);
         self.page(ElementId::NamedInteger("graph-transcript".into(), node as u64), body)
+    }
+
+    /// The subagents done in earlier turns, the page the stack's card drills
+    /// into: their cards, newest first, each drilling into its transcript.
+    fn render_stack(&self, drill: &agent_graph::Drill) -> AnyElement {
+        let cards: Vec<AnyElement> = agent_tasks::stacked(&self.tasks, self.turn)
+            .into_iter()
+            .map(|ti| agent_graph::Node { item: ti + 1, ..self.task_node(&self.tasks[ti]) })
+            .map(|node| agent_graph::page_card(&node, drill, self.theme))
+            .collect();
+        let grid = (!cards.is_empty()).then(|| div().flex().flex_wrap().gap(px(space::S16)).children(cards).into_any_element());
+        self.page(ElementId::Name("graph-stack".into()), grid.into_iter().collect())
     }
 
     /// A background command's output, the page its row drills into.
@@ -1116,7 +1127,8 @@ impl AgentView {
         self.page(ElementId::NamedInteger("command-output".into(), ti as u64), vec![body.into_any_element()])
     }
 
-    /// The main agent (node 0), then every subagent in start order. A subagent's parent is
+    /// The main agent (node 0), the subagents done in earlier turns as one
+    /// stack, then every other subagent in start order. A subagent's parent is
     /// the subagent whose transcript holds the tool call that started it, else the main agent.
     fn graph_nodes(&self) -> Vec<agent_graph::Node> {
         use agent_graph::{Node, NodeState};
@@ -1131,23 +1143,53 @@ impl AgentView {
             stats: (self.cost_usd > 0.).then(|| format!("${:.2}", self.cost_usd).into()),
             state: if self.busy { NodeState::Running } else { NodeState::Idle },
             parent: None,
+            item: MAIN_ITEM,
+            alert: None,
+            stack: false,
+            from: None,
         }];
-        let agents = self.agent_tasks();
+        let stacked = agent_tasks::stacked(&self.tasks, self.turn);
+        if !stacked.is_empty() {
+            nodes.push(self.stack_node(&stacked));
+        }
+        let first = nodes.len();
+        let agents: Vec<usize> = self.agent_tasks().into_iter().filter(|ti| !stacked.contains(ti)).collect();
         for &ti in &agents {
             let task = &self.tasks[ti];
             let parent = task
-                .tool_use_id
-                .as_ref()
+                .started_by()
                 .and_then(|id| self.tools.get(id))
                 .and_then(|&ix| self.entries[ix].parent.as_ref())
-                .and_then(|p| agents.iter().position(|&a| self.tasks[a].tool_use_id.as_ref() == Some(p)))
-                .map_or(0, |n| n + 1);
-            nodes.push(Node { parent: Some(parent), ..self.task_node(task) });
+                .and_then(|p| agents.iter().position(|&a| self.tasks[a].owns(p)))
+                .map_or(0, |n| first + n);
+            // Resumed: back out of the stack it may have been in.
+            let from = (task.runs > 1).then_some(STACK_ITEM);
+            nodes.push(Node { parent: Some(parent), item: ti + 1, from, ..self.task_node(task) });
         }
         nodes
     }
 
-    /// A task as a node, without its parent.
+    /// The card the subagents done in earlier turns (`stacked`, newest
+    /// first) stack into: how many, the latest titles, and how many failed.
+    fn stack_node(&self, stacked: &[usize]) -> agent_graph::Node {
+        use agent_graph::NodeState;
+        let failed = agent_tasks::failed(&self.tasks, stacked);
+        let titles: Vec<&str> = stacked.iter().take(STACK_TITLES).map(|&ti| self.tasks[ti].info.description.as_str()).collect();
+        agent_graph::Node {
+            title: format!("{} done", stacked.len()).into(),
+            kind: "Earlier turns".into(),
+            detail: Some(titles.join(" · ").into()),
+            stats: None,
+            state: if failed > 0 { NodeState::Failed } else { NodeState::Done },
+            parent: Some(0),
+            item: STACK_ITEM,
+            alert: (failed > 0).then(|| format!("{failed} failed").into()),
+            stack: true,
+            from: None,
+        }
+    }
+
+    /// A task as a node, without its parent or item.
     fn task_node(&self, task: &Task) -> agent_graph::Node {
         use agent_graph::NodeState;
         let kind = match (task.info.task_type.as_str(), &task.info.subagent_type) {
@@ -1175,16 +1217,30 @@ impl AgentView {
             stats: stats.map(Into::into),
             state,
             parent: None,
+            item: MAIN_ITEM,
+            alert: None,
+            stack: false,
+            from: None,
         }
     }
 
     /// Lays the graph of shape `parents` out in the background, unless it
-    /// is laid out already or being laid out: `dot` runs once per shape.
-    fn lay_out_graph(&mut self, parents: Vec<Option<usize>>, cx: &mut Context<Self>) {
-        if self.graph_layout.as_ref().is_some_and(|(p, _)| *p == parents) || self.graph_pending.as_ref() == Some(&parents) {
+    /// is laid out already or being laid out: `dot` runs once per shape,
+    /// whichever `items` fill its places.
+    fn lay_out_graph(&mut self, parents: Vec<Option<usize>>, items: Vec<usize>, cx: &mut Context<Self>) {
+        if let Some((p, i, _)) = &mut self.graph_layout
+            && *p == parents
+        {
+            *i = items;
             return;
         }
-        self.graph_pending = Some(parents.clone());
+        if let Some((p, i)) = &mut self.graph_pending
+            && *p == parents
+        {
+            *i = items;
+            return;
+        }
+        self.graph_pending = Some((parents.clone(), items));
         let task = cx.background_executor().spawn({
             let parents = parents.clone();
             async move { agent_graph::layout(&parents) }
@@ -1192,9 +1248,10 @@ impl AgentView {
         cx.spawn(async move |this, cx| {
             let result = task.await.map_err(|e| SharedString::from(format!("The agent graph could not be laid out: {e}")));
             this.update(cx, |this, cx| {
-                if this.graph_pending.as_ref() == Some(&parents) {
-                    this.graph_pending = None;
-                    this.graph_layout = Some((parents, result));
+                if this.graph_pending.as_ref().is_some_and(|(p, _)| *p == parents)
+                    && let Some((parents, items)) = this.graph_pending.take()
+                {
+                    this.graph_layout = Some((parents, items, result));
                     cx.notify();
                 }
             })
@@ -1207,7 +1264,7 @@ impl AgentView {
     /// click drills into its output.
     fn render_commands(&self, drill: &agent_graph::Drill, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let rows = (0..self.tasks.len()).filter(|&i| is_command(&self.tasks[i])).map(|ti| {
+        let rows = (0..self.tasks.len()).filter(|&i| self.tasks[i].is_command()).map(|ti| {
             let task = &self.tasks[ti];
             let running = task.status == TaskStatus::Running;
             let state = match task.status {
@@ -1284,23 +1341,27 @@ impl AgentView {
         match which {
             Modal::Graph => {
                 let nodes = self.graph_nodes();
-                self.lay_out_graph(nodes.iter().map(|n| n.parent).collect(), cx);
+                self.lay_out_graph(nodes.iter().map(|n| n.parent).collect(), nodes.iter().map(|n| n.item).collect(), cx);
                 let (layout, note) = match &self.graph_layout {
-                    Some((_, Ok(l))) => (Some(l), None),
-                    Some((_, Err(e))) => (None, Some(e.as_ref())),
+                    Some((_, items, Ok(l))) => (Some((l, items.as_slice())), None),
+                    Some((_, _, Err(e))) => (None, Some(e.as_ref())),
                     None => (None, None),
                 };
-                let (view, leaving) = drill.step(layout, window);
+                let (view, leaving) = drill.step(layout.map(|l| (nodes.as_slice(), l)), window);
                 let pages = [Some(view), leaving]
                     .into_iter()
                     .flatten()
                     .filter_map(|v| match v {
+                        View::Item(STACK_ITEM) => Some((STACK_ITEM, self.render_stack(&drill))),
                         View::Item(node) => Some((node, self.render_node_transcript(node, cx))),
                         View::Root => None,
                     })
                     .collect();
+                // A stacked subagent is not in the graph.
                 let crumb = match view {
-                    View::Item(node) => nodes.get(node).map(|n| n.title.clone()),
+                    View::Item(item) => nodes.iter().find(|n| n.item == item).map(|n| n.title.clone()).or_else(|| {
+                        item.checked_sub(1).and_then(|ti| self.tasks.get(ti)).map(|t| t.info.description.clone().into())
+                    }),
                     View::Root => None,
                 };
                 let root = Root::Graph { nodes: &nodes, layout, note };
@@ -1492,27 +1553,13 @@ impl AgentView {
                     let _ = s.request_context_usage();
                 }
             }
+            // A finished subagent resumed (SendMessage) starts again under its task id.
             AgentEvent::TaskStarted(s) => {
-                let task = Task {
-                    tool_use_id: s.tool_use_id,
-                    status: TaskStatus::Running,
-                    activity: None,
-                    tool_uses: None,
-                    tokens: None,
-                    summary: None,
-                    output: None,
-                    info: s.task,
-                };
-                match self.tasks.iter_mut().find(|t| t.info.task_id == task.info.task_id) {
-                    Some(t) => *t = task,
-                    None => self.tasks.push(task),
-                }
+                agent_tasks::started(&mut self.tasks, s, self.turn);
             }
             AgentEvent::TaskProgress(p) => {
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == p.task_id) {
-                    t.activity = Some(p.description);
-                    t.tool_uses = p.tool_uses.or(t.tool_uses);
-                    t.tokens = p.total_tokens.or(t.tokens);
+                    t.progress(p);
                 }
             }
             AgentEvent::TaskFinished(f) => {
@@ -1520,14 +1567,9 @@ impl AgentView {
                     self.push(None, EntryKind::Notice(format!("A background task {}", f.status).into()));
                 }
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.info.task_id == f.task_id) {
-                    t.status = match f.status.as_str() {
-                        "completed" => TaskStatus::Completed,
-                        "stopped" | "killed" => TaskStatus::Stopped,
-                        _ => TaskStatus::Failed,
-                    };
-                    t.summary = f.summary;
+                    t.finish(&f);
                     // A subagent's output file is its transcript, already shown from its messages.
-                    if t.info.task_type != "local_agent" {
+                    if t.is_command() {
                         t.output = f.output_file.map(|path| match std::fs::read_to_string(&path) {
                             // The last lines: a long build log stays cheap to draw.
                             Ok(s) => {
@@ -1651,7 +1693,7 @@ impl AgentView {
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
         // "Agents · 1/3 running": subagents and background commands, each opening its modal.
         let button = |id: &'static str, name: &str, commands: bool, modal: Modal| {
-            let tasks = self.tasks.iter().filter(|t| is_command(t) == commands);
+            let tasks = self.tasks.iter().filter(|t| t.is_command() == commands);
             let (n, running) = tasks.fold((0, 0), |(n, r), t| (n + 1, r + usize::from(t.status == TaskStatus::Running)));
             div()
                 .id(id)
@@ -1669,7 +1711,7 @@ impl AgentView {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_modal(modal, None, window, cx)))
         };
         let agents = button("open-agent-graph", "Agents", false, Modal::Graph);
-        let commands = self.tasks.iter().any(is_command).then(|| button("open-commands", "Commands", true, Modal::Commands));
+        let commands = self.tasks.iter().any(Task::is_command).then(|| button("open-commands", "Commands", true, Modal::Commands));
         // Warm: the next prompt reads the conversation from the cache; cold: it pays for all of it again.
         let cache = self.last_usage.map(|u| {
             let (text, color) = match self.cache_left() {
