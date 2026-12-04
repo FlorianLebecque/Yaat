@@ -309,6 +309,8 @@ pub struct Editor {
     caret_frame: Option<Instant>,
     /// `editor.motion` at the last render, 0 under reduce-motion.
     motion_scale: f32,
+    /// What an empty prompt shows; None for fields that draw their own.
+    placeholder: Option<SharedString>,
     focus: FocusHandle,
     /// The lines area's bounds at the last paint, for mouse hit tests.
     area: Rc<Cell<Bounds<Pixels>>>,
@@ -343,7 +345,13 @@ impl Editor {
         editor.scroll.set_line_height(20.);
         editor.font_family = theme.style.font_ui.into();
         editor.font_size = fonts::BODY;
+        editor.placeholder = Some("Ask Claude".into());
         editor
+    }
+
+    /// What the prompt shows while empty; None when its field draws its own.
+    pub fn set_placeholder(&mut self, placeholder: Option<SharedString>) {
+        self.placeholder = placeholder;
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -392,6 +400,7 @@ impl Editor {
             carets: Vec::new(),
             caret_frame: None,
             motion_scale: 1.,
+            placeholder: None,
             focus: cx.focus_handle(),
             area: Rc::new(Cell::new(Bounds::default())),
             dragging: false,
@@ -932,6 +941,8 @@ impl Render for Editor {
             self.set_rows(rows, cx);
         }
         let line_h = self.line_h;
+        let empty_prompt = self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty());
+        let placeholder = self.placeholder.clone().filter(|_| empty_prompt);
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
                 self.scroll.finish();
@@ -1214,7 +1225,7 @@ impl Render for Editor {
                     )
                     // An empty prompt shows what it is for, focused or not, under
                     // the caret; it fades in as the last letter fades out.
-                    .when(self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty()), |d| {
+                    .when_some(placeholder, |d, placeholder| {
                         d.child(
                             div()
                                 .absolute()
@@ -1224,7 +1235,7 @@ impl Render for Editor {
                                 .flex()
                                 .items_center()
                                 .text_color(t.text_faint)
-                                .child("Ask Claude")
+                                .child(placeholder)
                                 .with_animation(
                                     "prompt-placeholder",
                                     gpui::Animation::new(motion::TEXT_IN.mul_f32(self.motion_scale.max(0.01))).with_easing(motion::standard()),

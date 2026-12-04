@@ -163,7 +163,12 @@ impl SettingsView {
     fn input(&mut self, ns: &'static str, key: &'static str, value: &Value, window: &Window, cx: &mut Context<Self>) -> Entity<Editor> {
         let theme = self.theme;
         let input = self.inputs.entry((ns, key)).or_insert_with(|| {
-            let editor = cx.new(|cx| Editor::new_prompt(theme, cx));
+            // The field draws its own placeholder, from the layers under it.
+            let editor = cx.new(|cx| {
+                let mut e = Editor::new_prompt(theme, cx);
+                e.set_placeholder(None);
+                e
+            });
             let sub = cx.subscribe(&editor, move |this, _, event, cx| match event {
                 EditorEvent::Submit => this.commit(ns, key, cx),
                 // Escape: back to the saved value.
