@@ -71,6 +71,9 @@ impl NodeState {
 
 /// One node: the main agent (index 0, no parent) or a subagent.
 pub struct Node {
+    /// What a click on it drills into (`View::Item`): kept while other
+    /// nodes come and go, unlike its index.
+    pub item: usize,
     pub title: SharedString,
     /// "Subagent · Explore", "Claude · opus".
     pub kind: SharedString,
@@ -91,8 +94,20 @@ pub struct Layout {
     /// One per node, same order.
     pub nodes: Vec<Rect>,
     /// One per node with a parent.
-    pub edges: Vec<EdgePath>,
+    pub edges: Vec<Edge>,
 }
+
+/// An edge from node `from` to node `to`.
+#[derive(Debug, PartialEq)]
+pub struct Edge {
+    pub from: usize,
+    pub to: usize,
+    pub path: EdgePath,
+}
+
+/// A layout, and the item of each node it placed: the nodes drawn find
+/// their cards by item, so a layout under way leaves the others in place.
+pub type Placed<'a> = (&'a Layout, &'a [usize]);
 
 /// A node's parent, when it is another node; `None` draws it as a root.
 fn parent_of(parents: &[Option<usize>], i: usize) -> Option<usize> {
@@ -124,7 +139,9 @@ pub fn read(parents: &[Option<usize>], g: &Graph) -> Layout {
         width: g.width,
         height: g.height,
         nodes: (0..parents.len()).map(|i| g.node(&format!("n{i}"), NODE_W, NODE_H).unwrap_or_default()).collect(),
-        edges: (0..parents.len()).filter(|&i| parent_of(parents, i).is_some()).filter_map(|i| g.edge(&format!("e{i}"))).collect(),
+        edges: (0..parents.len())
+            .filter_map(|i| Some(Edge { from: parent_of(parents, i)?, to: i, path: g.edge(&format!("e{i}"))? }))
+            .collect(),
     }
 }
 
@@ -174,8 +191,8 @@ struct State {
     body: Bounds<Pixels>,
     /// Where each item's card was last painted on a page, in the window.
     cards: HashMap<usize, Bounds<Pixels>>,
-    /// The graph's cards and size, from its last layout.
-    graph: Vec<Rect>,
+    /// The graph's cards by item, and its size, from its last layout.
+    graph: HashMap<usize, Rect>,
     size: (f32, f32),
     /// The graph was panned or zoomed: it stops refitting as it grows.
     steered: bool,
@@ -203,7 +220,7 @@ impl State {
     /// How `item`'s page sits in its card in `outer`, when that card is known.
     fn link(&self, outer: View, item: usize) -> Option<Link> {
         let card = match outer {
-            View::Root if self.graph_root => self.graph.get(item).copied(),
+            View::Root if self.graph_root => self.graph.get(&item).copied(),
             _ => self.cards.get(&item).map(|b| Rect {
                 x: (b.origin.x - self.body.origin.x).as_f32(),
                 y: (b.origin.y - self.body.origin.y).as_f32(),
@@ -244,7 +261,7 @@ impl Drill {
             rig: Rig::default(),
             body: Bounds::default(),
             cards: HashMap::new(),
-            graph: Vec::new(),
+            graph: HashMap::new(),
             size: (0., 0.),
             steered: false,
         })))
@@ -312,14 +329,14 @@ impl Drill {
     /// Advances the drill-down by a frame. `layout`: the graph's, when there
     /// is one. Returns the views on screen: the current one, then the one
     /// leaving, if any; the caller renders their pages.
-    pub fn step(&self, layout: Option<&Layout>, window: &Window) -> (View, Option<View>) {
+    pub fn step(&self, layout: Option<Placed>, window: &Window) -> (View, Option<View>) {
         let mut s = self.0.borrow_mut();
-        if let Some(l) = layout {
+        if let Some((l, items)) = layout {
             // A graph that grows while nobody moved it refits.
             if s.size != (l.width, l.height) && !s.steered && s.view == View::Root {
                 s.rig.target = None;
             }
-            s.graph = l.nodes.clone();
+            s.graph = items.iter().copied().zip(l.nodes.iter().copied()).collect();
             s.size = (l.width, l.height);
         }
         let fit = s.fit(s.view);
@@ -360,13 +377,13 @@ impl Drill {
 }
 
 /// The graph under `cam`, over the modal's body: edges, then a card per node
-/// `layout` knows (one it does not know yet waits for the next layout).
-/// `alpha` scales it all; `text`: one card whose text shows at its own
-/// strength (0 to 1). A click on a card drills into it when `interactive`.
+/// `placed` knows (one it does not know yet waits for the next layout).
+/// `alpha` scales it all; `text`: one card (by item) whose text shows at its
+/// own strength (0 to 1). A click on a card drills into it when `interactive`.
 #[allow(clippy::too_many_arguments)]
 fn graph_layer(
     nodes: &[Node],
-    layout: &Layout,
+    placed: Placed,
     cam: Camera,
     alpha: f32,
     text: Option<(usize, f32)>,
@@ -376,7 +393,12 @@ fn graph_layer(
 ) -> Vec<AnyElement> {
     let t = theme;
     let z = cam.zoom;
-    let edges = layout.edges.clone();
+    let (layout, items) = placed;
+    let rect = |item: usize| items.iter().position(|&i| i == item).map(|k| layout.nodes[k]);
+    // Only between cards drawn.
+    let drawn = |k: usize| items.get(k).is_some_and(|&i| nodes.iter().any(|n| n.item == i));
+    let edges: Vec<EdgePath> =
+        layout.edges.iter().filter(|e| drawn(e.from) && drawn(e.to)).map(|e| e.path.clone()).collect();
     let edge_color = Hsla { a: t.hairline.a * alpha, ..t.hairline };
     let lines = canvas(
         |_, _, _| {},
@@ -395,8 +417,8 @@ fn graph_layer(
     .size_full()
     .into_any_element();
 
-    let cards = nodes.iter().zip(&layout.nodes).enumerate().map(|(i, (n, r))| {
-        let r = cam.rect(*r);
+    let cards = nodes.iter().filter_map(|n| Some((n.item, n, rect(n.item)?))).map(|(i, n, r)| {
+        let r = cam.rect(r);
         let strength = match text {
             Some((c, s)) if c == i => s,
             _ => 1.,
@@ -481,7 +503,7 @@ fn page_window(page: AnyElement, cam: Camera, frame: Rect, alpha: f32, theme: Th
 /// What a drill-down opens on.
 pub enum Root<'a> {
     /// The graph of `nodes`, laid out by `layout` (`note` while there is none).
-    Graph { nodes: &'a [Node], layout: Option<&'a Layout>, note: Option<&'a str> },
+    Graph { nodes: &'a [Node], layout: Option<Placed<'a>>, note: Option<&'a str> },
     /// A page of its own (a list), whose cards `Drill::card` records.
     Page(AnyElement),
 }
@@ -757,7 +779,8 @@ mod tests {
         let l = read(&[None, Some(0)], &g);
         assert_eq!(l.nodes[0], Rect { x: 250. - NODE_W / 2., y: 37. - NODE_H / 2., w: NODE_W, h: NODE_H });
         assert_eq!(l.edges.len(), 1);
-        assert_eq!(l.edges[0].points[0], (250., 74.));
+        assert_eq!((l.edges[0].from, l.edges[0].to), (0, 1));
+        assert_eq!(l.edges[0].path.points[0], (250., 74.));
     }
 
     /// A drill-down over a 800×600 body at (100, 50), the graph's two cards
@@ -767,7 +790,10 @@ mod tests {
         {
             let mut s = d.0.borrow_mut();
             s.body = bounds(100., 50., 800., 600.);
-            s.graph = vec![Rect { x: 0., y: 0., w: NODE_W, h: NODE_H }, Rect { x: 0., y: 130., w: NODE_W, h: NODE_H }];
+            s.graph = HashMap::from([
+                (0, Rect { x: 0., y: 0., w: NODE_W, h: NODE_H }),
+                (1, Rect { x: 0., y: 130., w: NODE_W, h: NODE_H }),
+            ]);
             s.size = (NODE_W, 204.);
             let fit = s.fit(s.view);
             s.rig.step(Instant::now(), fit);
@@ -793,7 +819,7 @@ mod tests {
             assert_eq!(s.view, View::Item(1));
             // The page starts inside the card, centred, and comes to rest filling the body.
             let window = s.rig.transition.as_ref().unwrap().tween_from.unwrap().rect(s.frame());
-            let card = graph_cam.rect(s.graph[1]);
+            let card = graph_cam.rect(s.graph[&1]);
             assert!(window.x >= card.x - 1e-3 && window.right() <= card.right() + 1e-3);
             assert!((window.y + window.h / 2. - (card.y + card.h / 2.)).abs() < 1e-3);
             assert_eq!(s.rig.target, Some(PAGE));

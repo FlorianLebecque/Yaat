@@ -478,8 +478,12 @@ enum Modal {
     Commands,
 }
 
-/// The agent graph's shape (each node's parent) and its layout, or why there is none.
-type GraphLayout = (Vec<Option<usize>>, Result<agent_graph::Layout, SharedString>);
+/// The agent graph's shape (each node's parent), the item of each node, and
+/// its layout, or why there is none.
+type GraphLayout = (Vec<Option<usize>>, Vec<usize>, Result<agent_graph::Layout, SharedString>);
+
+/// The graph's item for the main agent; subagent task `i` is item `i + 1`.
+const MAIN_ITEM: usize = 0;
 
 struct Entry {
     id: u64,
@@ -521,8 +525,8 @@ pub struct AgentView {
     modal_focus: FocusHandle,
     /// The agent graph's last layout, with the shape (each node's parent) it is for.
     graph_layout: Option<GraphLayout>,
-    /// The shape being laid out now.
-    graph_pending: Option<Vec<Option<usize>>>,
+    /// The shape being laid out now, and its items.
+    graph_pending: Option<(Vec<Option<usize>>, Vec<usize>)>,
     busy: bool,
     /// What the main thread is doing while busy: "Thinking", "Writing", "Running Bash"…
     activity: SharedString,
@@ -999,15 +1003,14 @@ impl AgentView {
         cx.notify();
     }
 
-    /// Each subagent's task index, in start order: graph node `n` is
-    /// `agent_tasks()[n - 1]`; node 0 is the main agent.
+    /// Each subagent's task index, in start order.
     fn agent_tasks(&self) -> Vec<usize> {
         (0..self.tasks.len()).filter(|&i| !self.tasks[i].is_command()).collect()
     }
 
-    /// The graph node of subagent task `task`.
+    /// The graph item of subagent task `task`.
     fn node_of(&self, task: usize) -> Option<usize> {
-        self.agent_tasks().iter().position(|&i| i == task).map(|n| n + 1)
+        self.tasks.get(task).filter(|t| !t.is_command()).map(|_| task + 1)
     }
 
     /// The task a tool-call entry started, when it is a subagent.
@@ -1066,7 +1069,7 @@ impl AgentView {
     /// What a graph node did, the page it drills into: the main agent's or a
     /// subagent's transcript.
     fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
-        let task = node.checked_sub(1).and_then(|n| self.agent_tasks().get(n).map(|&i| &self.tasks[i]));
+        let task = node.checked_sub(1).and_then(|ti| self.tasks.get(ti));
         // A subagent's messages, before and after any resume; the main agent's.
         let shown = (0..self.entries.len())
             .filter(|&ix| match (task, &self.entries[ix].parent) {
@@ -1106,6 +1109,7 @@ impl AgentView {
             stats: (self.cost_usd > 0.).then(|| format!("${:.2}", self.cost_usd).into()),
             state: if self.busy { NodeState::Running } else { NodeState::Idle },
             parent: None,
+            item: MAIN_ITEM,
         }];
         let agents = self.agent_tasks();
         for &ti in &agents {
@@ -1116,12 +1120,12 @@ impl AgentView {
                 .and_then(|&ix| self.entries[ix].parent.as_ref())
                 .and_then(|p| agents.iter().position(|&a| self.tasks[a].owns(p)))
                 .map_or(0, |n| n + 1);
-            nodes.push(Node { parent: Some(parent), ..self.task_node(task) });
+            nodes.push(Node { parent: Some(parent), item: ti + 1, ..self.task_node(task) });
         }
         nodes
     }
 
-    /// A task as a node, without its parent.
+    /// A task as a node, without its parent or item.
     fn task_node(&self, task: &Task) -> agent_graph::Node {
         use agent_graph::NodeState;
         let kind = match (task.info.task_type.as_str(), &task.info.subagent_type) {
@@ -1149,16 +1153,27 @@ impl AgentView {
             stats: stats.map(Into::into),
             state,
             parent: None,
+            item: MAIN_ITEM,
         }
     }
 
     /// Lays the graph of shape `parents` out in the background, unless it
-    /// is laid out already or being laid out: `dot` runs once per shape.
-    fn lay_out_graph(&mut self, parents: Vec<Option<usize>>, cx: &mut Context<Self>) {
-        if self.graph_layout.as_ref().is_some_and(|(p, _)| *p == parents) || self.graph_pending.as_ref() == Some(&parents) {
+    /// is laid out already or being laid out: `dot` runs once per shape,
+    /// whichever `items` fill its places.
+    fn lay_out_graph(&mut self, parents: Vec<Option<usize>>, items: Vec<usize>, cx: &mut Context<Self>) {
+        if let Some((p, i, _)) = &mut self.graph_layout
+            && *p == parents
+        {
+            *i = items;
             return;
         }
-        self.graph_pending = Some(parents.clone());
+        if let Some((p, i)) = &mut self.graph_pending
+            && *p == parents
+        {
+            *i = items;
+            return;
+        }
+        self.graph_pending = Some((parents.clone(), items));
         let task = cx.background_executor().spawn({
             let parents = parents.clone();
             async move { agent_graph::layout(&parents) }
@@ -1166,9 +1181,10 @@ impl AgentView {
         cx.spawn(async move |this, cx| {
             let result = task.await.map_err(|e| SharedString::from(format!("The agent graph could not be laid out: {e}")));
             this.update(cx, |this, cx| {
-                if this.graph_pending.as_ref() == Some(&parents) {
-                    this.graph_pending = None;
-                    this.graph_layout = Some((parents, result));
+                if this.graph_pending.as_ref().is_some_and(|(p, _)| *p == parents)
+                    && let Some((parents, items)) = this.graph_pending.take()
+                {
+                    this.graph_layout = Some((parents, items, result));
                     cx.notify();
                 }
             })
@@ -1257,10 +1273,10 @@ impl AgentView {
         match which {
             Modal::Graph => {
                 let nodes = self.graph_nodes();
-                self.lay_out_graph(nodes.iter().map(|n| n.parent).collect(), cx);
+                self.lay_out_graph(nodes.iter().map(|n| n.parent).collect(), nodes.iter().map(|n| n.item).collect(), cx);
                 let (layout, note) = match &self.graph_layout {
-                    Some((_, Ok(l))) => (Some(l), None),
-                    Some((_, Err(e))) => (None, Some(e.as_ref())),
+                    Some((_, items, Ok(l))) => (Some((l, items.as_slice())), None),
+                    Some((_, _, Err(e))) => (None, Some(e.as_ref())),
                     None => (None, None),
                 };
                 let (view, leaving) = drill.step(layout, window);
@@ -1273,7 +1289,7 @@ impl AgentView {
                     })
                     .collect();
                 let crumb = match view {
-                    View::Item(node) => nodes.get(node).map(|n| n.title.clone()),
+                    View::Item(item) => nodes.iter().find(|n| n.item == item).map(|n| n.title.clone()),
                     View::Root => None,
                 };
                 let root = Root::Graph { nodes: &nodes, layout, note };
