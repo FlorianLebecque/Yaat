@@ -1141,6 +1141,7 @@ impl AgentView {
             item: MAIN_ITEM,
             alert: None,
             stack: false,
+            from: None,
         }];
         let stacked = agent_tasks::stacked(&self.tasks, self.turn);
         if !stacked.is_empty() {
@@ -1156,7 +1157,9 @@ impl AgentView {
                 .and_then(|&ix| self.entries[ix].parent.as_ref())
                 .and_then(|p| agents.iter().position(|&a| self.tasks[a].owns(p)))
                 .map_or(0, |n| first + n);
-            nodes.push(Node { parent: Some(parent), item: ti + 1, ..self.task_node(task) });
+            // Resumed: back out of the stack it may have been in.
+            let from = (task.runs > 1).then_some(STACK_ITEM);
+            nodes.push(Node { parent: Some(parent), item: ti + 1, from, ..self.task_node(task) });
         }
         nodes
     }
@@ -1177,6 +1180,7 @@ impl AgentView {
             item: STACK_ITEM,
             alert: (failed > 0).then(|| format!("{failed} failed").into()),
             stack: true,
+            from: None,
         }
     }
 
@@ -1211,6 +1215,7 @@ impl AgentView {
             item: MAIN_ITEM,
             alert: None,
             stack: false,
+            from: None,
         }
     }
 
@@ -1336,7 +1341,7 @@ impl AgentView {
                     Some((_, _, Err(e))) => (None, Some(e.as_ref())),
                     None => (None, None),
                 };
-                let (view, leaving) = drill.step(layout, window);
+                let (view, leaving) = drill.step(layout.map(|l| (nodes.as_slice(), l)), window);
                 let pages = [Some(view), leaving]
                     .into_iter()
                     .flatten()

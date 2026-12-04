@@ -21,7 +21,8 @@ use gpui::{
 };
 use scroll_graph::{EdgePath, Graph, LayoutError, Rect};
 use scroll_ui::{
-    Theme, motion,
+    Theme,
+    motion::{self, Glide},
     theme::{fonts, metrics, space},
 };
 
@@ -46,6 +47,8 @@ const ZOOM_PER_PX: f32 = 0.002;
 const PAGE: Camera = Camera { zoom: 1., x: 0., y: 0. };
 /// How far the panel rises as it opens.
 const RISE: f32 = 16.;
+/// Closer than this to its place, in points, a gliding card lands.
+const NEAR: f32 = 0.05;
 /// The cards a stack shows under its own.
 const PILE: usize = 2;
 
@@ -90,6 +93,9 @@ pub struct Node {
     pub alert: Option<SharedString>,
     /// Stands for several (finished tasks): drawn as a pile of cards.
     pub stack: bool,
+    /// The card it comes out of when it joins the graph (a resumed subagent:
+    /// the stack's); else it fades in where it lands.
+    pub from: Option<usize>,
 }
 
 /// Where Graphviz put the cards, in points, origin top left.
@@ -176,6 +182,49 @@ struct Leaving {
     above: bool,
 }
 
+/// Where a graph card is drawn: gliding to its place in the layout, as
+/// panes glide to theirs.
+#[derive(Clone, Copy, Debug)]
+struct Slide {
+    x: Glide,
+    y: Glide,
+    /// When it joined the graph, fading in; `None`: there from the start,
+    /// or out of another card.
+    born: Option<Instant>,
+}
+
+impl Slide {
+    fn at(&self) -> (f32, f32) {
+        (self.x.value, self.y.value)
+    }
+
+    fn rect(&self) -> Rect {
+        Rect { x: self.x.value, y: self.y.value, w: NODE_W, h: NODE_H }
+    }
+
+    /// How strongly it shows, fading in once it joined.
+    fn alpha(&self, now: Instant) -> f32 {
+        self.born.map_or(1., |b| motion::emph_decel()(fade_progress(b, now)))
+    }
+}
+
+/// Moves `g` a frame of `dt` seconds; true while it still moves. It lands
+/// once a frame more would not show: on coordinates in the hundreds, a
+/// 60 Hz step can round to nothing and `Glide::tick` would never stop.
+fn glide(g: &mut Glide, dt: f32) -> bool {
+    g.tick(dt, motion::GLIDE_TAU);
+    if (g.target - g.value).abs() < NEAR {
+        g.snap();
+        return false;
+    }
+    true
+}
+
+/// How far a fade-in that started at `born` is (0 to 1).
+fn fade_progress(born: Instant, now: Instant) -> f32 {
+    (now.saturating_duration_since(born).as_secs_f32() / motion::FADE_IN.as_secs_f32()).min(1.)
+}
+
 /// What a switch draws along with the camera.
 #[derive(Default)]
 struct Swap {
@@ -200,6 +249,9 @@ struct State {
     /// The graph's cards by item, and its size, from its last layout.
     graph: HashMap<usize, Rect>,
     size: (f32, f32),
+    /// Where the graph's cards are drawn, by item, and the last frame they moved on.
+    slides: HashMap<usize, Slide>,
+    slid: Option<Instant>,
     /// The graph was panned or zoomed: it stops refitting as it grows.
     steered: bool,
 }
@@ -226,7 +278,7 @@ impl State {
     /// How `item`'s page sits in its card in `outer`, when that card is known.
     fn link(&self, outer: View, item: usize) -> Option<Link> {
         let card = match outer {
-            View::Root if self.graph_root => self.graph.get(&item).copied(),
+            View::Root if self.graph_root => self.slides.get(&item).map(Slide::rect).or_else(|| self.graph.get(&item).copied()),
             _ => self.cards.get(&item).map(|b| Rect {
                 x: (b.origin.x - self.body.origin.x).as_f32(),
                 y: (b.origin.y - self.body.origin.y).as_f32(),
@@ -235,6 +287,42 @@ impl State {
             }),
         };
         card.filter(|c| c.w > 0. && c.h > 0.).map(|c| Link::card(c, self.frame()))
+    }
+
+    /// Moves the graph's cards a frame toward their places in `placed`: a
+    /// card new to the graph comes out of its `from` card, or fades in where
+    /// it lands; the first layout places them all at once. Returns true
+    /// while any still moves.
+    fn place(&mut self, nodes: &[Node], placed: Placed, now: Instant) -> bool {
+        let (layout, items) = placed;
+        let dt = self.slid.map_or(0., |t| (now - t).as_secs_f32().min(0.05));
+        let first = self.slides.is_empty();
+        let old = std::mem::take(&mut self.slides);
+        let mut moving = false;
+        for n in nodes {
+            let target = items.iter().position(|&i| i == n.item).map(|k| (layout.nodes[k].x, layout.nodes[k].y));
+            let from = n.from.and_then(|f| old.get(&f).or(self.slides.get(&f))).map(Slide::at).filter(|_| !first);
+            let mut slide = match (old.get(&n.item).copied(), target, from) {
+                (Some(mut s), Some((x, y)), _) => {
+                    s.x.target = x;
+                    s.y.target = y;
+                    s
+                }
+                (Some(s), None, _) => s,
+                // Out of its card, which it waits on until it has a place.
+                (None, to, Some((fx, fy))) => {
+                    let (x, y) = to.unwrap_or((fx, fy));
+                    Slide { x: Glide::from_to(fx, x), y: Glide::from_to(fy, y), born: None }
+                }
+                (None, Some((x, y)), None) => Slide { x: Glide::new(x), y: Glide::new(y), born: (!first).then_some(now) },
+                (None, None, None) => continue,
+            };
+            moving |= glide(&mut slide.x, dt) | glide(&mut slide.y, dt);
+            moving |= slide.born.is_some_and(|b| fade_progress(b, now) < 1.);
+            self.slides.insert(n.item, slide);
+        }
+        self.slid = moving.then_some(now);
+        moving
     }
 
     /// The camera of the view leaving, locked to the current one (`cam`)
@@ -275,6 +363,8 @@ impl Drill {
             cards: HashMap::new(),
             graph: HashMap::new(),
             size: (0., 0.),
+            slides: HashMap::new(),
+            slid: None,
             steered: false,
         })))
     }
@@ -338,21 +428,25 @@ impl Drill {
         .into_any_element()
     }
 
-    /// Advances the drill-down by a frame. `layout`: the graph's, when there
-    /// is one. Returns the views on screen: the current one, then the one
-    /// leaving, if any; the caller renders their pages.
-    pub fn step(&self, layout: Option<Placed>, window: &Window) -> (View, Option<View>) {
+    /// Advances the drill-down by a frame. `graph`: its nodes and layout,
+    /// when there is one. Returns the views on screen: the current one, then
+    /// the one leaving, if any; the caller renders their pages.
+    pub fn step(&self, graph: Option<(&[Node], Placed)>, window: &Window) -> (View, Option<View>) {
         let mut s = self.0.borrow_mut();
-        if let Some((l, items)) = layout {
+        let now = Instant::now();
+        if let Some((nodes, (l, items))) = graph {
             // A graph that grows while nobody moved it refits.
             if s.size != (l.width, l.height) && !s.steered && s.view == View::Root {
                 s.rig.target = None;
             }
             s.graph = items.iter().copied().zip(l.nodes.iter().copied()).collect();
             s.size = (l.width, l.height);
+            if s.place(nodes, (l, items), now) {
+                window.request_animation_frame();
+            }
         }
         let fit = s.fit(s.view);
-        if s.rig.step(Instant::now(), fit) {
+        if s.rig.step(now, fit) {
             window.request_animation_frame();
         }
         (s.view, s.rig.transition.as_ref().and_then(|t| t.with.leaving.as_ref()).map(|l| l.view))
@@ -389,13 +483,14 @@ impl Drill {
 }
 
 /// The graph under `cam`, over the modal's body: edges, then a card per node
-/// `placed` knows (one it does not know yet waits for the next layout).
+/// `slides` places (one it does not yet waits for the next layout).
 /// `alpha` scales it all; `text`: one card (by item) whose text shows at its
 /// own strength (0 to 1). A click on a card drills into it when `interactive`.
 #[allow(clippy::too_many_arguments)]
 fn graph_layer(
     nodes: &[Node],
     placed: Placed,
+    slides: &HashMap<usize, Slide>,
     cam: Camera,
     alpha: f32,
     text: Option<(usize, f32)>,
@@ -405,12 +500,29 @@ fn graph_layer(
 ) -> Vec<AnyElement> {
     let t = theme;
     let z = cam.zoom;
+    let now = Instant::now();
     let (layout, items) = placed;
-    let rect = |item: usize| items.iter().position(|&i| i == item).map(|k| layout.nodes[k]);
-    // Only between cards drawn.
-    let drawn = |k: usize| items.get(k).is_some_and(|&i| nodes.iter().any(|n| n.item == i));
-    let edges: Vec<EdgePath> =
-        layout.edges.iter().filter(|e| drawn(e.from) && drawn(e.to)).map(|e| e.path.clone()).collect();
+    // How far node `k`'s card is from its place, when it is drawn.
+    let off = |k: usize| {
+        let item = *items.get(k)?;
+        let s = slides.get(&item).filter(|_| nodes.iter().any(|n| n.item == item))?;
+        let r = layout.nodes[k];
+        Some((s.x.value - r.x, s.y.value - r.y))
+    };
+    // Only between cards drawn; each end follows its card while it glides.
+    let edges: Vec<Vec<(f32, f32)>> = layout
+        .edges
+        .iter()
+        .filter_map(|e| {
+            let ((ax, ay), (bx, by)) = (off(e.from)?, off(e.to)?);
+            let last = e.path.points.len().saturating_sub(1).max(1) as f32;
+            let points = e.path.points.iter().enumerate().map(|(j, &(x, y))| {
+                let f = j as f32 / last;
+                (x + ax + (bx - ax) * f, y + ay + (by - ay) * f)
+            });
+            Some(points.collect())
+        })
+        .collect();
     let edge_color = Hsla { a: t.hairline.a * alpha, ..t.hairline };
     let lines = canvas(
         |_, _, _| {},
@@ -420,8 +532,8 @@ fn graph_layer(
                 b.origin + point(px(x), px(y))
             };
             let stroke = Stroke { width: (EDGE_W * z).clamp(EDGE_W_MIN, EDGE_W_MAX), color: edge_color, dash: None };
-            for e in &edges {
-                graph_paint::spline(&e.points, None, &stroke, &at, window);
+            for points in &edges {
+                graph_paint::spline(points, None, &stroke, &at, window);
             }
         },
     )
@@ -429,8 +541,9 @@ fn graph_layer(
     .size_full()
     .into_any_element();
 
-    let cards = nodes.iter().filter_map(|n| Some((n.item, n, rect(n.item)?))).flat_map(|(i, n, r)| {
-        let r = cam.rect(r);
+    let cards = nodes.iter().filter_map(|n| Some((n.item, n, slides.get(&n.item)?))).flat_map(|(i, n, slide)| {
+        let r = cam.rect(slide.rect());
+        let alpha = alpha * slide.alpha(now);
         let strength = match text {
             Some((c, s)) if c == i => s,
             _ => 1.,
@@ -604,7 +717,9 @@ fn drill_body(drill: &Drill, root: Root, pages: Vec<(usize, AnyElement)>, theme:
     let frame = s.frame();
     let mut layer = |view: View, cam: Camera, alpha: f32, text: Option<(usize, f32)>, interactive: bool| {
         let page = match (view, graph) {
-            (View::Root, Some((nodes, Some(l), _))) => return graph_layer(nodes, l, cam, alpha, text, interactive, drill, t),
+            (View::Root, Some((nodes, Some(l), _))) => {
+                return graph_layer(nodes, l, &s.slides, cam, alpha, text, interactive, drill, t);
+            }
             (View::Root, Some((_, None, n))) => return vec![note(n)],
             (View::Root, None) => root_page.take(),
             (View::Item(i), _) => pages.remove(&i),
@@ -957,6 +1072,63 @@ mod tests {
         assert_eq!((s.view, t.duration), (View::Item(3), zoom::ZOOM_IN));
         let window = t.tween_from.unwrap().rect(s.frame());
         assert!((window.h - 40.).abs() < 1e-3 && window.y > 99., "out of the row: {window:?}");
+    }
+
+    fn node(item: usize, from: Option<usize>) -> Node {
+        Node {
+            item,
+            title: "".into(),
+            kind: "".into(),
+            detail: None,
+            stats: None,
+            state: NodeState::Done,
+            parent: (item != 0).then_some(0),
+            alert: None,
+            stack: false,
+            from,
+        }
+    }
+
+    fn at(x: f32) -> Rect {
+        Rect { x, y: 100., w: NODE_W, h: NODE_H }
+    }
+
+    #[test]
+    fn cards_glide_to_new_places_and_a_resumed_one_leaves_the_stack() {
+        let d = Drill::new(true, &[], EntityId::from(1u64));
+        let mut s = d.0.borrow_mut();
+        let t0 = Instant::now();
+        let layout = |xs: &[f32]| Layout { width: 1000., height: 300., nodes: xs.iter().map(|&x| at(x)).collect(), edges: Vec::new() };
+        // The first layout places every card at once: main, the stack, one task.
+        let (l, items) = (layout(&[400., 0., 300.]), [0, 9, 3]);
+        assert!(!s.place(&[node(0, None), node(9, None), node(3, None)], (&l, &items), t0));
+        assert_eq!((s.slides[&9].at(), s.slides[&9].born.is_none()), ((0., 100.), true));
+
+        // Task 5 resumed out of the stack: no place yet, so it waits on the stack's card.
+        let nodes = [node(0, None), node(9, None), node(3, None), node(5, Some(9))];
+        assert!(!s.place(&nodes, (&l, &items), t0), "nothing to glide to yet");
+        assert_eq!(s.slides[&5].at(), (0., 100.));
+        // Its place comes: it glides there from the stack, the others move over.
+        let (l, items) = (layout(&[400., 0., 300., 600.]), [0, 9, 3, 5]);
+        let t1 = t0 + Duration::from_millis(16);
+        assert!(s.place(&nodes, (&l, &items), t1));
+        assert!(s.place(&nodes, (&l, &items), t1 + Duration::from_millis(16)));
+        let x = s.slides[&5].x.value;
+        assert!(x > 0. && x < 600., "on its way: {x}");
+        let mut t = t1 + Duration::from_millis(32);
+        while s.place(&nodes, (&l, &items), t) {
+            t += Duration::from_millis(16);
+        }
+        assert_eq!(s.slides[&5].at(), (600., 100.));
+
+        // A new task fades in where it lands; one gone leaves the graph.
+        let nodes = [node(0, None), node(3, None), node(5, None), node(7, None)];
+        let (l, items) = (layout(&[400., 300., 600., 900.]), [0, 3, 5, 7]);
+        assert!(s.place(&nodes, (&l, &items), t));
+        assert_eq!(s.slides[&7].at(), (900., 100.));
+        assert!(s.slides[&7].alpha(t) < 1e-3);
+        assert!(!s.slides.contains_key(&9));
+        assert_eq!(s.slides[&7].alpha(t + motion::FADE_IN), 1.);
     }
 
     #[test]

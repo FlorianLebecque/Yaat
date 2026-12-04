@@ -30,6 +30,8 @@ pub struct Task {
     pub output: Option<String>,
     /// The turn (the user's prompts so far) it started or was last resumed in.
     pub turn: u64,
+    /// How many times it started: more than once when resumed.
+    pub runs: u32,
     /// Tool uses of its runs before the last resume: each run counts from 0.
     earlier_tool_uses: u64,
 }
@@ -46,6 +48,7 @@ impl Task {
             summary: None,
             output: None,
             turn,
+            runs: 1,
             earlier_tool_uses: 0,
         }
     }
@@ -78,6 +81,7 @@ impl Task {
         }
         self.status = TaskStatus::Running;
         self.turn = turn;
+        self.runs += 1;
         self.activity = None;
         self.earlier_tool_uses = self.tool_uses.unwrap_or(0);
         self.info = TaskInfo { subagent_type: s.task.subagent_type.or(self.info.subagent_type.take()), ..s.task };
@@ -182,7 +186,7 @@ mod tests {
         assert_eq!(started(&mut tasks, start("a5", "toolu_send"), 2), 0, "the same task, where it was");
         let t = &tasks[0];
         assert_eq!((t.status, t.activity.as_deref(), t.summary.as_deref()), (TaskStatus::Running, None, Some("one")));
-        assert_eq!(t.turn, 2, "in the turn that resumed it");
+        assert_eq!((t.turn, t.runs), (2, 2), "in the turn that resumed it");
         assert_eq!(t.started_by().map(String::as_str), Some("toolu_agent"));
         assert!(t.owns("toolu_agent") && t.owns("toolu_send") && !t.owns("toolu_other"));
         assert_eq!((t.tool_uses, t.tokens), (Some(3), Some(20_000)), "counters kept until it reports");
