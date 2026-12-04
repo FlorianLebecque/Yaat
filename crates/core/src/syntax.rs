@@ -79,9 +79,39 @@ pub enum Language {
     Cpp,
     Go,
     Bash,
+    CSharp,
+    Php,
+    Yaml,
+    Xml,
+    Html,
+    Css,
+    Cmake,
+    Sql,
 }
 
 impl Language {
+    pub const ALL: [Self; 19] = [
+        Self::Rust,
+        Self::Python,
+        Self::JavaScript,
+        Self::TypeScript,
+        Self::Tsx,
+        Self::Json,
+        Self::Toml,
+        Self::C,
+        Self::Cpp,
+        Self::Go,
+        Self::Bash,
+        Self::CSharp,
+        Self::Php,
+        Self::Yaml,
+        Self::Xml,
+        Self::Html,
+        Self::Css,
+        Self::Cmake,
+        Self::Sql,
+    ];
+
     /// The id settings use for per-language sections: `"[rust]"`.
     pub fn id(self) -> &'static str {
         match self {
@@ -96,6 +126,14 @@ impl Language {
             Self::Cpp => "cpp",
             Self::Go => "go",
             Self::Bash => "bash",
+            Self::CSharp => "csharp",
+            Self::Php => "php",
+            Self::Yaml => "yaml",
+            Self::Xml => "xml",
+            Self::Html => "html",
+            Self::Css => "css",
+            Self::Cmake => "cmake",
+            Self::Sql => "sql",
         }
     }
 
@@ -113,8 +151,19 @@ impl Language {
             "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "ino" => Self::Cpp,
             "go" => Self::Go,
             "sh" | "bash" | "zsh" => Self::Bash,
+            "cs" | "csx" => Self::CSharp,
+            "php" | "phtml" => Self::Php,
+            "yaml" | "yml" => Self::Yaml,
+            // ROS launch files, robot descriptions and .NET projects are XML too.
+            "xml" | "svg" | "xsd" | "xsl" | "xaml" | "launch" | "xacro" | "urdf" | "sdf" | "csproj" | "props"
+            | "targets" | "resx" => Self::Xml,
+            "html" | "htm" => Self::Html,
+            "css" => Self::Css,
+            "cmake" => Self::Cmake,
+            "sql" => Self::Sql,
             _ => match path.file_name()?.to_str()? {
                 "Cargo.lock" => Self::Toml,
+                "CMakeLists.txt" => Self::Cmake,
                 _ => return None,
             },
         })
@@ -132,6 +181,7 @@ impl Language {
             "shell" | "console" | "shellscript" => "sh",
             "golang" => "go",
             "c++" => "cpp",
+            "csharp" | "c#" => "cs",
             other => other,
         };
         Self::for_path(Path::new(&format!("x.{ext}")))
@@ -139,8 +189,8 @@ impl Language {
 
     /// Built once per language, on first use.
     fn config(self) -> Option<&'static HighlightConfiguration> {
-        static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; 11] =
-            [const { OnceLock::new() }; 11];
+        static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; Language::ALL.len()] =
+            [const { OnceLock::new() }; Language::ALL.len()];
         CONFIGS[self as usize].get_or_init(|| self.build()).as_ref()
     }
 
@@ -187,6 +237,15 @@ impl Language {
                 ),
                 Self::Go => (tree_sitter_go::LANGUAGE.into(), tree_sitter_go::HIGHLIGHTS_QUERY.into(), "", ""),
                 Self::Bash => (tree_sitter_bash::LANGUAGE.into(), tree_sitter_bash::HIGHLIGHT_QUERY.into(), "", ""),
+                Self::CSharp => (tree_sitter_c_sharp::LANGUAGE.into(), tree_sitter_c_sharp::HIGHLIGHTS_QUERY.into(), "", ""),
+                // PHP in an HTML page; the HTML around it stays plain until injections come.
+                Self::Php => (tree_sitter_php::LANGUAGE_PHP.into(), tree_sitter_php::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Yaml => (tree_sitter_yaml::LANGUAGE.into(), tree_sitter_yaml::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Xml => (tree_sitter_xml::LANGUAGE_XML.into(), tree_sitter_xml::XML_HIGHLIGHT_QUERY.into(), "", ""),
+                Self::Html => (tree_sitter_html::LANGUAGE.into(), tree_sitter_html::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Css => (tree_sitter_css::LANGUAGE.into(), tree_sitter_css::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Cmake => (tree_sitter_cmake::LANGUAGE.into(), tree_sitter_cmake::HIGHLIGHTS_QUERY.into(), "", ""),
+                Self::Sql => (tree_sitter_sequel::LANGUAGE.into(), tree_sitter_sequel::HIGHLIGHTS_QUERY.into(), "", ""),
             };
         let mut config =
             HighlightConfiguration::new(language, format!("{self:?}"), &highlights, injections, locals)
@@ -252,24 +311,41 @@ mod tests {
         assert_eq!(Language::for_name("py"), Some(Language::Python));
         assert_eq!(Language::for_name("shell"), Some(Language::Bash));
         assert_eq!(Language::for_name("mermaid"), None);
+        assert_eq!(Language::for_name("c#"), Some(Language::CSharp));
+        assert_eq!(Language::for_name("yml"), Some(Language::Yaml));
+    }
+
+    #[test]
+    fn file_names() {
+        assert_eq!(Language::for_path(Path::new("robot.urdf")), Some(Language::Xml));
+        assert_eq!(Language::for_path(Path::new("bringup.launch")), Some(Language::Xml));
+        assert_eq!(Language::for_path(Path::new("src/CMakeLists.txt")), Some(Language::Cmake));
+        assert_eq!(Language::for_path(Path::new("notes.txt")), None);
     }
 
     #[test]
     fn every_language_loads() {
-        for lang in [
-            Language::Rust,
-            Language::Python,
-            Language::JavaScript,
-            Language::TypeScript,
-            Language::Tsx,
-            Language::Json,
-            Language::Toml,
-            Language::C,
-            Language::Cpp,
-            Language::Go,
-            Language::Bash,
-        ] {
+        for (i, lang) in Language::ALL.into_iter().enumerate() {
+            // `config` indexes by discriminant: ALL must list them in order.
+            assert_eq!(lang as usize, i);
             assert!(lang.config().is_some(), "{lang:?} failed to load");
+        }
+    }
+
+    #[test]
+    fn new_languages_color_something() {
+        for (lang, src) in [
+            (Language::CSharp, "class A { int x = 1; } // hi"),
+            (Language::Php, "<?php function f($a) { return \"s\"; } // hi"),
+            (Language::Yaml, "key: \"value\" # hi"),
+            (Language::Xml, "<a b=\"c\"><!-- hi --></a>"),
+            (Language::Html, "<a href=\"x\"><!-- hi --></a>"),
+            (Language::Css, "a { color: red; } /* hi */"),
+            (Language::Cmake, "add_executable(app main.cpp) # hi"),
+            (Language::Sql, "SELECT a FROM t; -- hi"),
+        ] {
+            let lines = highlight(lang, src).unwrap();
+            assert!(!lines[0].is_empty(), "{lang:?} colored nothing");
         }
     }
 
