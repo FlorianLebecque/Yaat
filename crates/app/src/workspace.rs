@@ -39,7 +39,7 @@ use crate::{
     layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     registry::{self, Module, Registry, RunCommand},
     sessions_view::{OpenAgent, SessionsEvent, SessionsView},
-    settings, settings_view,
+    settings, settings_view, text_select,
     viewers::{self, ViewerHost},
 };
 use scroll_core::{settings::Source, when};
@@ -558,7 +558,7 @@ impl Workspace {
     ///
     /// They describe the open context menu's target when there is one (the
     /// tab, pane or file right-clicked), else what is active.
-    pub fn context_keys(&self, _cx: &App) -> when::Context {
+    pub fn context_keys(&self, cx: &App) -> when::Context {
         let mut keys = when::Context::new();
         let l = &self.layout;
         let pane_id = self.target_pane();
@@ -597,7 +597,24 @@ impl Workspace {
             keys.set(format!("dock.{name}.visible"), l.dock_visible(side));
         }
         keys.set("agent.count", l.tabs.values().filter(|k| **k == TabKind::Agent).count());
+        if let Some(text) = self.text_target(cx) {
+            keys.set("text.selectable", true).set("text.selection", text.has_selection());
+        }
         keys
+    }
+
+    /// The selectable text a command acts on: the right-clicked tab's, else
+    /// the text pressed last.
+    pub fn text_target(&self, cx: &App) -> Option<text_select::Selectable> {
+        let text = text_select::active(cx)?;
+        match &self.menus.target {
+            Some(menus::MenuTarget::Text(tab)) => {
+                let view = self.items.get(tab)?.view().entity_id();
+                (text.view() == Some(view)).then_some(text)
+            }
+            Some(_) => None,
+            None => Some(text),
+        }
     }
 
     /// A settings file changed on disk: its new values are live. Scroll did
@@ -1096,7 +1113,7 @@ impl Workspace {
     /// the last-used editor pane.
     fn target_tab(&self) -> Option<TabId> {
         match &self.menus.target {
-            Some(menus::MenuTarget::Tab(tab) | menus::MenuTarget::Editor(tab)) => Some(*tab),
+            Some(menus::MenuTarget::Tab(tab) | menus::MenuTarget::Editor(tab) | menus::MenuTarget::Text(tab)) => Some(*tab),
             Some(menus::MenuTarget::Strip(pane)) => self.layout.panes.get(pane)?.active_tab(),
             Some(menus::MenuTarget::Entry { .. }) => None,
             None => self.layout.panes[&self.layout.active_center].active_tab(),
@@ -1107,7 +1124,9 @@ impl Workspace {
     fn target_pane(&self) -> PaneId {
         let from_target = match &self.menus.target {
             Some(menus::MenuTarget::Strip(pane)) => Some(*pane),
-            Some(menus::MenuTarget::Tab(tab) | menus::MenuTarget::Editor(tab)) => self.layout.pane_of(*tab),
+            Some(menus::MenuTarget::Tab(tab) | menus::MenuTarget::Editor(tab) | menus::MenuTarget::Text(tab)) => {
+                self.layout.pane_of(*tab)
+            }
             _ => None,
         };
         from_target.filter(|p| self.layout.panes.contains_key(p)).unwrap_or(self.layout.active_center)
@@ -2102,6 +2121,8 @@ impl Workspace {
             .child(strip)
             .child({
                 let file_tab = pane.active_tab().filter(|t| matches!(shown.tabs.get(t), Some(TabKind::File(_))));
+                // Agents and previews: their text's menu, when it selects.
+                let text_tab = pane.active_tab().filter(|t| matches!(shown.tabs.get(t), Some(TabKind::Agent | TabKind::Viewer { .. })));
                 div()
                     .flex_1()
                     .min_h_0()
@@ -2112,6 +2133,14 @@ impl Workspace {
                             MouseButton::Right,
                             cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
                                 this.open_context_menu(menus::MenuTarget::Editor(tab), e.position, cx);
+                            }),
+                        )
+                    })
+                    .when_some(text_tab, |d, tab| {
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                                this.open_context_menu(menus::MenuTarget::Text(tab), e.position, cx);
                             }),
                         )
                     })

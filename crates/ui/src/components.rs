@@ -28,6 +28,11 @@ impl ScrollArea {
         (self.content_h.get() - self.view_h.get()).max(0.)
     }
 
+    /// The view's height, as last laid out.
+    pub fn view_height(&self) -> f32 {
+        self.view_h.get()
+    }
+
     /// Feeds a wheel or touchpad event. Returns how far it asked to move,
     /// positive down.
     pub fn wheel(&mut self, e: &ScrollEvent) -> f32 {

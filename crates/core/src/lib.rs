@@ -8,5 +8,6 @@ pub mod project;
 pub mod review;
 pub mod settings;
 pub mod syntax;
+pub mod text_select;
 pub mod tree;
 pub mod when;

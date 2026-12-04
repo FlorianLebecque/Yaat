@@ -93,6 +93,18 @@ impl Glide {
     }
 }
 
+/// A caret's x/y glide toward `to`, `tau` per axis. It lands at once when
+/// `snap` (motion off), and jumps when farther than `far` vertically (the
+/// scroll glide carries it). Returns true while still moving.
+pub fn glide_caret(g: &mut [Glide; 2], to: (f32, f32), dt: f32, tau: f32, far: f32, snap: bool) -> bool {
+    if snap || (g[1].value - to.1).abs() > far {
+        *g = [Glide::new(to.0), Glide::new(to.1)];
+    }
+    g[0].target = to.0;
+    g[1].target = to.1;
+    g[0].tick(dt, tau) | g[1].tick(dt, tau)
+}
+
 /// Text that arrives in bursts (a streamed reply) shown at an even pace:
 /// how much is shown chases how much has arrived, and the last stretch
 /// before the edge fades, so words surface instead of popping in.
@@ -214,6 +226,17 @@ mod tests {
         }
         assert_eq!(g.value, 1.);
         assert!(frames < 120, "settles within a second, took {frames}");
+    }
+
+    #[test]
+    fn caret_glides_near_and_jumps_far() {
+        let mut g = [Glide::new(0.), Glide::new(0.)];
+        assert!(glide_caret(&mut g, (10., 20.), 1. / 120., CARET_TAU, 100., false));
+        assert!(g[0].value > 0. && g[0].value < 10., "part way");
+        assert!(!glide_caret(&mut g, (10., 500.), 1. / 120., CARET_TAU, 100., false), "far: lands at once");
+        assert_eq!((g[0].value, g[1].value), (10., 500.));
+        assert!(!glide_caret(&mut g, (0., 490.), 1. / 120., CARET_TAU, 100., true), "motion off");
+        assert_eq!((g[0].value, g[1].value), (0., 490.));
     }
 
     #[test]

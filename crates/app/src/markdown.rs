@@ -2,23 +2,29 @@
 //! and agent replies (Stele: project/scroll/architecture/markdown-and-mermaid).
 //! Stateless: callers parse, keep the doc, and render it each frame.
 
-use std::{cell::Cell, ops::Range};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, SharedString,
-    StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
+    InteractiveText, SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px,
 };
 use scroll_core::{
     markdown::{Align, Block, Doc, Inline, Item},
     syntax::{self, Language},
+    text_select::Break,
 };
 use scroll_ui::{
     Theme,
-    motion::Reveal,
+    components::icon_button,
+    motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
 
-use crate::editor::highlight_style;
+use crate::{editor::highlight_style, text_select::Pieces};
 
 /// What to draw and how.
 pub struct Markdown<'a> {
@@ -32,16 +38,22 @@ pub struct Markdown<'a> {
     pub reveal: Option<Reveal>,
     /// Makes element ids unique among several docs in one view.
     pub id: SharedString,
+    /// Makes the text selectable, its pieces in this group.
+    pub select: Option<&'a Pieces>,
 }
 
 pub fn render(md: &Markdown, cx: &mut App) -> AnyElement {
-    let r = Renderer { md, next_id: Cell::new(0) };
+    let r = Renderer { md, next_id: Cell::new(0), lead: RefCell::new(None), lists: Cell::new(0) };
     r.blocks(&md.doc.blocks, cx).into_any_element()
 }
 
 struct Renderer<'a, 'b> {
     md: &'b Markdown<'a>,
     next_id: Cell<usize>,
+    /// A list item's marker and break, for the first piece of text in it.
+    lead: RefCell<Option<(String, Break)>>,
+    /// How many lists the text drawn now is in.
+    lists: Cell<usize>,
 }
 
 impl Renderer<'_, '_> {
@@ -51,6 +63,25 @@ impl Renderer<'_, '_> {
         format!("{}-{n}", self.md.id).into()
     }
 
+    /// How the next piece of text joins the one before it when copied
+    /// (`brk`, unless it starts a list item), and what leads it.
+    fn joint(&self, brk: Break) -> (Break, Option<String>) {
+        match self.lead.borrow_mut().take() {
+            Some((lead, brk)) => (brk, Some(lead)),
+            None => (brk, None),
+        }
+    }
+
+    /// `child`, which draws `text` with `layout`, as a selectable piece when
+    /// the text is selectable.
+    fn piece(&self, text: SharedString, layout: gpui::TextLayout, brk: Break, child: impl IntoElement) -> AnyElement {
+        let (brk, lead) = self.joint(brk);
+        match self.md.select {
+            Some(pieces) => pieces.piece(text, layout, brk, lead, child),
+            None => child.into_any_element(),
+        }
+    }
+
     fn blocks(&self, blocks: &[Block], cx: &mut App) -> Div {
         div().flex().flex_col().gap(px(metrics::GAP)).children(blocks.iter().map(|b| self.block(b, cx)))
     }
@@ -58,7 +89,7 @@ impl Renderer<'_, '_> {
     fn block(&self, block: &Block, cx: &mut App) -> AnyElement {
         let t = self.md.theme;
         match block {
-            Block::Paragraph(text) => self.inline(text, self.md.size).into_any_element(),
+            Block::Paragraph(text) => self.inline(text, self.md.size, Break::Block).into_any_element(),
             Block::Heading { level, text } => {
                 let size = match level {
                     1 => self.md.size * 1.55,
@@ -70,19 +101,25 @@ impl Renderer<'_, '_> {
                     .when(*level <= 2, |d| d.mt(px(metrics::GAP * 0.6)))
                     .font_family(t.style.font_display)
                     .font_weight(if *level <= 2 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .child(self.inline(text, size))
+                    .child(self.inline(text, size, Break::Block))
                     .into_any_element()
             }
             Block::Code { lang: Some(lang), code, .. } if lang.eq_ignore_ascii_case("mermaid") => {
                 crate::mermaid::render(code, t, cx)
             }
-            Block::Code { lang, code, source } => self.code(lang.as_deref(), code, source.clone()),
-            Block::List { start, items } => div()
-                .flex()
-                .flex_col()
-                .gap(px(space::S4))
-                .children(items.iter().enumerate().map(|(i, item)| self.item(*start, i, item, cx)))
-                .into_any_element(),
+            Block::Code { lang, code, source } => self.code(lang.as_deref(), code, source.clone(), cx),
+            Block::List { start, items } => {
+                self.lists.set(self.lists.get() + 1);
+                let list = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S4))
+                    .children(items.iter().enumerate().map(|(i, item)| self.item(*start, i, item, cx)).collect::<Vec<_>>())
+                    .into_any_element();
+                self.lists.set(self.lists.get() - 1);
+                self.lead.take();
+                list
+            }
             Block::Quote(blocks) => div()
                 .pl(px(space::S12))
                 .border_l_2()
@@ -97,6 +134,14 @@ impl Renderer<'_, '_> {
 
     fn item(&self, start: Option<u64>, i: usize, item: &Item, cx: &mut App) -> AnyElement {
         let t = self.md.theme;
+        // Copied text keeps the marker; a list's items are lines of one block.
+        let lead = match (item.task, start) {
+            (Some(done), _) => format!("- [{}] ", if done { "x" } else { " " }),
+            (None, Some(n)) => format!("{}. ", n + i as u64),
+            (None, None) => "- ".into(),
+        };
+        let nested = i > 0 || self.lists.get() > 1;
+        *self.lead.borrow_mut() = Some((lead, if nested { Break::Line } else { Break::Block }));
         let marker: AnyElement = match (item.task, start) {
             (Some(done), _) => div()
                 .mt(px(space::S4))
@@ -130,7 +175,7 @@ impl Renderer<'_, '_> {
     }
 
     /// Styled text, links clickable, faded by the reveal.
-    fn inline(&self, text: &Inline, size: f32) -> AnyElement {
+    fn inline(&self, text: &Inline, size: f32, brk: Break) -> AnyElement {
         let t = self.md.theme;
         let mut styles: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
         let mut links: Vec<(Range<usize>, String)> = Vec::new();
@@ -169,14 +214,19 @@ impl Renderer<'_, '_> {
             );
         }
         let body = div().text_size(px(size)).text_color(t.text);
+        let (shown, layout) = (SharedString::from(text.text.clone()), styled.layout().clone());
         if links.is_empty() {
-            return body.child(styled).into_any_element();
+            return body.child(self.piece(shown, layout, brk, styled)).into_any_element();
         }
         let (ranges, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
-        body.child(InteractiveText::new(gpui::ElementId::Name(self.id()), styled).on_click(ranges, move |ix, _, cx| {
-            cx.open_url(&urls[ix]);
-        }))
-        .into_any_element()
+        // A drag that ends on the link it started on selects; only a click opens it.
+        let select = self.md.select.map(|p| p.selectable().clone());
+        let links = InteractiveText::new(gpui::ElementId::Name(self.id()), styled).on_click(ranges, move |ix, _, cx| {
+            if !select.as_ref().is_some_and(|s| s.has_selection()) {
+                cx.open_url(&urls[ix]);
+            }
+        });
+        body.child(self.piece(shown, layout, brk, links)).into_any_element()
     }
 
     /// Fades for text whose bytes map to source offsets by `source`: none
@@ -206,14 +256,14 @@ impl Renderer<'_, '_> {
             .collect()
     }
 
-    fn code(&self, lang: Option<&str>, code: &str, source: Range<usize>) -> AnyElement {
+    fn code(&self, lang: Option<&str>, code: &str, source: Range<usize>, cx: &App) -> AnyElement {
         let t = self.md.theme;
         let code = code.strip_suffix('\n').unwrap_or(code);
         let spans = lang.and_then(Language::for_name).and_then(|l| syntax::highlight(l, code));
         // Code starts after the opening fence's line.
         let fence = self.md.src.get(source.clone()).and_then(|s| s.find('\n')).map_or(0, |n| n + 1);
         let mut offset = source.start + fence;
-        let lines = code.split('\n').enumerate().map(|(i, line)| {
+        let lines: Vec<_> = code.split('\n').enumerate().map(|(i, line)| {
             let mut hl: Vec<(Range<usize>, HighlightStyle)> = spans
                 .as_ref()
                 .and_then(|s| s.get(i))
@@ -228,38 +278,61 @@ impl Renderer<'_, '_> {
             offset += line.len() + 1;
             let fades = self.fades(line, |b| start + b);
             hl = gpui::combine_highlights(hl, fades).collect();
+            let text = SharedString::from(line.to_string());
+            let styled = StyledText::new(text.clone()).with_highlights(hl);
+            let layout = styled.layout().clone();
             div()
                 .min_h(px(self.md.size * 1.4))
                 .whitespace_nowrap()
-                .child(StyledText::new(SharedString::from(line.to_string())).with_highlights(hl))
-        });
+                .child(self.piece(text, layout, if i == 0 { Break::Block } else { Break::Line }, styled))
+        }).collect();
+        let id = self.id();
+        // The copy button stays put in the corner while the code scrolls sideways.
         div()
-            .id(gpui::ElementId::Name(self.id()))
-            .p(px(metrics::GAP))
-            .rounded(px(t.style.row_radius))
-            .bg(t.card)
-            .border_1()
-            .border_color(t.hairline)
-            .font_family(t.style.font_code)
-            .text_size(px(self.md.size * 0.9))
-            .text_color(t.text)
-            .overflow_x_scroll()
-            .children(lines)
+            .relative()
+            .group(id.clone())
+            .child(
+                div()
+                    .id(ElementId::Name(id.clone()))
+                    .p(px(metrics::GAP))
+                    .rounded(px(t.style.row_radius))
+                    .bg(t.card)
+                    .border_1()
+                    .border_color(t.hairline)
+                    .font_family(t.style.font_code)
+                    .text_size(px(self.md.size * 0.9))
+                    .text_color(t.text)
+                    .overflow_x_scroll()
+                    .children(lines),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(space::S4))
+                    .right(px(space::S4))
+                    .child(copy_button(&t, id, SharedString::from(code.to_string()), cx)),
+            )
             .into_any_element()
     }
 
     fn table(&self, align: &[Align], head: &[Inline], rows: &[Vec<Inline>]) -> AnyElement {
         let t = self.md.theme;
+        // Copied as tab-separated rows.
         let row = |cells: &[Inline], header: bool| {
             div().flex().border_b_1().border_color(t.hairline).children(cells.iter().enumerate().map(|(i, cell)| {
+                let brk = match (i, header) {
+                    (0, true) => Break::Block,
+                    (0, false) => Break::Line,
+                    _ => Break::Cell,
+                };
                 let d = div().flex_1().min_w_0().px(px(space::S8)).py(px(space::S6)).flex();
                 let d = match align.get(i) {
                     Some(Align::Right) => d.justify_end(),
                     Some(Align::Center) => d.justify_center(),
                     _ => d,
                 };
-                d.when(header, |d| d.font_weight(FontWeight::SEMIBOLD)).child(self.inline(cell, self.md.size))
-            }))
+                d.when(header, |d| d.font_weight(FontWeight::SEMIBOLD)).child(self.inline(cell, self.md.size, brk))
+            }).collect::<Vec<_>>())
         };
         div()
             .flex()
@@ -271,5 +344,60 @@ impl Renderer<'_, '_> {
             .child(row(head, true).bg(t.card))
             .children(rows.iter().map(|r| row(r, false)))
             .into_any_element()
+    }
+}
+
+// Lucide `copy` and `check` (ISC).
+const COPY_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>"#;
+const CHECK_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
+
+/// How long "Copied" stays before it fades out.
+const COPIED_FOR: Duration = Duration::from_millis(1200);
+
+/// The copy button clicked last, and when: it says "Copied" for a moment.
+#[derive(Default)]
+struct LastCopy(Option<(SharedString, Instant)>);
+
+impl gpui::Global for LastCopy {}
+
+/// A button that copies `text`, shown while its `group` is hovered; once
+/// clicked it says "Copied", fading in and out, whether hovered or not.
+fn copy_button(t: &Theme, group: SharedString, text: SharedString, cx: &App) -> AnyElement {
+    let since = cx
+        .try_global::<LastCopy>()
+        .and_then(|c| c.0.as_ref())
+        .filter(|(id, _)| *id == group)
+        .map(|(_, at)| at.elapsed())
+        .filter(|e| *e < COPIED_FOR + motion::FADE_OUT);
+    let id = group.clone();
+    let button = icon_button(t, ElementId::Name(format!("{group}-copy").into()), if since.is_some() { CHECK_ICON } else { COPY_ICON }, t.style.icon_button_small(), false)
+        .bg(t.glass_raised)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            cx.set_global(LastCopy(Some((id.clone(), Instant::now()))));
+            cx.refresh_windows();
+            // Redraw when the word fades out, and when it is gone.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(COPIED_FOR).await;
+                cx.refresh();
+                cx.background_executor().timer(motion::FADE_OUT).await;
+                cx.refresh();
+            })
+            .detach();
+        });
+    let row = div().flex().items_center().gap(px(space::S4)).text_size(px(fonts::CAPTION)).text_color(t.text_muted);
+    match since {
+        None => row.opacity(0.).group_hover(group, |s| s.opacity(1.)).child(button).into_any_element(),
+        Some(e) => {
+            let (fade, out) = if e < COPIED_FOR { (motion::FADE_IN, false) } else { (motion::FADE_OUT, true) };
+            row.child(div().child("Copied").with_animation(
+                ElementId::Name(format!("{group}-copied-{out}").into()),
+                Animation::new(fade).with_easing(motion::standard()),
+                move |d, p| d.opacity(if out { 1. - p } else { p }),
+            ))
+            .child(button)
+            .into_any_element()
+        }
     }
 }

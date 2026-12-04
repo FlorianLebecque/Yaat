@@ -37,7 +37,9 @@ use crate::{
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
     registry::{self, Module, Registry},
+    text_select::{Pieces, Selectable},
 };
+use scroll_core::text_select::Break;
 use scroll_core::markdown::{self as md, Doc};
 
 /// `"agent"` settings.
@@ -584,6 +586,8 @@ pub struct AgentView {
     /// The send/stop button's shape: 0 the send arrow, 1 the stop square.
     morph: motion::Glide,
     scroll: ScrollArea,
+    /// The transcript's text, selectable.
+    select: Selectable,
     /// The transcript keeps its end in view; scrolling up stops that,
     /// scrolling back to the end resumes it.
     follow: bool,
@@ -687,6 +691,7 @@ impl AgentView {
             recalled: None,
             morph: motion::Glide::new(0.),
             scroll: ScrollArea::new(20.),
+            select: Selectable::new(cx),
             follow: true,
             streaming: HashMap::new(),
             expanded: Default::default(),
@@ -1095,7 +1100,7 @@ impl AgentView {
         let task = node.checked_sub(1).and_then(|n| self.agent_tasks().get(n).map(|&i| &self.tasks[i]));
         let parent = task.and_then(|t| t.tool_use_id.clone());
         let shown = (0..self.entries.len()).filter(|&ix| self.entries[ix].parent == parent).collect();
-        let body = self.render_transcript(shown, cx);
+        let body = self.render_transcript(shown, false, cx);
         self.page(ElementId::NamedInteger("graph-transcript".into(), node as u64), body)
     }
 
@@ -1611,6 +1616,13 @@ impl AgentView {
                 }
             }
         }
+        // A selection dragged past the top or bottom scrolls toward it.
+        let dragged = self.select.edge_scroll(&mut self.scroll, window);
+        if dragged < 0. {
+            self.follow = false;
+        } else if dragged > 0. && self.near_bottom() {
+            self.follow = true;
+        }
         // The same glide as every other view; following keeps its target at the end.
         self.scroll.scroll.set_max(self.scroll.max());
         if self.follow && self.scroll.scroll.target() != self.scroll.max() {
@@ -1707,7 +1719,8 @@ impl AgentView {
     /// A run of tool calls between replies, as one quiet line: what runs now,
     /// or how many steps ran. Clicking it lists them. The replies are the
     /// conversation; the steps are how the agent got there.
-    fn render_steps(&self, steps: &[usize], cx: &mut Context<Self>) -> AnyElement {
+    /// Shown in full, each step's name, summary and output are selectable `pieces`.
+    fn render_steps(&self, steps: &[usize], pieces: Option<&Pieces>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let id = self.entries[steps[0]].id;
         let open = self.expanded.contains(&id);
@@ -1741,15 +1754,23 @@ impl AgentView {
                 (state, format!("{n} step{}", if n == 1 { "" } else { "s" }), names.join(", "))
             }
         };
-        let row = |state, name: String, summary: String| {
+        // `pieces`: the row's text selects (the steps shown in full; the run's own row is a button).
+        let row = |state, name: String, summary: String, pieces: Option<&Pieces>| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(space::S6))
                 .min_w_0()
                 .child(dot(state))
-                .child(div().flex_none().text_color(t.text_muted).child(name))
-                .child(div().min_w_0().truncate().font_family(t.style.font_code).text_color(t.text_faint).child(summary))
+                .child(div().flex_none().text_color(t.text_muted).child(selectable_text(pieces, name, Break::Block)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(t.style.font_code)
+                        .text_color(t.text_faint)
+                        .child(selectable_text(pieces, summary, Break::Cell)),
+                )
         };
         div()
             .flex()
@@ -1757,7 +1778,7 @@ impl AgentView {
             .gap(px(space::S4))
             .text_size(px(fonts::SECONDARY))
             .child(
-                row(state, label, detail)
+                row(state, label, detail, None)
                     .id(ElementId::NamedInteger("steps".into(), id))
                     .px(px(space::S6))
                     .py(px(space::S4))
@@ -1781,9 +1802,16 @@ impl AgentView {
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .child(row(*state, name.to_string(), summary.to_string()))
+                        .child(row(*state, name.to_string(), summary.to_string(), pieces))
                         .when_some((*output).clone(), |d, out| {
-                            d.child(div().pl(px(metrics::DOT + space::S6)).truncate().font_family(t.style.font_code).text_color(t.text_faint).child(out))
+                            d.child(
+                                div()
+                                    .pl(px(metrics::DOT + space::S6))
+                                    .truncate()
+                                    .font_family(t.style.font_code)
+                                    .text_color(t.text_faint)
+                                    .child(selectable_text(pieces, out, Break::Line)),
+                            )
                         })
                 })))
             })
@@ -1792,7 +1820,8 @@ impl AgentView {
 
     /// The entries `shown` (indices, in order); consecutive tool calls draw as one
     /// run of steps. A subagent's call is its own card (its steps live in its transcript).
-    fn render_transcript(&self, shown: Vec<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// `selectable`: the tab's own transcript, whose text selects.
+    fn render_transcript(&self, shown: Vec<usize>, selectable: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let step = |ix: usize| matches!(self.entries[ix].kind, EntryKind::Tool { .. }) && self.subagent_at(ix).is_none();
         let mut out = Vec::new();
         let mut i = 0;
@@ -1803,16 +1832,17 @@ impl AgentView {
                     end += 1;
                 }
             }
-            out.push(self.render_entry(shown[i], &shown[i..end], cx));
+            out.push(self.render_entry(shown[i], &shown[i..end], selectable, cx));
             i = end;
         }
         out
     }
 
     /// One entry; a tool call stands for its run of `steps` (entry indices).
-    fn render_entry(&self, ix: usize, steps: &[usize], cx: &mut Context<Self>) -> AnyElement {
+    fn render_entry(&self, ix: usize, steps: &[usize], selectable: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let e = &self.entries[ix];
+        let pieces = selectable.then(|| self.select.group(e.id));
         let body: AnyElement = match &e.kind {
             EntryKind::User(text, files) => div()
                 .ml(px(space::S24 + space::S8))
@@ -1824,7 +1854,7 @@ impl AgentView {
                 .bg(t.card)
                 .text_color(t.text)
                 .when(!files.is_empty(), |d| d.child(self.render_files(files.iter().cloned(), None, cx)))
-                .when(!text.is_empty(), |d| d.child(text.clone()))
+                .when(!text.is_empty(), |d| d.child(selectable_text(pieces.as_ref(), text.clone(), Break::Block)))
                 .into_any_element(),
             // Laid out whole, unrevealed text hidden: lines don't reflow as words surface.
             EntryKind::Assistant { text, doc, reveal } => markdown::render(
@@ -1835,12 +1865,15 @@ impl AgentView {
                     size: fonts::BODY,
                     reveal: Some(*reveal),
                     id: format!("reply-{}", e.id).into(),
+                    select: pieces.as_ref(),
                 },
                 cx,
             ),
-            EntryKind::Notice(text) => {
-                div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(text.clone()).into_any_element()
-            }
+            EntryKind::Notice(text) => div()
+                .text_size(px(fonts::SECONDARY))
+                .text_color(t.text_faint)
+                .child(selectable_text(pieces.as_ref(), text.clone(), Break::Block))
+                .into_any_element(),
             // A subagent's call: one card for all its work, which lives in its transcript.
             EntryKind::Tool { .. } if let Some(ti) = self.subagent_at(ix) => {
                 let node = self.task_node(&self.tasks[ti]);
@@ -1885,7 +1918,7 @@ impl AgentView {
                     }))
                     .into_any_element()
             }
-            EntryKind::Tool { .. } => self.render_steps(steps, cx),
+            EntryKind::Tool { .. } => self.render_steps(steps, pieces.as_ref(), cx),
             EntryKind::Edit { path, added, removed } => div()
                 .flex()
                 .items_center()
@@ -1896,7 +1929,14 @@ impl AgentView {
                 .bg(t.accent_fill)
                 .text_size(px(fonts::SECONDARY))
                 .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child("Edited"))
-                .child(div().min_w_0().truncate().font_family(t.style.font_code).text_color(t.text_muted).child(path.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(t.style.font_code)
+                        .text_color(t.text_muted)
+                        .child(selectable_text(pieces.as_ref(), path.clone(), Break::Block)),
+                )
                 .child(div().flex_1())
                 .child(div().text_color(t.text_muted).child(format!("+{added} −{removed}")))
                 .into_any_element(),
@@ -2102,7 +2142,12 @@ impl AgentView {
                             .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(format!("Allow {tool}?")))
                             .when_some(status, |d, s| d.child(div().flex_1()).child(div().text_color(t.text_faint).child(s))),
                     )
-                    .child(div().font_family(t.style.font_code).text_color(t.text_muted).child(summary.clone()))
+                    .child(
+                        div()
+                            .font_family(t.style.font_code)
+                            .text_color(t.text_muted)
+                            .child(selectable_text(pieces.as_ref(), summary.clone(), Break::Block)),
+                    )
                     .when(pending, |d| {
                         d.child(
                             div()
@@ -2465,8 +2510,9 @@ impl Render for AgentView {
             self.asking = None;
         }
         let t = self.theme;
+        self.select.begin_frame(self.scroll.scroll.offset(), self.scroll.view_height(), window, cx);
         let shown = (0..self.entries.len()).filter(|&ix| self.in_main(ix)).collect();
-        let entries = self.render_transcript(shown, cx);
+        let entries = self.render_transcript(shown, true, cx);
         div()
             .size_full()
             .flex()
@@ -2494,6 +2540,9 @@ impl Render for AgentView {
                             .children(entries)
                             .children(self.render_activity()),
                     )
+                    .child(self.select.mouse_layer(cx.entity_id()))
+                    .key_context(self.select.key_context())
+                    .track_focus(&self.select.focus_handle())
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                         // Up leaves the end; reaching it again follows it.
                         if this.scroll.wheel(e) < 0. {
@@ -2509,6 +2558,14 @@ impl Render for AgentView {
             .children(self.render_tasks(cx))
             .child(self.render_input(window, cx))
             .children(self.render_modal(window, cx))
+    }
+}
+
+/// `text` as a selectable piece when the transcript selects, else as it is.
+fn selectable_text(pieces: Option<&Pieces>, text: impl Into<SharedString>, brk: Break) -> AnyElement {
+    match pieces {
+        Some(p) => p.text(text, brk),
+        None => text.into().into_any_element(),
     }
 }
 
