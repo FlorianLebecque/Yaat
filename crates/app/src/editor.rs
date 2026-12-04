@@ -317,6 +317,10 @@ pub struct Editor {
     /// The buffer version the spans were parsed from.
     parsed_version: Option<u64>,
     scroll: SmoothScroll,
+    /// Sideways, across lines longer than the view; never in a wrapped prompt.
+    hscroll: SmoothScroll,
+    /// The widest line drawn since the text last changed; bounds `hscroll`.
+    widest: f32,
     /// Row height, from settings.
     line_h: f32,
     /// The file's language id, for per-language settings.
@@ -394,6 +398,8 @@ impl Editor {
             spans: Vec::new(),
             parsed_version: None,
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
+            hscroll: SmoothScroll::free(defaults.font_size),
+            widest: 0.,
             line_h: EditorSettings::default().line_height,
             language: None,
             theme,
@@ -600,6 +606,8 @@ impl Editor {
         }
         rows.extend((next_line..lines.len()).map(|ix| line(ix, false)));
         self.hunks = hunks;
+        // Measured again from what the next frame draws.
+        self.widest = 0.;
         self.language = Language::for_path(&file.path).map(Language::id);
         self.set_rows(rows, cx);
 
@@ -749,6 +757,21 @@ impl Editor {
         (row, x)
     }
 
+    /// Long lines run past the edge and scroll sideways; a prompt wraps them.
+    fn scrolls_x(&self) -> bool {
+        self.mode != Mode::Prompt
+    }
+
+    /// How far the text is scrolled sideways.
+    fn x_offset(&self) -> f32 {
+        if self.scrolls_x() { self.hscroll.offset() } else { 0. }
+    }
+
+    /// How wide the text shows, right of the gutter.
+    fn text_w(&self) -> f32 {
+        self.area.get().size.width.as_f32() - self.gutter_w()
+    }
+
     fn gutter_w(&self) -> f32 {
         match self.mode {
             Mode::File => 9. * (self.lines.len().max(1).ilog10() as f32 + 1.) + 28.,
@@ -794,7 +817,7 @@ impl Editor {
         let b = &self.buffer.read(cx).buffer;
         let Some(text) = self.lines.get(line) else { return 0 };
         let piece = SharedString::from(text[start..end.min(text.len())].to_string());
-        let x = (position.x - area.origin.x).as_f32() - self.gutter_w();
+        let x = (position.x - area.origin.x).as_f32() - self.gutter_w() + self.x_offset();
         let column = if piece.is_empty() { 0 } else { self.shape(&piece, window).closest_index_for_x(px(x.max(0.))) };
         // A click past a wrapped row's end lands before the wrap, not on the next row.
         let wrapped = end < text.len();
@@ -858,12 +881,19 @@ impl Editor {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let dy = -event.delta.pixel_delta(px(self.line_h)).y.as_f32();
+        let delta = event.delta.pixel_delta(px(self.line_h));
+        let (dx, dy) = (-delta.x.as_f32(), -delta.y.as_f32());
         if dy != 0. {
             self.scroll.scroll_by(dy, event.delta.precise(), Instant::now());
         }
+        // Sideways: a touchpad's horizontal swipe, or Shift with a wheel
+        // (the platform turns it into horizontal deltas).
+        if dx != 0. && self.scrolls_x() {
+            self.hscroll.scroll_by(dx, event.delta.precise(), Instant::now());
+        }
         if event.touch_phase == TouchPhase::Ended {
             self.scroll.settle();
+            self.hscroll.settle();
         }
         cx.notify();
     }
@@ -942,6 +972,14 @@ impl Render for Editor {
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
         let scale = window.scale_factor();
         let offset = (self.scroll.offset() * scale).round() / scale;
+        if self.hscroll.tick(now) {
+            if cx.reduce_motion() {
+                self.hscroll.finish();
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        let offset_x = if self.scrolls_x() { (self.hscroll.offset() * scale).round() / scale } else { 0. };
         let pad = self.pad();
         let changed_bg = Hsla { a: 0.10, ..t.origin.agent };
         let focused = self.focus.is_focused(window);
@@ -1024,6 +1062,10 @@ impl Render for Editor {
             })
             .collect();
 
+        // Text right of the gutter, clipped to it and moved by the sideways
+        // scroll; the gutter stays put.
+        let scrolled = |text: gpui::Div| div().flex_1().min_w_0().h_full().overflow_hidden().child(text.left(px(-offset_x)));
+        let mut widest = 0f32;
         let rows: Vec<gpui::Div> = (first..last)
             .map(|r| {
                 let dy = fx.row_offset(r);
@@ -1086,6 +1128,7 @@ impl Render for Editor {
                             .filter_map(|(r, shown)| Some((clip(r)?, shown)))
                             .collect();
                         let (shaped, colors) = self.shape_styled(&text, &highlights, window);
+                        widest = widest.max(shaped.width.as_f32());
                         let line_ix = *ix;
                         let shift = |i: usize| if whole { fx.shift_x(line_ix, i) } else { 0. };
                         let x = |i: usize| shaped.x_for_index(i).as_f32() + shift(i);
@@ -1094,7 +1137,7 @@ impl Render for Editor {
                         let past_w = self.font_size * 0.3;
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
                             .child(gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }))
-                            .child(
+                            .child(scrolled(
                                 div()
                                     .relative()
                                     .h_full()
@@ -1113,17 +1156,29 @@ impl Render for Editor {
                                         div().absolute().top(px(0.)).bottom(px(0.)).left(px(left)).w(px(right - left)).bg(selection_bg)
                                     }))
                                     .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
-                            )
+                            ))
                     }
                     Row::Removed(text) => row
                         .border_l_2()
                         .border_color(t.hairline)
                         .child(gutter(String::new()))
-                        .child(div().text_color(t.text_faint).line_through().whitespace_nowrap().child(text.clone())),
+                        .child(scrolled(
+                            div().relative().h_full().flex().items_center().text_color(t.text_faint).line_through().whitespace_nowrap().child(text.clone()),
+                        )),
                     Row::Bar(hi) => row.child(div().w(gutter_w).flex_none()).child(self.render_bar(*hi, cx)),
                 }
             })
             .collect();
+        // Sideways, as far as the widest line drawn lets the caret past its end.
+        if self.scrolls_x() && widest > self.widest {
+            self.widest = widest;
+        }
+        let max_x = if self.scrolls_x() { (self.widest + CARET_ROOM - self.text_w()).max(0.) } else { 0. };
+        self.hscroll.set_max(max_x);
+        if self.hscroll.offset() != offset_x && offset_x > max_x {
+            // The text got narrower under the view: draw it again, in bounds.
+            window.request_animation_frame();
+        }
 
         let in_review = !self.hunks.is_empty();
         let area = self.area.clone();
@@ -1190,7 +1245,7 @@ impl Render for Editor {
                                     .overflow_hidden()
                                     .children(g.lines.iter().map(|(l, fades)| {
                                         let colors = vec![(l.len(), t.text_muted)];
-                                        div().h(px(line_h)).flex().items_center().child(motion_line(
+                                        div().h(px(line_h)).relative().left(px(-offset_x)).flex().items_center().child(motion_line(
                                             l.clone(),
                                             colors,
                                             fades.clone(),
@@ -1221,19 +1276,22 @@ impl Render for Editor {
                                 ),
                         )
                     })
-                    // Carets, over the text. Static between moves: the design has no looping motion.
-                    .children(self.carets.iter().map(|g| {
-                        let row = (g[1].target / line_h) as usize;
-                        let border = if matches!(self.rows.get(row), Some(Row::Line { changed: true, .. })) { 2. } else { 0. };
-                        div()
-                            .absolute()
-                            .top(px(pad + g[1].value - offset + line_h * 0.15))
-                            .h(px(line_h * 0.7))
-                            // Never past the clipped left edge: a caret at column 0 of a prompt stays whole.
-                            .left(gutter_w + px((border + g[0].value - 0.75).max(0.)))
-                            .w(px(CARET_W))
-                            .bg(t.accent)
-                    })),
+                    // Carets, over the text, clipped beside the gutter. Static
+                    // between moves: the design has no looping motion.
+                    .child(div().absolute().top(px(0.)).bottom(px(0.)).left(gutter_w).right(px(0.)).overflow_hidden().children(
+                        self.carets.iter().map(|g| {
+                            let row = (g[1].target / line_h) as usize;
+                            let border = if matches!(self.rows.get(row), Some(Row::Line { changed: true, .. })) { 2. } else { 0. };
+                            div()
+                                .absolute()
+                                .top(px(pad + g[1].value - offset + line_h * 0.15))
+                                .h(px(line_h * 0.7))
+                                // Never past the clipped left edge: a caret at column 0 of a prompt stays whole.
+                                .left(px((border + g[0].value - 0.75).max(0.) - offset_x))
+                                .w(px(CARET_W))
+                                .bg(t.accent)
+                        }),
+                    )),
             )
             .when(in_review, |d| {
                 let button = |id: &'static str, label: &'static str| {
@@ -1697,7 +1755,7 @@ impl EntityInputHandler for Editor {
         let area = self.area.get();
         let y = self.pad() + row as f32 * self.line_h - self.scroll.offset();
         Some(Bounds::new(
-            area.origin + point(px(self.gutter_w() + x), px(y)),
+            area.origin + point(px(self.gutter_w() + x - self.x_offset()), px(y)),
             size(px(CARET_W), px(self.line_h)),
         ))
     }
