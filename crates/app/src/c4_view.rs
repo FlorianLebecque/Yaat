@@ -764,7 +764,7 @@ impl C4View {
             .map(|(i, n)| NodeDraw {
                 rect: cam.rect(layout.nodes[i]),
                 shape: Shape::of(&n.style),
-                color: scene::color(n.style.color.as_deref(), &custom, "primary"),
+                color: scene::color(&self.theme, n.style.color.as_deref(), &custom, "primary"),
                 compound: !n.children.is_empty(),
                 compound_alpha: n.style.opacity.unwrap_or(15) as f32 / 100. * 0.4,
                 hovered: interactive && self.hovered == Some(i),
@@ -782,7 +782,7 @@ impl C4View {
                 EdgeDraw {
                     points: path.points.iter().map(|&(x, y)| cam.point(x, y)).collect(),
                     tip: path.end_tip.map(|(x, y)| cam.point(x, y)),
-                    color: scene::color(style.color.as_deref(), &custom, "gray"),
+                    color: scene::color(&self.theme, style.color.as_deref(), &custom, "gray"),
                     line: Line::of(&style),
                     head: style.head.as_deref() != Some("none"),
                 }
@@ -880,7 +880,7 @@ impl C4View {
         }
         let (view, layout) = (&shown.view, &shown.layout);
         let custom = self.model.as_ref().map(|m| m.colors.clone()).unwrap_or_default();
-        let colors: Vec<Hsla> = view.nodes.iter().map(|n| scene::color(n.style.color.as_deref(), &custom, "primary")).collect();
+        let colors: Vec<Hsla> = view.nodes.iter().map(|n| scene::color(&t, n.style.color.as_deref(), &custom, "primary")).collect();
 
         // Edge labels, centred on dot's label positions.
         for path in &layout.edges {
