@@ -90,6 +90,19 @@ pub struct EditorSettings {
     /// How long text motion takes (fades, gaps, slides, the caret's glide):
     /// 1 as designed, 2 twice as long, 0 off.
     pub motion: f32,
+    /// The band behind each line holding a caret.
+    pub line_highlight: LineHighlight,
+}
+
+/// Where `editor.line_highlight` draws the caret line's band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineHighlight {
+    None,
+    Gutter,
+    Line,
+    #[default]
+    All,
 }
 
 /// How long text motion takes, from `editor.motion`: 0 with reduced motion.
@@ -99,7 +112,7 @@ pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1. }
+        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All }
     }
 }
 
@@ -133,6 +146,12 @@ impl yaat_core::settings::Settings for EditorSettings {
                 title: "Text motion",
                 help: "How long text motion takes: 1 as designed, 2 twice as long, 0 off.",
                 kind: Kind::Number { min: 0., max: 4., step: 0.25, from: 1. },
+            },
+            Field {
+                key: "line_highlight",
+                title: "Caret line",
+                help: "The band behind each line holding a caret: across the line numbers, the text, both, or none.",
+                kind: Kind::Choice(&["all", "line", "gutter", "none"]),
             },
         ]
     };
@@ -1454,6 +1473,25 @@ impl Render for Editor {
             self.caret_frame = None;
         }
         let carets = &self.carets;
+        // The caret lines: their numbers brighten, and a band runs behind
+        // them, gliding with each caret (where its head is, unfocused).
+        let caret_lines: std::collections::HashSet<usize> = if self.mode == Mode::File {
+            self.edit.selections().iter().map(|s| b.line_of(s.head)).collect()
+        } else {
+            Default::default()
+        };
+        let band = (self.mode == Mode::File).then_some(settings.line_highlight).filter(|h| *h != LineHighlight::None);
+        let mut band_ys: Vec<(usize, f32)> = if !carets.is_empty() {
+            carets.iter().map(|g| ((g[1].target / line_h).round() as usize, g[1].value)).collect()
+        } else {
+            caret_lines
+                .iter()
+                .filter_map(|&l| self.line_rows.get(l).map(|&row| (row, row as f32 * line_h + fx.row_offset(row))))
+                .collect()
+        };
+        band_ys.sort_by_key(|(row, _)| *row);
+        band_ys.dedup_by_key(|(row, _)| *row);
+        let band_bg = Hsla { a: if focused { 0.06 } else { 0.03 }, ..t.text };
 
         // Per visible line: selected byte spans (and whether the selection
         // runs past the line's end) and text fading in.
@@ -1497,14 +1535,14 @@ impl Render for Editor {
                     .flex()
                     .items_center()
                     .when(dy != 0., |d| d.relative().top(px(dy)));
-                let gutter = |label: String| {
+                let gutter = |label: String, caret: bool| {
                     div()
                         .w(gutter_w)
                         .flex_none()
                         .when(gutter_w > px(0.), |d| d.pr(px(space::S16)))
                         .flex()
                         .justify_end()
-                        .text_color(t.text_faint)
+                        .text_color(if caret { t.text_muted } else { t.text_faint })
                         .child(label)
                 };
                 match &self.rows[r] {
@@ -1571,7 +1609,7 @@ impl Render for Editor {
                         });
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
                             .child(
-                                gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() })
+                                gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }, caret_lines.contains(ix))
                                     .when_some(line_problems, |d, (worst, _)| d.text_color(severity_color(&t, *worst))),
                             )
                             .child(scrolled(
@@ -1599,7 +1637,7 @@ impl Render for Editor {
                     Row::Removed(text) => row
                         .border_l_2()
                         .border_color(t.hairline)
-                        .child(gutter(String::new()))
+                        .child(gutter(String::new(), false))
                         .child(scrolled(
                             div().relative().h_full().flex().items_center().text_color(t.text_faint).line_through().whitespace_nowrap().child(text.clone()),
                         )),
@@ -1672,6 +1710,17 @@ impl Render for Editor {
                         .absolute()
                         .size_full(),
                     )
+                    // Caret line bands, under the text.
+                    .children(band.into_iter().flat_map(|h| {
+                        band_ys.iter().map(move |&(_, y)| {
+                            let d = div().absolute().top(px(pad + y - offset)).h(px(line_h)).bg(band_bg);
+                            match h {
+                                LineHighlight::Gutter => d.left(px(0.)).w(gutter_w),
+                                LineHighlight::Line => d.left(gutter_w).right(px(0.)),
+                                _ => d.left(px(0.)).right(px(0.)),
+                            }
+                        })
+                    }))
                     .child(
                         div()
                             .absolute()
