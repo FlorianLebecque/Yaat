@@ -208,6 +208,9 @@ impl Selectable {
     /// With `shift`, the selection there is extended to it instead.
     fn press(&self, p: Point<Pixels>, clicks: usize, shift: bool) {
         let mut s = self.0.borrow_mut();
+        // The drag starts here: the last drag's pointer, maybe past an edge
+        // (or the default, above the area), would scroll the view at once.
+        s.pointer = p;
         let Some(at) = s.position_at(p) else {
             s.selection = None;
             return;
