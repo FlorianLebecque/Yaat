@@ -553,7 +553,15 @@ impl Editor {
         cx.notify();
     }
 
+    /// Why the file is read-only, when it could not be read as text.
+    fn unreadable<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.buffer.read(cx).unreadable.as_deref()
+    }
+
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.unreadable(cx).is_some() {
+            return;
+        }
         let text = if self.mode == Mode::Field { one_line(text) } else { text.into() };
         let text = text.as_ref();
         let buffer = self.buffer.clone();
@@ -568,6 +576,9 @@ impl Editor {
     }
 
     pub fn delete(&mut self, d: Delete, cx: &mut Context<Self>) {
+        if self.unreadable(cx).is_some() {
+            return;
+        }
         let buffer = self.buffer.clone();
         buffer.update(cx, |f, cx| {
             if let Err(e) = self.edit.delete(&mut f.buffer, Author::User, d) {
@@ -623,7 +634,7 @@ impl Editor {
         let Some(text) = item.text() else { return };
         let lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(&text).split('\n').collect();
         let carets = self.edit.selections().len();
-        if carets > 1 && lines.len() == carets {
+        if carets > 1 && lines.len() == carets && self.unreadable(cx).is_none() {
             let buffer = self.buffer.clone();
             buffer.update(cx, |f, cx| {
                 if let Err(e) = self.edit.insert_each(&mut f.buffer, Author::User, &lines) {
@@ -1349,6 +1360,7 @@ impl Render for Editor {
         }
         let line_h = self.line_h;
         let empty_prompt = self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty());
+        let unreadable: Option<SharedString> = self.unreadable(cx).map(|why| format!("{why} It is not shown, and Yaat will not save over it.").into());
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
                 self.scroll.finish();
@@ -1711,6 +1723,20 @@ impl Render for Editor {
                                     gpui::Animation::new(motion::TEXT_IN.mul_f32(self.motion_scale.max(0.01))).with_easing(motion::standard()),
                                     |d, p| d.opacity(p),
                                 ),
+                        )
+                    })
+                    // A file that could not be read says why instead of showing empty.
+                    .when_some(unreadable, |d, why| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(gutter_w)
+                                .top(px(pad))
+                                .h(px(line_h))
+                                .flex()
+                                .items_center()
+                                .text_color(t.text_muted)
+                                .child(why),
                         )
                     })
                     // Carets, over the text, clipped beside the gutter. Static
