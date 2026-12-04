@@ -182,6 +182,9 @@ pub enum Mode {
 const PROMPT_MAX_ROWS: usize = 8;
 /// Room kept right of a prompt's wrapped text for the caret.
 const CARET_ROOM: f32 = 4.;
+/// Room kept beside a caret scrolled into view sideways, in font sizes
+/// (about three characters).
+const SIDE_MARGIN: f32 = 2.;
 /// Width of the beam caret, shared with the terminal so both draw the same.
 pub(crate) const CARET_W: f32 = 1.5;
 /// Height of a hunk bar's Keep/Revert buttons, sized to sit inside a text line.
@@ -321,6 +324,10 @@ pub struct Editor {
     hscroll: SmoothScroll,
     /// The widest line drawn since the text last changed; bounds `hscroll`.
     widest: f32,
+    /// The text changed: `widest` is taken from the next frame alone.
+    remeasure: bool,
+    /// A buffer offset to scroll into view sideways at the next render.
+    reveal_x: Option<usize>,
     /// Row height, from settings.
     line_h: f32,
     /// The file's language id, for per-language settings.
@@ -400,6 +407,8 @@ impl Editor {
             scroll: SmoothScroll::new(EditorSettings::default().line_height),
             hscroll: SmoothScroll::free(defaults.font_size),
             widest: 0.,
+            remeasure: false,
+            reveal_x: None,
             line_h: EditorSettings::default().line_height,
             language: None,
             theme,
@@ -607,7 +616,7 @@ impl Editor {
         rows.extend((next_line..lines.len()).map(|ix| line(ix, false)));
         self.hunks = hunks;
         // Measured again from what the next frame draws.
-        self.widest = 0.;
+        self.remeasure = true;
         self.language = Language::for_path(&file.path).map(Language::id);
         self.set_rows(rows, cx);
 
@@ -873,6 +882,9 @@ impl Editor {
         if line >= self.line_rows.len() {
             return;
         }
+        if self.scrolls_x() {
+            self.reveal_x = Some(at);
+        }
         let (row, _) = self.row_of(line, at - b.line_start(line));
         let height = self.area.get().size.height.as_f32() - 2. * self.pad();
         if height > 0. {
@@ -972,6 +984,22 @@ impl Render for Editor {
         // Draw on whole device pixels so glyphs stay crisp mid-glide.
         let scale = window.scale_factor();
         let offset = (self.scroll.offset() * scale).round() / scale;
+        // A caret asked to be shown sideways: its x needs the window, so here.
+        let mut revealed_x = 0f32;
+        if let Some(at) = self.reveal_x.filter(|_| self.text_w() > 0.) {
+            self.reveal_x = None;
+            let b = &self.buffer.read(cx).buffer;
+            let at = at.min(b.len());
+            let line = b.line_of(at).min(self.lines.len().saturating_sub(1));
+            let (_, x) = self.place(line, at - b.line_start(line), window);
+            let text_w = self.text_w();
+            // Its line may not have been drawn yet (a jump to a far line).
+            revealed_x = x;
+            self.widest = self.widest.max(x);
+            self.hscroll.set_max((self.widest + CARET_ROOM - text_w).max(0.));
+            let margin = (self.font_size * SIDE_MARGIN).min(text_w / 4.);
+            self.hscroll.reveal_range(x - margin, x + CARET_W + margin, text_w, now);
+        }
         if self.hscroll.tick(now) {
             if cx.reduce_motion() {
                 self.hscroll.finish();
@@ -1170,7 +1198,9 @@ impl Render for Editor {
             })
             .collect();
         // Sideways, as far as the widest line drawn lets the caret past its end.
-        if self.scrolls_x() && widest > self.widest {
+        if std::mem::take(&mut self.remeasure) {
+            self.widest = widest.max(revealed_x);
+        } else if widest > self.widest {
             self.widest = widest;
         }
         let max_x = if self.scrolls_x() { (self.widest + CARET_ROOM - self.text_w()).max(0.) } else { 0. };
