@@ -120,17 +120,31 @@ impl Selectable {
         self.0.borrow().selection.is_some_and(|s| !s.is_empty())
     }
 
-    /// The button went down at `p` (window coordinates): a new selection
-    /// starts there.
-    fn press(&self, p: Point<Pixels>) {
+    /// The button went down at `p` (window coordinates), the `clicks`th
+    /// time in a row: a selection starts there, of the word on a double
+    /// click, of the whole piece (a paragraph, a code line) on a triple one.
+    /// With `shift`, the selection there is extended to it instead.
+    fn press(&self, p: Point<Pixels>, clicks: usize, shift: bool) {
         let mut s = self.0.borrow_mut();
         let Some(at) = s.position_at(p) else {
             s.selection = None;
             return;
         };
-        let (from, unit) = ((at, at), Unit::Char);
-        s.selection = Some(Selection::caret(at));
-        s.head = None;
+        if let Some(sel) = s.selection.filter(|_| shift && clicks == 1) {
+            s.selection = Some(Selection { anchor: sel.anchor, head: at });
+            s.drag = Some(((sel.anchor, sel.anchor), Unit::Char));
+            return;
+        }
+        let unit = match clicks {
+            0 | 1 => Unit::Char,
+            2 => Unit::Word,
+            _ => Unit::Piece,
+        };
+        let from = match s.pieces.iter().find(|d| d.piece.id == at.piece) {
+            Some(d) => unit_at(&d.piece.text, at, unit),
+            None => (at, at),
+        };
+        s.selection = Some(Selection { anchor: from.0, head: from.1 });
         s.drag = Some((from, unit));
     }
 
@@ -163,7 +177,7 @@ impl Selectable {
                 let (down, moved, up) = (this.clone(), this.clone(), this);
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hitbox.is_hovered(window) {
-                        down.press(e.position);
+                        down.press(e.position, e.click_count, e.modifiers.shift);
                         cx.notify(view);
                     }
                 });
