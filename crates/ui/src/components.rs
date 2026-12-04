@@ -133,22 +133,22 @@ pub fn shadows(theme: &Theme, shadow: Shadow, size: ShadowSize) -> Vec<gpui::Box
     }
 }
 
-/// A glass island: the theme's panel fill, 1 px hairline and panel radius;
-/// with `Style::depth`, a neutral shadow and the dark-mode top highlight.
-/// Children go inside with `.child(..)`.
+/// A glass island: the theme's panel fill, `panel_border` outline, panel
+/// radius and panel shadow, and the top highlight where the style has one.
+/// Children go inside with `.child(..)`. Its own shadow is not clipped by its
+/// `overflow_hidden`, only by an ancestor's.
 pub fn glass(theme: &Theme) -> Div {
     let radius = theme.style.panel_radius;
     div()
         .relative()
         .rounded(px(radius))
         .bg(theme.glass)
-        .border_1()
+        .border(px(theme.style.panel_border))
         .border_color(theme.hairline)
         .overflow_hidden()
-        .when(theme.style.depth, |d| {
-            d.shadow_md().child(
-                // Top highlight: a brighter 1 px line just inside the edge.
-                div().absolute().top(px(0.)).left(px(radius)).right(px(radius)).h(px(1.)).bg(theme.highlight),
-            )
+        .shadow(shadows(theme, theme.style.panel_shadow, ShadowSize::Panel))
+        .when(theme.style.highlight(), |d| {
+            // Top highlight: a brighter 1 px line just inside the edge.
+            d.child(div().absolute().top(px(0.)).left(px(radius)).right(px(radius)).h(px(1.)).bg(theme.highlight))
         })
 }

@@ -25,7 +25,7 @@ use scroll_agent::{
 };
 use scroll_ui::{
     Theme,
-    components::ScrollArea,
+    components::{ScrollArea, ShadowSize, shadows},
     motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -1098,7 +1098,8 @@ impl AgentView {
                             .rounded(px(t.style.small_radius))
                             .text_color(t.text_faint)
                             .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                            .child("Stop")
+                            .font_family(t.style.font_label)
+                            .child(t.style.label("Stop").into_owned())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.stop_task(id.clone(), cx);
@@ -1729,7 +1730,7 @@ impl AgentView {
                         .px(px(space::S10))
                         .py(px(space::S4))
                         .rounded(px((t.style.row_radius - 2.).max(0.)))
-                        .border_1()
+                        .border(px(t.style.border_width))
                         .border_color(if picked { t.accent_fill_strong } else { t.hairline })
                         .bg(if picked { t.accent_fill_strong } else { t.card })
                         .text_color(t.text)
@@ -1792,7 +1793,7 @@ impl AgentView {
                                         .px(px(metrics::GAP))
                                         .rounded(px(t.style.row_radius))
                                         .bg(t.card)
-                                        .border_1()
+                                        .border(px(t.style.border_width))
                                         .border_color(t.hairline)
                                         .child(editor.clone()),
                                 )
@@ -1813,7 +1814,8 @@ impl AgentView {
                                         .bg(if complete { t.accent_fill_strong } else { t.card })
                                         .text_color(if complete { t.text } else { t.text_faint })
                                         .when(complete, |d| d.cursor_pointer())
-                                        .child("Send")
+                                        .font_family(t.style.font_label)
+                                        .child(t.style.label("Send").into_owned())
                                         .on_click(cx.listener(move |this, _, _, cx| this.send_answers(ix, cx))),
                                 )
                                 .child(
@@ -1826,7 +1828,8 @@ impl AgentView {
                                         .bg(t.card)
                                         .hover(|d| d.bg(t.card_hover))
                                         .text_color(t.text)
-                                        .child("Decline")
+                                        .font_family(t.style.font_label)
+                                        .child(t.style.label("Decline").into_owned())
                                         .on_click(cx.listener(move |this, _, _, cx| this.decline_questions(ix, cx))),
                                 ),
                         )
@@ -1849,7 +1852,7 @@ impl AgentView {
                         .bg(if primary { t.accent_fill_strong } else { t.card })
                         .hover(|d| d.bg(if primary { t.accent_fill_strong } else { t.card_hover }))
                         .text_color(t.text)
-                        .child(label)
+                        .child(div().font_family(t.style.font_label).child(t.style.label(label).into_owned()))
                         .child(div().text_color(t.text_faint).child(registry::pretty_keys(key)))
                         .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), answer, cx)))
                 };
@@ -1988,7 +1991,8 @@ impl AgentView {
                                 .cursor_pointer()
                                 .text_color(t.text_faint)
                                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                                .child("Stop")
+                                .font_family(t.style.font_label)
+                                .child(t.style.label("Stop").into_owned())
                                 .on_click(cx.listener(move |this, _, _, cx| this.stop_task(id.clone(), cx))),
                         )
                 })),
@@ -2051,7 +2055,7 @@ impl AgentView {
                     .px(px(metrics::GAP))
                     .rounded(px(t.style.row_radius))
                     .bg(t.card)
-                    .border_1()
+                    .border(px(t.style.border_width))
                     .border_color(if focused { t.accent_fill_strong } else { t.hairline })
                     // Files dropped from a file manager attach like pasted ones.
                     .drag_over::<ExternalPaths>(move |d, _, _, _| d.border_color(t.accent))
@@ -2200,8 +2204,9 @@ impl AgentView {
                 .flex_col()
                 .rounded(px(t.style.raised_radius))
                 .bg(t.glass_raised)
-                .border_1()
+                .border(px(t.style.border_width))
                 .border_color(t.hairline)
+                .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
                 .text_size(px(fonts::SECONDARY))
                 .children(rows),
         )

@@ -1,6 +1,6 @@
 //! Design tokens from the shared Interfaces design (Stele: project/interfaces/design),
 //! as Scroll applies them (project/scroll/architecture/design-follows-interfaces).
-//! A theme is a design language (`Style`: shape, depth, type) and the colours
+//! A theme is a design language (`Style`: shape, borders, shadows, type) and the colours
 //! painted with it, in a dark and a light variant. Built in: Glass (the
 //! Interfaces look) and Solid (opaque, flush, flat).
 
@@ -103,8 +103,9 @@ pub struct Style {
     pub panel_shadow: Shadow,
     /// Menus, popovers and modals.
     pub raised_shadow: Shadow,
-    /// Raised surfaces cast shadows and dark glass has a top highlight; flat
-    /// styles separate by hairlines alone.
+    /// Unused by the views (shadows and the highlight follow `panel_shadow`
+    /// and `raised_shadow`). Kept only while this branch's `themes.rs` still
+    /// parses it; goes once the theme-file parser stops writing it.
     pub depth: bool,
     pub font_ui: &'static str,
     pub font_code: &'static str,
@@ -173,6 +174,12 @@ impl Style {
     /// The dark-mode top highlight, on soft-shadowed glass only.
     pub fn highlight(&self) -> bool {
         self.panel_shadow == Shadow::Soft
+    }
+
+    /// A label's text as drawn: in capitals with `label_caps`. Anything that
+    /// measures a label measures this.
+    pub fn label<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.label_caps { text.to_uppercase().into() } else { text.into() }
     }
 
     /// An icon button inside a row, inset from its edges.
@@ -568,5 +575,12 @@ mod tests {
         assert_eq!(glass.mix(&solid, 0.25).panel_shadow, Shadow::Soft);
         assert_eq!(glass.mix(&solid, 0.75).raised_shadow, Shadow::None);
         assert!(glass.highlight() && !solid.highlight());
+    }
+
+    #[test]
+    fn labels_take_capitals_when_asked() {
+        let caps = Style { label_caps: true, ..Style::solid() };
+        assert_eq!(caps.label("Open tabs"), "OPEN TABS");
+        assert_eq!(Style::glass().label("Open tabs"), "Open tabs");
     }
 }

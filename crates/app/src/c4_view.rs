@@ -26,7 +26,9 @@ use scroll_c4::{
     view::{ComputedView, relation},
 };
 use scroll_ui::{
-    Theme, motion,
+    Theme,
+    components::{ShadowSize, shadows},
+    motion,
     theme::{fonts, metrics, space},
 };
 
@@ -626,7 +628,8 @@ impl C4View {
                 .cursor_pointer()
                 .text_color(t.text_muted)
                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                .child(label)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
         };
         let title: SharedString = match (&self.shown, &self.current) {
             (Some(s), _) => s.view.title.clone().into(),
@@ -648,7 +651,7 @@ impl C4View {
             .when(!self.back.is_empty(), |d| {
                 d.child(button("c4-back", "‹ Back").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx))))
             })
-            .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().font_family(t.style.font_display).text_color(t.text).font_weight(FontWeight::MEDIUM).child(title))
             .when(self.laying_out || self.reloading, |d| d.child(div().text_color(t.text_faint).child("laying out…")))
             .child(div().flex_1())
             .when(problems > 0, |d| {
@@ -694,9 +697,9 @@ impl C4View {
             .p(px(t.style.row_inset))
             .rounded(px(t.style.raised_radius))
             .bg(t.glass_raised)
-            .border_1()
+            .border(px(t.style.border_width))
             .border_color(t.hairline)
-            .when(t.style.depth, |d| d.shadow_lg())
+            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
             .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

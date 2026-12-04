@@ -78,9 +78,10 @@ impl SessionsView {
             .flex()
             .justify_between()
             .items_center()
+            .font_family(self.theme.style.font_label)
             .text_size(px(fonts::BODY - 1.))
             .text_color(self.theme.text_faint)
-            .child(label)
+            .child(self.theme.style.label(label).into_owned())
     }
 
     fn row(&self, id: ElementId, title: SharedString, detail: SharedString) -> gpui::Stateful<gpui::Div> {

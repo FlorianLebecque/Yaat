@@ -215,7 +215,8 @@ impl SettingsView {
                         .hover(|d| d.bg(t.card_hover))
                         .on_click(move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: command.into() }), cx))
                 })
-                .child(label)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
         };
         let json = if self.source == Source::User { "settings.edit_user_json" } else { "settings.edit_project_json" };
         let path = self.buffer.as_ref().map(|b| b.read(cx).path.display().to_string()).unwrap_or_default();
@@ -228,7 +229,13 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(space::S12))
-                    .child(div().text_size(px(fonts::HEADING)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+                    .child(
+                        div()
+                            .font_family(t.style.font_display)
+                            .text_size(px(fonts::HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Settings"),
+                    )
                     .child(
                         div()
                             .flex()
@@ -249,7 +256,8 @@ impl SettingsView {
                             .text_color(t.text_muted)
                             .hover(|d| d.bg(t.card_hover).text_color(t.text))
                             .on_click(move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: json.into() }), cx))
-                            .child("Edit JSON"),
+                            .font_family(t.style.font_label)
+                            .child(t.style.label("Edit JSON").into_owned()),
                     ),
             )
             .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(match self.source {
@@ -408,7 +416,7 @@ impl SettingsView {
                     .py(px(space::S4))
                     .rounded(px(t.style.row_radius))
                     .bg(t.card)
-                    .border_1()
+                    .border(px(t.style.border_width))
                     .border_color(if focused { t.accent_fill_strong } else { t.hairline })
                     .child(editor)
                     .when(empty, |d| {
@@ -526,7 +534,14 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(space::S6))
-                    .child(div().px(px(space::S12)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(label(ns)))
+                    .child(
+                        div()
+                            .px(px(space::S12))
+                            .font_family(t.style.font_label)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_muted)
+                            .child(t.style.label(&label(ns)).into_owned()),
+                    )
                     .child(
                         div()
                             .flex()
