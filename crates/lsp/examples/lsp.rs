@@ -1,0 +1,68 @@
+//! Drives a language server from the terminal:
+//! `cargo run -p yaat-lsp --example lsp -- <language> <root> <file> <line> <column>`
+//! (1-based line and column, in characters). Prints the file's diagnostics,
+//! then the hover and the definition at that place.
+
+use std::{path::PathBuf, time::Duration};
+
+use yaat_lsp::{Client, ServerEvent, servers, to_offset, to_position};
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [language, root, file, line, column] = args.as_slice() else {
+        anyhow::bail!("usage: lsp <language> <root> <file> <line> <column>");
+    };
+    let root = PathBuf::from(root).canonicalize()?;
+    let file = PathBuf::from(file).canonicalize()?;
+    let text = std::fs::read_to_string(&file)?;
+    let server = servers::for_language(language, &[]).ok_or_else(|| anyhow::anyhow!("no server for {language}"))?;
+    println!("· {}", server.command.join(" "));
+    let (client, events) = Client::spawn(&server.command, &root)?;
+    pollster::block_on(client.initialize(&root))?;
+    println!("· positions in {:?}", client.encoding());
+    client.did_open(&file, server.language_id, 1, &text);
+
+    // Diagnostics come when the server is ready: wait a while for them.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        match events.try_recv() {
+            // Servers often clear a file's problems first, then report them.
+            Ok(ServerEvent::Diagnostics { path, diagnostics }) if path == file && !diagnostics.is_empty() => {
+                println!("· {} diagnostics", diagnostics.len());
+                for d in &diagnostics {
+                    println!("  {:?} {}:{} {}", d.severity, d.range.start.line + 1, d.range.start.character + 1, d.message);
+                }
+                break;
+            }
+            Ok(ServerEvent::Exited) => anyhow::bail!("the server stopped"),
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+
+    // The place asked, in characters, as the server counts.
+    let line: usize = line.parse()?;
+    let column: usize = column.parse()?;
+    let line_text = text.lines().nth(line - 1).unwrap_or("");
+    let byte = line_text.char_indices().nth(column - 1).map_or(line_text.len(), |(i, _)| i);
+    let line_start = text.lines().take(line - 1).map(|l| l.len() + 1).sum::<usize>();
+    let at = to_position(&text, line_start + byte, client.encoding());
+    // A server still indexing has no answer yet: ask again a few times.
+    let mut hover = None;
+    for _ in 0..20 {
+        hover = pollster::block_on(client.hover(&file, at))?;
+        if hover.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    match hover {
+        Some(hover) => println!("· hover\n{hover}"),
+        None => println!("· no hover"),
+    }
+    for loc in pollster::block_on(client.definition(&file, at))? {
+        let target = std::fs::read_to_string(&loc.path).unwrap_or_default();
+        let offset = to_offset(&target, loc.range.start, client.encoding());
+        println!("· definition {}:{} (byte {offset})", loc.path.display(), loc.range.start.line + 1);
+    }
+    Ok(())
+}

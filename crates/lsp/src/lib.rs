@@ -1,0 +1,474 @@
+//! Language servers over LSP: JSON-RPC on a server's stdin and stdout, read
+//! on a thread of its own, without GPUI. A [`Client`] starts one server for
+//! one project, keeps its open documents in sync, and answers what it asks;
+//! what it reports unasked (diagnostics) arrives as [`ServerEvent`]s.
+
+pub mod servers;
+
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
+};
+
+use anyhow::{Context as _, anyhow};
+use async_channel::{Receiver, Sender};
+use serde_json::{Value, json};
+
+/// What a server sends unasked.
+#[derive(Debug)]
+pub enum ServerEvent {
+    /// The problems in one file, replacing the ones it had.
+    Diagnostics { path: PathBuf, diagnostics: Vec<Diagnostic> },
+    /// The server stopped (it crashed, or was never found).
+    Exited,
+}
+
+/// How a position's `character` counts: LSP's default is UTF-16 code units;
+/// servers that can count bytes say so when asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoding {
+    Utf8,
+    Utf16,
+}
+
+/// A place in a document: 0-based line, and `character` in the server's
+/// encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Position {
+    pub line: u32,
+    pub character: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub start: Position,
+    pub end: Position,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub range: Range,
+    pub severity: Severity,
+    pub message: String,
+    /// Who found it (`rustc`, `intelephense`), when the server says.
+    pub source: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Location {
+    pub path: PathBuf,
+    pub range: Range,
+}
+
+type Pending = Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>>;
+
+/// One running language server.
+pub struct Client {
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Child>,
+    next_id: AtomicI64,
+    pending: Pending,
+    utf8: AtomicBool,
+}
+
+impl Client {
+    /// Starts `command` in `root`. Requests can be sent at once; documents
+    /// once [`initialize`](Self::initialize) has returned.
+    pub fn spawn(command: &[String], root: &Path) -> anyhow::Result<(Arc<Self>, Receiver<ServerEvent>)> {
+        let (program, args) = command.split_first().ok_or_else(|| anyhow!("empty server command"))?;
+        let mut child = Command::new(program)
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("cannot start {program}"))?;
+        let stdin = child.stdin.take().context("no stdin")?;
+        let stdout = child.stdout.take().context("no stdout")?;
+        let (events, rx) = async_channel::unbounded();
+        let client = Arc::new(Self {
+            stdin: Mutex::new(stdin),
+            child: Mutex::new(child),
+            next_id: AtomicI64::new(1),
+            pending: Arc::default(),
+            utf8: AtomicBool::new(false),
+        });
+        let reader = Arc::downgrade(&client);
+        let pending = client.pending.clone();
+        std::thread::Builder::new().name(format!("lsp-{program}")).spawn(move || {
+            let mut stdout = BufReader::new(stdout);
+            while let Some(message) = read_message(&mut stdout) {
+                let Some(client) = reader.upgrade() else { break };
+                client.dispatch(message, &events);
+            }
+            // Whatever was still waiting gets no answer.
+            for (_, waiting) in pending.lock().unwrap().drain() {
+                let _ = waiting.try_send(Err("the server stopped".into()));
+            }
+            let _ = events.try_send(ServerEvent::Exited);
+        })?;
+        Ok((client, rx))
+    }
+
+    /// The handshake: says what Yaat understands, learns how the server
+    /// counts characters, then tells it to start.
+    pub async fn initialize(&self, root: &Path) -> anyhow::Result<()> {
+        let uri = path_to_uri(root);
+        let name = root.file_name().map_or_else(|| "root".into(), |n| n.to_string_lossy().into_owned());
+        let result = self
+            .request(
+                "initialize",
+                json!({
+                    "processId": std::process::id(),
+                    "clientInfo": { "name": "yaat" },
+                    "rootUri": uri,
+                    "workspaceFolders": [{ "uri": uri, "name": name }],
+                    "capabilities": {
+                        "general": { "positionEncodings": ["utf-8", "utf-16"] },
+                        "workspace": { "configuration": true, "workspaceFolders": true },
+                        "textDocument": {
+                            "synchronization": { "didSave": true },
+                            "publishDiagnostics": {},
+                            "hover": { "contentFormat": ["markdown", "plaintext"] },
+                            "definition": { "linkSupport": true },
+                        },
+                    },
+                }),
+            )
+            .recv()
+            .await?
+            .map_err(|e| anyhow!("initialize: {e}"))?;
+        let utf8 = result["capabilities"]["positionEncoding"] == "utf-8";
+        self.utf8.store(utf8, Ordering::Relaxed);
+        self.notify("initialized", json!({}));
+        Ok(())
+    }
+
+    /// How this server counts characters in a line.
+    pub fn encoding(&self) -> Encoding {
+        if self.utf8.load(Ordering::Relaxed) { Encoding::Utf8 } else { Encoding::Utf16 }
+    }
+
+    /// Sends a request; the receiver gets its result, or the error's message.
+    pub fn request(&self, method: &str, params: Value) -> Receiver<Result<Value, String>> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = async_channel::bounded(1);
+        self.pending.lock().unwrap().insert(id, tx);
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        rx
+    }
+
+    pub fn notify(&self, method: &str, params: Value) {
+        self.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    pub fn did_open(&self, path: &Path, language_id: &str, version: i64, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": path_to_uri(path), "languageId": language_id, "version": version, "text": text } }),
+        );
+    }
+
+    /// The whole new text: a change without a range is always understood.
+    pub fn did_change(&self, path: &Path, version: i64, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({ "textDocument": { "uri": path_to_uri(path), "version": version }, "contentChanges": [{ "text": text }] }),
+        );
+    }
+
+    pub fn did_save(&self, path: &Path, text: &str) {
+        self.notify("textDocument/didSave", json!({ "textDocument": { "uri": path_to_uri(path) }, "text": text }));
+    }
+
+    pub fn did_close(&self, path: &Path) {
+        self.notify("textDocument/didClose", json!({ "textDocument": { "uri": path_to_uri(path) } }));
+    }
+
+    /// What the server says about the symbol at `at`, as Markdown.
+    pub async fn hover(&self, path: &Path, at: Position) -> anyhow::Result<Option<String>> {
+        let result = self.request("textDocument/hover", position_params(path, at)).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(hover_markdown(&result["contents"]).filter(|s| !s.trim().is_empty()))
+    }
+
+    /// Where the symbol at `at` is defined.
+    pub async fn definition(&self, path: &Path, at: Position) -> anyhow::Result<Vec<Location>> {
+        let result =
+            self.request("textDocument/definition", position_params(path, at)).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(locations(&result))
+    }
+
+    fn send(&self, message: &Value) {
+        let body = message.to_string();
+        let mut stdin = self.stdin.lock().unwrap();
+        // A server that died is reported by the reader; nothing to do here.
+        let _ = write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).and_then(|_| stdin.flush());
+    }
+
+    fn dispatch(&self, message: Value, events: &Sender<ServerEvent>) {
+        let method = message["method"].as_str();
+        match (method, message.get("id")) {
+            // A response to one of ours.
+            (None, Some(id)) => {
+                let Some(waiting) = id.as_i64().and_then(|id| self.pending.lock().unwrap().remove(&id)) else { return };
+                let result = match message.get("error") {
+                    // Cancelled, or asked while the server was still busy
+                    // (indexing): no answer yet, not a failure.
+                    Some(e) if matches!(e["code"].as_i64(), Some(-32800 | -32801 | -32802)) => Ok(Value::Null),
+                    Some(e) => Err(e["message"].as_str().unwrap_or("error").to_string()),
+                    None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                let _ = waiting.try_send(result);
+            }
+            // A request of the server's: settings are left to the server's
+            // defaults (one null per item asked), anything else is accepted.
+            (Some(method), Some(id)) => {
+                let result = match method {
+                    "workspace/configuration" => {
+                        Value::Array(vec![Value::Null; message["params"]["items"].as_array().map_or(0, Vec::len)])
+                    }
+                    "workspace/workspaceFolders" => Value::Null,
+                    _ => Value::Null,
+                };
+                self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+            }
+            (Some("textDocument/publishDiagnostics"), None) => {
+                let params = &message["params"];
+                let Some(path) = params["uri"].as_str().and_then(uri_to_path) else { return };
+                let diagnostics =
+                    params["diagnostics"].as_array().map(|d| d.iter().filter_map(diagnostic).collect()).unwrap_or_default();
+                let _ = events.try_send(ServerEvent::Diagnostics { path, diagnostics });
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.lock().unwrap().kill();
+    }
+}
+
+/// Reads one `Content-Length` framed message; None at the end of the stream.
+fn read_message(input: &mut impl BufRead) -> Option<Value> {
+    loop {
+        let mut length = None;
+        loop {
+            let mut header = String::new();
+            if input.read_line(&mut header).ok()? == 0 {
+                return None;
+            }
+            let header = header.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            if let Some(n) = header.strip_prefix("Content-Length:") {
+                length = n.trim().parse::<usize>().ok();
+            }
+        }
+        let Some(length) = length else { continue };
+        let mut body = vec![0; length];
+        input.read_exact(&mut body).ok()?;
+        // A message that does not parse is skipped, not fatal.
+        if let Ok(value) = serde_json::from_slice(&body) {
+            return Some(value);
+        }
+    }
+}
+
+fn position_params(path: &Path, at: Position) -> Value {
+    json!({ "textDocument": { "uri": path_to_uri(path) }, "position": { "line": at.line, "character": at.character } })
+}
+
+fn position(v: &Value) -> Option<Position> {
+    Some(Position { line: v["line"].as_u64()? as u32, character: v["character"].as_u64()? as u32 })
+}
+
+fn range(v: &Value) -> Option<Range> {
+    Some(Range { start: position(&v["start"])?, end: position(&v["end"])? })
+}
+
+fn diagnostic(v: &Value) -> Option<Diagnostic> {
+    Some(Diagnostic {
+        range: range(&v["range"])?,
+        severity: match v["severity"].as_u64() {
+            Some(2) => Severity::Warning,
+            Some(3) => Severity::Info,
+            Some(4) => Severity::Hint,
+            // Unsaid counts as an error, as editors do.
+            _ => Severity::Error,
+        },
+        message: v["message"].as_str()?.to_string(),
+        source: v["source"].as_str().map(str::to_string),
+    })
+}
+
+/// A definition result: one `Location`, a list of them, or `LocationLink`s.
+fn locations(v: &Value) -> Vec<Location> {
+    let one = |v: &Value| {
+        let (uri, r) = match v.get("targetUri") {
+            Some(uri) => (uri, v.get("targetSelectionRange").unwrap_or(&v["targetRange"])),
+            None => (&v["uri"], &v["range"]),
+        };
+        Some(Location { path: uri_to_path(uri.as_str()?)?, range: range(r)? })
+    };
+    match v {
+        Value::Array(all) => all.iter().filter_map(one).collect(),
+        Value::Object(_) => one(v).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Hover contents as Markdown: `MarkupContent`, a `MarkedString` (plain, or
+/// code in a language) or a list of them.
+fn hover_markdown(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(all) => {
+            let parts: Vec<String> = all.iter().filter_map(hover_markdown).collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        }
+        Value::Object(o) => match (o.get("kind"), o.get("language")) {
+            (Some(_), _) => o.get("value")?.as_str().map(str::to_string),
+            (None, Some(lang)) => Some(format!("```{}\n{}\n```", lang.as_str()?, o.get("value")?.as_str()?)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `file://` and the path, with what URIs cannot hold percent-encoded.
+pub fn path_to_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The path of a `file://` URI, percent-decoded.
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let s = uri.strip_prefix("file://")?.as_bytes();
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        match (s[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+/// The position of byte `offset` in `text`, counted as the server counts.
+pub fn to_position(text: &str, offset: usize, encoding: Encoding) -> Position {
+    let offset = offset.min(text.len());
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line = text[..line_start].matches('\n').count() as u32;
+    let before = &text[line_start..offset];
+    let character = match encoding {
+        Encoding::Utf8 => before.len(),
+        Encoding::Utf16 => before.encode_utf16().count(),
+    } as u32;
+    Position { line, character }
+}
+
+/// The byte offset in `text` of a server's position; past a line's end, its
+/// end; past the last line, the text's end.
+pub fn to_offset(text: &str, at: Position, encoding: Encoding) -> usize {
+    let line_start: usize = text.split_inclusive('\n').take(at.line as usize).map(str::len).sum();
+    if line_start >= text.len() && at.line > 0 && !text.ends_with('\n') {
+        return text.len();
+    }
+    let line = text[line_start..].split('\n').next().unwrap_or("");
+    let mut units = 0;
+    for (i, c) in line.char_indices() {
+        if units >= at.character as usize {
+            return line_start + i;
+        }
+        units += match encoding {
+            Encoding::Utf8 => c.len_utf8(),
+            Encoding::Utf16 => c.len_utf16(),
+        };
+    }
+    line_start + line.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_read_one_by_one() {
+        let a = r#"{"jsonrpc":"2.0","id":1,"result":null}"#;
+        let b = r#"{"jsonrpc":"2.0","method":"x"}"#;
+        let input = format!("Content-Length: {}\r\nContent-Type: x\r\n\r\n{a}Content-Length: {}\r\n\r\n{b}", a.len(), b.len());
+        let mut input = BufReader::new(input.as_bytes());
+        assert_eq!(read_message(&mut input).unwrap()["id"], 1);
+        assert_eq!(read_message(&mut input).unwrap()["method"], "x");
+        assert!(read_message(&mut input).is_none());
+    }
+
+    #[test]
+    fn positions_count_as_the_server_does() {
+        let text = "fn é() {}\n  ab😀c\nlast";
+        let c = text.find('c').unwrap();
+        assert_eq!(to_position(text, c, Encoding::Utf16), Position { line: 1, character: 6 });
+        assert_eq!(to_position(text, c, Encoding::Utf8), Position { line: 1, character: 8 });
+        for enc in [Encoding::Utf8, Encoding::Utf16] {
+            for offset in [0, 3, c, text.len()] {
+                assert_eq!(to_offset(text, to_position(text, offset, enc), enc), offset, "{enc:?} {offset}");
+            }
+        }
+        // Past a line's end, its end; past the last line, the text's end.
+        assert_eq!(to_offset(text, Position { line: 0, character: 99 }, Encoding::Utf8), text.find('\n').unwrap());
+        assert_eq!(to_offset(text, Position { line: 9, character: 0 }, Encoding::Utf8), text.len());
+    }
+
+    #[test]
+    fn uris_round_trip() {
+        let path = Path::new("/home/me/My Project/a#b.php");
+        let uri = path_to_uri(path);
+        assert_eq!(uri, "file:///home/me/My%20Project/a%23b.php");
+        assert_eq!(uri_to_path(&uri).unwrap(), path);
+    }
+
+    #[test]
+    fn results_are_read_in_their_shapes() {
+        let at = json!({ "start": { "line": 1, "character": 2 }, "end": { "line": 1, "character": 5 } });
+        let loc = json!({ "uri": "file:///a.rs", "range": at });
+        let link = json!({ "targetUri": "file:///b.rs", "targetRange": at, "targetSelectionRange": at });
+        assert_eq!(locations(&loc)[0].path, PathBuf::from("/a.rs"));
+        assert_eq!(locations(&json!([link]))[0].path, PathBuf::from("/b.rs"));
+        assert!(locations(&Value::Null).is_empty());
+        assert_eq!(hover_markdown(&json!({ "kind": "markdown", "value": "**x**" })).unwrap(), "**x**");
+        assert_eq!(hover_markdown(&json!([{ "language": "php", "value": "$a" }, "doc"])).unwrap(), "```php\n$a\n```\n\ndoc");
+        let d = diagnostic(&json!({ "range": at, "message": "bad", "severity": 2 })).unwrap();
+        assert_eq!((d.severity, d.message.as_str()), (Severity::Warning, "bad"));
+    }
+}
