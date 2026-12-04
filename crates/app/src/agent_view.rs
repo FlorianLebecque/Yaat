@@ -1004,7 +1004,14 @@ impl AgentView {
             cx.notify();
             return;
         }
-        self.drill = Some(agent_graph::Drill::new(modal == Modal::Graph, picked, cx.entity_id()));
+        // A stacked subagent opens through the stack's page.
+        let stacked =
+            |item: usize| item.checked_sub(1).is_some_and(|ti| agent_tasks::stacked(&self.tasks, self.turn).contains(&ti));
+        let path = match picked {
+            Some(item) if modal == Modal::Graph && stacked(item) => vec![STACK_ITEM, item],
+            picked => picked.into_iter().collect(),
+        };
+        self.drill = Some(agent_graph::Drill::new(modal == Modal::Graph, &path, cx.entity_id()));
         self.modal = Some(modal);
         self.modal_closing = false;
         // Escape closes the modal, not the turn: take focus from the prompt.
@@ -1078,9 +1085,6 @@ impl AgentView {
     /// What a graph node did, the page it drills into: the main agent's or a
     /// subagent's transcript.
     fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
-        if node == STACK_ITEM {
-            return self.page(ElementId::Name("graph-stack".into()), Vec::new());
-        }
         let task = node.checked_sub(1).and_then(|ti| self.tasks.get(ti));
         // A subagent's messages, before and after any resume; the main agent's.
         let shown = (0..self.entries.len())
@@ -1092,6 +1096,18 @@ impl AgentView {
             .collect();
         let body = self.render_transcript(shown, cx);
         self.page(ElementId::NamedInteger("graph-transcript".into(), node as u64), body)
+    }
+
+    /// The subagents done in earlier turns, the page the stack's card drills
+    /// into: their cards, newest first, each drilling into its transcript.
+    fn render_stack(&self, drill: &agent_graph::Drill) -> AnyElement {
+        let cards: Vec<AnyElement> = agent_tasks::stacked(&self.tasks, self.turn)
+            .into_iter()
+            .map(|ti| agent_graph::Node { item: ti + 1, ..self.task_node(&self.tasks[ti]) })
+            .map(|node| agent_graph::page_card(&node, drill, self.theme))
+            .collect();
+        let grid = (!cards.is_empty()).then(|| div().flex().flex_wrap().gap(px(space::S16)).children(cards).into_any_element());
+        self.page(ElementId::Name("graph-stack".into()), grid.into_iter().collect())
     }
 
     /// A background command's output, the page its row drills into.
@@ -1325,12 +1341,16 @@ impl AgentView {
                     .into_iter()
                     .flatten()
                     .filter_map(|v| match v {
+                        View::Item(STACK_ITEM) => Some((STACK_ITEM, self.render_stack(&drill))),
                         View::Item(node) => Some((node, self.render_node_transcript(node, cx))),
                         View::Root => None,
                     })
                     .collect();
+                // A stacked subagent is not in the graph.
                 let crumb = match view {
-                    View::Item(item) => nodes.iter().find(|n| n.item == item).map(|n| n.title.clone()),
+                    View::Item(item) => nodes.iter().find(|n| n.item == item).map(|n| n.title.clone()).or_else(|| {
+                        item.checked_sub(1).and_then(|ti| self.tasks.get(ti)).map(|t| t.info.description.clone().into())
+                    }),
                     View::Root => None,
                 };
                 let root = Root::Graph { nodes: &nodes, layout, note };

@@ -255,14 +255,20 @@ pub struct Drill(Rc<RefCell<State>>);
 
 impl Drill {
     /// Opens on the root (the graph when `graph_root`, else a page), or on
-    /// item `at`'s page with the root behind it. `owner`: the view that
-    /// draws the modal.
-    pub fn new(graph_root: bool, at: Option<usize>, owner: EntityId) -> Self {
-        let back = at.map(|i| zoom::Back { view: View::Root, camera: None, via: Some(i) }).into_iter().collect();
+    /// the page of the last item of `at`, each one's card on the page
+    /// before it, the root's first: Back goes through them. `owner`: the
+    /// view that draws the modal.
+    pub fn new(graph_root: bool, at: &[usize], owner: EntityId) -> Self {
+        let mut back = Vec::new();
+        let mut view = View::Root;
+        for &i in at {
+            back.push(zoom::Back { view, camera: None, via: Some(i) });
+            view = View::Item(i);
+        }
         Self(Rc::new(RefCell::new(State {
             owner,
             graph_root,
-            view: at.map_or(View::Root, View::Item),
+            view,
             back,
             rig: Rig::default(),
             body: Bounds::default(),
@@ -504,6 +510,27 @@ fn card_face(n: &Node, z: f32, theme: Theme) -> gpui::Div {
                 .children(n.stats.clone().map(|s| div().flex_none().text_color(t.text_faint).child(s)))
                 .children(n.alert.clone().map(|s| div().flex_none().text_color(NodeState::Failed.color(t)).child(s))),
         )
+}
+
+/// Node `n`'s card on a page, as in the graph at zoom 1: a click drills
+/// into it, its page growing out of the card.
+pub fn page_card(n: &Node, drill: &Drill, theme: Theme) -> AnyElement {
+    let t = theme;
+    let (open, item) = (drill.clone(), n.item);
+    card_frame(div().id(ElementId::NamedInteger("page-card".into(), item as u64)), 1., t)
+        .relative()
+        .flex_none()
+        .w(px(NODE_W))
+        .h(px(NODE_H))
+        .cursor_pointer()
+        .hover(|d| d.bg(t.card_hover))
+        .on_click(move |_, _, cx| {
+            open.open(item);
+            open.notify(cx);
+        })
+        .child(drill.card(item))
+        .child(card_face(n, 1., t))
+        .into_any_element()
 }
 
 /// A page under `cam`: a window, where the camera puts the body's frame,
@@ -813,7 +840,7 @@ mod tests {
 
     /// A drill-down over a 800×600 body at (100, 50), the graph's two cards
     /// laid out, its camera at rest.
-    fn drill(at: Option<usize>) -> Drill {
+    fn drill(at: &[usize]) -> Drill {
         let d = Drill::new(true, at, EntityId::from(1u64));
         {
             let mut s = d.0.borrow_mut();
@@ -839,7 +866,7 @@ mod tests {
 
     #[test]
     fn a_node_page_grows_out_of_its_card_and_back_into_it() {
-        let d = drill(None);
+        let d = drill(&[]);
         let graph_cam = d.0.borrow().rig.cam.unwrap();
         d.open(1);
         {
@@ -871,7 +898,7 @@ mod tests {
 
     #[test]
     fn opens_on_a_page_with_the_graph_behind_it() {
-        let d = drill(Some(1));
+        let d = drill(&[1]);
         assert_eq!(d.0.borrow().view, View::Item(1));
         assert!(d.back());
         let s = d.0.borrow();
@@ -879,9 +906,25 @@ mod tests {
         assert_eq!(s.rig.transition.as_ref().unwrap().duration, zoom::ZOOM_OUT, "out into the card");
     }
 
+    /// As a stacked task's card in a transcript opens it: through the stack.
+    #[test]
+    fn opens_through_the_pages_on_the_way() {
+        let d = drill(&[1, 7]);
+        assert_eq!(d.0.borrow().view, View::Item(7));
+        // Its card on node 1's page was never painted: a crossfade.
+        assert!(d.back());
+        assert_eq!(d.0.borrow().view, View::Item(1));
+        assert_eq!(d.0.borrow().rig.transition.as_ref().unwrap().duration, zoom::CROSSFADE);
+        // Node 1's card is in the graph: out into it.
+        assert!(d.back());
+        assert_eq!(d.0.borrow().view, View::Root);
+        assert_eq!(d.0.borrow().rig.transition.as_ref().unwrap().duration, zoom::ZOOM_OUT);
+        assert!(!d.back());
+    }
+
     #[test]
     fn a_card_on_a_page_drills_further_or_crossfades_unseen() {
-        let d = drill(Some(0));
+        let d = drill(&[0]);
         // Node 1's card was never painted on node 0's page: a crossfade.
         d.open(1);
         assert_eq!(d.0.borrow().rig.transition.as_ref().unwrap().duration, zoom::CROSSFADE);
@@ -899,7 +942,7 @@ mod tests {
 
     #[test]
     fn a_list_root_is_a_page_whose_rows_drill() {
-        let d = Drill::new(false, None, EntityId::from(1u64));
+        let d = Drill::new(false, &[], EntityId::from(1u64));
         {
             let mut s = d.0.borrow_mut();
             s.body = bounds(0., 0., 800., 600.);
