@@ -80,8 +80,8 @@ impl ScrollArea {
 /// Lucide `plus` (ISC).
 pub const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;
 
-/// A square button with one centred SVG icon. `size` is one of the
-/// `metrics::ICON_BUTTON*` tokens; the icon scales with it. `lit`: active.
+/// A square button with one centred SVG icon. `size` is `metrics::ICON_BUTTON`
+/// or `Style::icon_button_small`; the icon scales with it. `lit`: active.
 pub fn icon_button(theme: &Theme, id: impl Into<ElementId>, icon: &'static [u8], size: f32, lit: bool) -> Stateful<Div> {
     let t = *theme;
     div()
@@ -91,32 +91,29 @@ pub fn icon_button(theme: &Theme, id: impl Into<ElementId>, icon: &'static [u8],
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(metrics::ROW_RADIUS.min(size / 3.)))
+        .rounded(px(t.style.row_radius.min(size / 3.)))
         .cursor_pointer()
         .hover(move |d| d.bg(t.card_hover))
         .when(lit, |d| d.bg(t.accent_fill))
         .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(if lit { t.text } else { t.text_muted }))
 }
 
-/// A glass island: translucent fill, 1 px hairline, dark-mode top highlight,
-/// neutral shadow, panel radius. Children go inside with `.child(..)`.
+/// A glass island: the theme's panel fill, 1 px hairline and panel radius;
+/// with `Style::depth`, a neutral shadow and the dark-mode top highlight.
+/// Children go inside with `.child(..)`.
 pub fn glass(theme: &Theme) -> Div {
+    let radius = theme.style.panel_radius;
     div()
         .relative()
-        .rounded(px(metrics::PANEL_RADIUS))
+        .rounded(px(radius))
         .bg(theme.glass)
         .border_1()
         .border_color(theme.hairline)
-        .shadow_md()
         .overflow_hidden()
-        .child(
-            // Top highlight: a brighter 1 px line just inside the edge.
-            div()
-                .absolute()
-                .top(px(0.))
-                .left(px(metrics::PANEL_RADIUS))
-                .right(px(metrics::PANEL_RADIUS))
-                .h(px(1.))
-                .bg(theme.highlight),
-        )
+        .when(theme.style.depth, |d| {
+            d.shadow_md().child(
+                // Top highlight: a brighter 1 px line just inside the edge.
+                div().absolute().top(px(0.)).left(px(radius)).right(px(radius)).h(px(1.)).bg(theme.highlight),
+            )
+        })
 }

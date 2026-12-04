@@ -202,7 +202,7 @@ impl SettingsView {
                 .id(label)
                 .px(px(space::S12))
                 .py(px(space::S4))
-                .rounded(px(metrics::ROW_RADIUS - 4.))
+                .rounded(px(pill_radius(&t)))
                 .text_color(if on { t.text } else { t.text_muted })
                 .when(on, |d| d.bg(t.accent_fill_strong))
                 .when(!on, |d| {
@@ -227,8 +227,8 @@ impl SettingsView {
                     .child(
                         div()
                             .flex()
-                            .p(px(metrics::ROW_INSET))
-                            .rounded(px(metrics::ROW_RADIUS))
+                            .p(px(t.style.row_inset))
+                            .rounded(px(t.style.row_radius))
                             .bg(t.card)
                             .child(scope("User", Source::User, "settings.open_user"))
                             .child(scope("Project", Source::Project, "settings.open_project")),
@@ -239,7 +239,7 @@ impl SettingsView {
                             .id("edit-json")
                             .px(px(space::S10))
                             .py(px(space::S4))
-                            .rounded(px(metrics::ROW_RADIUS - 4.))
+                            .rounded(px(pill_radius(&t)))
                             .cursor_pointer()
                             .text_color(t.text_muted)
                             .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -306,8 +306,8 @@ impl SettingsView {
             Kind::Choice(options) => div()
                 .flex()
                 .flex_wrap()
-                .p(px(metrics::ROW_INSET))
-                .rounded(px(metrics::ROW_RADIUS))
+                .p(px(t.style.row_inset))
+                .rounded(px(t.style.row_radius))
                 .bg(t.card)
                 .children(options.iter().map(|&o| {
                     let on = value.as_str() == Some(o);
@@ -315,7 +315,7 @@ impl SettingsView {
                         .id(id(o))
                         .px(px(space::S10))
                         .py(px(space::S4))
-                        .rounded(px(metrics::ROW_RADIUS - 4.))
+                        .rounded(px(pill_radius(&t)))
                         .text_size(px(fonts::SECONDARY))
                         .text_color(if on { tone } else { t.text_muted })
                         .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(t.card_hover)).on_click(write(Some(o.into()))))
@@ -348,7 +348,7 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(metrics::ROW_RADIUS - 4.))
+                        .rounded(px(pill_radius(&t)))
                         .text_color(if live { t.text_muted } else { t.text_faint })
                         .when(live, |d| {
                             d.cursor_pointer()
@@ -365,7 +365,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .p(px(space::S2))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(t.card)
                     .child(button("less", "−", less, n.is_none() || less < at))
                     .child(
@@ -401,7 +401,7 @@ impl SettingsView {
                     .relative()
                     .px(px(space::S10))
                     .py(px(space::S4))
-                    .rounded(px(metrics::ROW_RADIUS))
+                    .rounded(px(t.style.row_radius))
                     .bg(t.card)
                     .border_1()
                     .border_color(if focused { t.accent_fill_strong } else { t.hairline })
@@ -425,7 +425,7 @@ impl SettingsView {
             div()
                 .id(id("reset"))
                 .px(px(space::S6))
-                .rounded(px(metrics::SMALL_RADIUS))
+                .rounded(px(t.style.small_radius))
                 .cursor_pointer()
                 .text_color(t.text_faint)
                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -444,7 +444,7 @@ impl SettingsView {
             .gap(px(space::S16))
             .px(px(space::S12))
             .py(px(space::S10))
-            .rounded(px(metrics::ROW_RADIUS))
+            .rounded(px(t.style.row_radius))
             .child(
                 div()
                     .flex_1()
@@ -457,7 +457,7 @@ impl SettingsView {
                         d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_muted).child(f.help))
                     }),
             )
-            .child(div().w(px(metrics::ICON_BUTTON_SMALL)).flex().justify_center().children(reset))
+            .child(div().w(px(t.style.icon_button_small())).flex().justify_center().children(reset))
             .child(control)
             .map(|d| match flash {
                 // The change flashes in the user's tint (every-action-shows-its-origin).
@@ -471,6 +471,12 @@ impl SettingsView {
                 None => d.into_any_element(),
             })
     }
+}
+
+/// A pill inside a row-inset track: concentric with the track, never sharper
+/// than a small element.
+fn pill_radius(t: &Theme) -> f32 {
+    (t.style.row_radius - t.style.row_inset).max(t.style.small_radius)
 }
 
 /// The field `ns.key` as registered.
@@ -520,8 +526,8 @@ impl Render for SettingsView {
                         div()
                             .flex()
                             .flex_col()
-                            .p(px(metrics::ROW_INSET))
-                            .rounded(px(metrics::PANEL_RADIUS))
+                            .p(px(t.style.row_inset))
+                            .rounded(px(t.style.panel_radius))
                             .bg(t.card)
                             .border_1()
                             .border_color(t.hairline)
@@ -542,7 +548,7 @@ impl Render for SettingsView {
             }))
             .size_full()
             .bg(t.editor)
-            .font_family(fonts::UI)
+            .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .text_color(t.text)
             .with_animation(
