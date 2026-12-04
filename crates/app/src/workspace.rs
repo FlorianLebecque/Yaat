@@ -24,7 +24,7 @@ use gpui::{
 };
 use yaat_ui::{
     Theme,
-    components::{ShadowSize, glass, icon_button, shadows},
+    components::{ShadowSize, glass, icon_button, line, shadows},
     motion::{self, GLIDE_TAU, Glide},
     theme::{fonts, metrics, space},
 };
@@ -698,11 +698,12 @@ impl Workspace {
             let el = div()
                 .id(ElementId::Name(item.id.clone()))
                 .h_full()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .px(px(space::S6))
                 .rounded(px(t.style.row_radius))
-                .child(content)
+                .child(line(content))
                 .when_some(item.command, |d, command| {
                     d.cursor_pointer().hover(|d| d.bg(t.card_hover)).on_click(cx.listener(move |this, _, window, cx| {
                         if let Err(e) = registry::run(&command, Origin::User, this, window, cx) {
@@ -1912,12 +1913,11 @@ impl Workspace {
             .child(self.render_menu_bar(cx))
             .child(div().flex_1())
             .child(
-                div()
+                line(title)
                     .font_family(t.style.font_display)
                     .text_size(px(fonts::BODY))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text_muted)
-                    .child(title),
+                    .text_color(t.text_muted),
             )
             .child(div().flex_1())
             .children(cx.try_global::<AccountLimits>().map(|AccountLimits(l)| {
@@ -1935,6 +1935,7 @@ impl Workspace {
                 Some(first) => d.child(
                     div()
                         .id("settings-problems")
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(space::S6))
@@ -1945,11 +1946,11 @@ impl Workspace {
                         .hover(|d| d.bg(t.card_hover))
                         .text_size(px(fonts::SECONDARY))
                         .text_color(t.text_muted)
-                        .child(div().size(px(metrics::DOT)).rounded_full().bg(t.origin.system))
-                        .child(match self.settings_problems.len() {
+                        .child(div().flex_none().size(px(metrics::DOT)).rounded_full().bg(t.origin.system))
+                        .child(line(match self.settings_problems.len() {
                             1 => first.clone(),
                             n => format!("{first} (+{} more)", n - 1),
-                        })
+                        }))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.origin = Origin::User;
                             // Problems are fixed in the text.

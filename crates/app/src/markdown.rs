@@ -317,6 +317,13 @@ impl Renderer<'_, '_> {
 
     fn table(&self, align: &[Align], head: &[Inline], rows: &[Vec<Inline>]) -> AnyElement {
         let t = self.md.theme;
+        // Columns share the width by their longest cell, short ones kept readable.
+        let widths: Vec<f32> = (0..head.len())
+            .map(|i| {
+                let len = |cells: &[Inline]| cells.get(i).map_or(0, |c| c.text.chars().count());
+                rows.iter().map(|r| len(r)).chain([len(head)]).max().unwrap_or(0).max(12) as f32
+            })
+            .collect();
         // Copied as tab-separated rows.
         let row = |cells: &[Inline], header: bool| {
             div().flex().border_b_1().border_color(t.hairline).children(cells.iter().enumerate().map(|(i, cell)| {
@@ -325,10 +332,16 @@ impl Renderer<'_, '_> {
                     (0, false) => Break::Line,
                     _ => Break::Cell,
                 };
-                let d = div().flex_1().min_w_0().px(px(space::S8)).py(px(space::S6)).flex();
+                // A block, not a flex row: its text wraps to the cell's width.
+                let d = div()
+                    .flex_basis(px(0.))
+                    .flex_grow(widths.get(i).copied().unwrap_or(12.))
+                    .min_w_0()
+                    .px(px(space::S8))
+                    .py(px(space::S6));
                 let d = match align.get(i) {
-                    Some(Align::Right) => d.justify_end(),
-                    Some(Align::Center) => d.justify_center(),
+                    Some(Align::Right) => d.text_right(),
+                    Some(Align::Center) => d.text_center(),
                     _ => d,
                 };
                 d.when(header, |d| d.font_weight(FontWeight::SEMIBOLD)).child(self.inline(cell, self.md.size, brk))

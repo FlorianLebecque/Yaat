@@ -27,7 +27,7 @@ use yaat_c4::{
 };
 use yaat_ui::{
     Theme,
-    components::{ShadowSize, shadows},
+    components::{ShadowSize, line, shadows, wrapped},
     motion,
     theme::{fonts, metrics, space},
 };
@@ -572,7 +572,7 @@ impl C4View {
             .when(!self.back.is_empty(), |d| {
                 d.child(button("c4-back", "‹ Back").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx))))
             })
-            .child(div().font_family(t.style.font_display).text_color(t.text).font_weight(FontWeight::MEDIUM).child(title))
+            .child(line(title).font_family(t.style.font_display).text_color(t.text).font_weight(FontWeight::MEDIUM))
             .when(self.laying_out || self.reloading, |d| d.child(div().text_color(t.text_faint).child("laying out…")))
             .child(div().flex_1())
             .when(problems > 0, |d| {
@@ -637,8 +637,8 @@ impl C4View {
                     .cursor_pointer()
                     .when(current, |d| d.bg(t.accent_fill))
                     .hover(|d| d.bg(t.card_hover))
-                    .child(div().flex_1().text_color(t.text).child(title))
-                    .child(div().text_color(t.text_faint).child(id.clone()))
+                    .child(line(title).flex_1().text_color(t.text))
+                    .child(line(id.clone()).text_color(t.text_faint))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(id.clone(), None, cx)))
             }))
     }
@@ -988,9 +988,10 @@ impl Render for C4View {
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .p(px(metrics::GAP))
                                 .text_size(px(fonts::BODY))
                                 .text_color(t.text_muted)
-                                .child(m),
+                                .child(wrapped(m).flex_initial().text_center()),
                         )
                     }),
             )

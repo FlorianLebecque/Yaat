@@ -25,7 +25,7 @@ use yaat_agent::{
 };
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, ShadowSize, shadows},
+    components::{ScrollArea, ShadowSize, line, shadows},
     motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -1950,7 +1950,7 @@ impl AgentView {
                             .items_center()
                             .gap(px(space::S6))
                             .child(div().flex_none().size(px(metrics::DOT)).rounded_full().bg(dot))
-                            .child(div().flex_none().text_color(t.text_faint).child(node.kind))
+                            .child(line(node.kind).text_color(t.text_faint))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(t.text).child(node.title))
                             .child(div().flex_1())
                             .children(node.stats.map(|s| div().flex_none().text_color(t.text_faint).child(s)))
@@ -2183,8 +2183,8 @@ impl AgentView {
                         div()
                             .flex()
                             .gap(px(space::S6))
-                            .child(div().text_color(t.text).font_weight(FontWeight::MEDIUM).child(format!("Allow {tool}?")))
-                            .when_some(status, |d, s| d.child(div().flex_1()).child(div().text_color(t.text_faint).child(s))),
+                            .child(line(format!("Allow {tool}?")).text_color(t.text).font_weight(FontWeight::MEDIUM))
+                            .when_some(status, |d, s| d.child(div().flex_1()).child(div().flex_none().text_color(t.text_faint).child(s))),
                     )
                     .child(
                         div()
@@ -2254,8 +2254,8 @@ impl AgentView {
                 .gap(px(space::S6))
                 .text_size(px(fonts::SECONDARY))
                 .child(dot)
-                .child(div().text_color(t.text_muted).child(label))
-                .child(div().text_color(t.text_faint).child(elapsed)),
+                .child(line(label).text_color(t.text_muted))
+                .child(div().flex_none().text_color(t.text_faint).child(elapsed)),
         )
     }
 
@@ -2314,20 +2314,24 @@ impl AgentView {
     fn render_files(&self, names: impl Iterator<Item = SharedString>, removable: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         div().flex().flex_wrap().gap(px(space::S4)).text_size(px(fonts::SECONDARY)).children(names.enumerate().map(|(i, name)| {
+            // A chip wider than the row shortens its name rather than spilling out.
             div()
                 .flex()
                 .items_center()
+                .max_w_full()
+                .min_w_0()
                 .gap(px(space::S6))
                 .px(px(space::S8))
                 .py(px(space::S2))
                 .rounded(px((t.style.row_radius - 2.).max(0.)))
                 .bg(t.accent_fill)
                 .text_color(t.text_muted)
-                .child(name)
+                .child(line(name))
                 .when_some(removable, |d, id| {
                     d.child(
                         div()
                             .id(ElementId::NamedInteger(SharedString::from(id.to_string()), i as u64))
+                            .flex_none()
                             .cursor_pointer()
                             .text_color(t.text_faint)
                             .hover(|d| d.text_color(t.text))
@@ -2500,7 +2504,7 @@ impl AgentView {
                     .when(i == selected, |d| d.bg(t.accent_fill))
                     .child(div().flex_none().text_color(t.text).child(format!("/{}", c.name)))
                     .when(!c.argument_hint.is_empty(), |d| {
-                        d.child(div().flex_none().text_color(t.text_faint).child(c.argument_hint.clone()))
+                        d.child(line(c.argument_hint.clone()).text_color(t.text_faint))
                     })
                     .child(div().flex_1().min_w_0().truncate().text_color(t.text_muted).child(c.description.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| this.accept_completion(&name, cx)))
