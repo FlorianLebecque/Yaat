@@ -797,6 +797,14 @@ impl Editor {
         cx.notify();
     }
 
+    /// Selects `range` (byte offsets, clamped to the text).
+    pub fn select_range(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        let b = &self.buffer.read(cx).buffer;
+        let (start, end) = (range.start.min(b.len()), range.end.min(b.len()));
+        self.edit.set_selections(b, vec![Selection::new(start, end)]);
+        cx.notify();
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.edit.select_all(&self.buffer.read(cx).buffer);
         cx.notify();

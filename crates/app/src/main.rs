@@ -26,6 +26,7 @@ mod text_select;
 mod themes;
 mod mermaid;
 mod viewers;
+mod watch;
 mod workspace;
 mod zoom;
 

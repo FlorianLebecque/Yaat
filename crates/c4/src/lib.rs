@@ -42,25 +42,35 @@ fn is_c4(path: &Path) -> bool {
 /// Every `.c4` file under `dir`, sorted, skipping hidden folders and
 /// `node_modules`.
 pub fn sources(dir: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for e in entries.flatten() {
-            let p = e.path();
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if p.is_dir() {
-                if !name.starts_with('.') && name != "node_modules" {
-                    walk(&p, out);
-                }
-            } else if is_c4(&p) {
-                out.push(p);
-            }
-        }
-    }
     let mut out = Vec::new();
-    walk(dir, &mut out);
+    walk(dir, &mut out, &mut Vec::new());
     out.sort();
     out
+}
+
+/// Every folder [`sources`] looks in, `dir` first: where a new source would
+/// be found.
+pub fn folders(dir: &Path) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    walk(dir, &mut Vec::new(), &mut folders);
+    folders
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    folders.push(dir.to_path_buf());
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if p.is_dir() {
+            if !name.starts_with('.') && name != "node_modules" {
+                walk(&p, out, folders);
+            }
+        } else if is_c4(&p) {
+            out.push(p);
+        }
+    }
 }
 
 /// Parses every source of the workspace at `dir` into one model. Files that
