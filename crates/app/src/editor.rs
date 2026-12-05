@@ -62,6 +62,8 @@ const UNDERLINE_INSET: f32 = 2.;
 /// A git mark's bar width, and the height of the notch where lines were removed.
 const GIT_MARK_W: f32 = 3.;
 const GIT_NOTCH_H: f32 = 3.;
+/// How wide a git mark takes clicks.
+const GIT_MARK_HIT: f32 = 10.;
 
 /// What the pointer rests on: the problems there and what the language
 /// server says of the word.
@@ -476,14 +478,16 @@ fn from_utf16(text: &str, units: usize) -> usize {
 /// A line's git mark, at the gutter's left edge where review's bar sits:
 /// a bar for added (green) and changed (blue) lines, a red notch on the
 /// line's top or bottom edge where lines were removed.
+/// It opens the hunk inline on a click, over a wider strip than it shows.
 fn git_mark(t: &Theme, mark: Mark, line_h: f32) -> gpui::Div {
     let bar = div().absolute().left(px(0.)).w(px(GIT_MARK_W));
-    match mark {
+    let bar = match mark {
         Mark::Added => bar.top(px(0.)).bottom(px(0.)).bg(t.ansi[2]),
         Mark::Changed => bar.top(px(0.)).bottom(px(0.)).bg(t.ansi[4]),
         Mark::DeletedAbove => bar.top(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.ansi[1]),
         Mark::DeletedBelow => bar.bottom(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.ansi[1]),
-    }
+    };
+    div().absolute().left(px(0.)).top(px(0.)).bottom(px(0.)).w(px(GIT_MARK_HIT)).cursor_pointer().child(bar)
 }
 
 /// One drawn row.
@@ -496,6 +500,8 @@ enum Row {
     Removed(SharedString),
     /// The Keep / Revert bar above a hunk, by index into `hunks`.
     Bar(usize),
+    /// The Revert / Stage bar above the peeked git hunk.
+    GitBar,
 }
 
 pub struct Editor {
@@ -531,11 +537,19 @@ pub struct Editor {
     font_family: SharedString,
     font_size: f32,
     hunks: Vec<Hunk>,
-    /// The file as HEAD has it, decoded as the buffer is; None outside a
-    /// repo or when HEAD has no such file.
-    head: Option<String>,
-    /// Gutter marks against `head`, by line.
+    /// The file as the index has it (what is staged), decoded as the buffer
+    /// is; None outside a repo or for a file git does not track. Gutter
+    /// marks show what is not staged yet, as VS Code's do.
+    base: Option<String>,
+    /// The repo holding the file, and the file's path from its top folder.
+    repo_file: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// `base` with the working text's line endings, its hunks against the
+    /// text, and the marks they give, by line.
+    base_text: String,
+    git_hunks: Vec<core_git::Hunk>,
     git_marks: std::collections::BTreeMap<usize, Mark>,
+    /// The git hunk shown inline under its bar, by its first line.
+    peek: Option<usize>,
     /// Colored spans per line; empty until the background parse lands.
     spans: Vec<LineSpans>,
     /// Blocks of code by opening line, from the same parse as `spans`.
@@ -662,8 +676,12 @@ impl Editor {
             font_family: defaults.font(&theme).into(),
             font_size: defaults.font_size,
             hunks: Vec::new(),
-            head: None,
+            base: None,
+            repo_file: None,
+            base_text: String::new(),
+            git_hunks: Vec::new(),
             git_marks: Default::default(),
+            peek: None,
             spans: Vec::new(),
             blocks: Vec::new(),
             block_anchors: Vec::new(),
@@ -691,18 +709,18 @@ impl Editor {
         }
         // A commit, a checkout or a staging may change what HEAD holds.
         if let Some(git) = Git::global(cx) {
-            cx.observe(&git, |this, _, cx| this.read_head(cx)).detach();
+            cx.observe(&git, |this, _, cx| this.read_base(cx)).detach();
         }
         editor.refresh(cx);
-        editor.read_head(cx);
+        editor.read_base(cx);
         let me = cx.entity().downgrade();
         cx.default_global::<TextEdits>().0.push(me);
         editor
     }
 
-    /// Reads the file as HEAD has it, off the UI thread; redraws its marks
-    /// if that changed. Nothing for a scratch buffer or outside a repo.
-    fn read_head(&mut self, cx: &mut Context<Self>) {
+    /// Reads the file as the index has it, off the UI thread; redraws its
+    /// marks if that changed. Nothing for a scratch buffer or outside a repo.
+    fn read_base(&mut self, cx: &mut Context<Self>) {
         let file = self.buffer.read(cx);
         if file.path.as_os_str().is_empty() {
             return;
@@ -711,24 +729,78 @@ impl Editor {
         let path = file.path.canonicalize().unwrap_or_else(|_| file.path.clone());
         let format = file.format;
         let repo = Git::global(cx).and_then(|g| g.read(cx).repo_of(&path).map(|r| r.root.clone()));
-        let Some((repo, rel)) = repo.and_then(|r| Some((r.clone(), path.strip_prefix(&r).ok()?.to_path_buf()))) else {
-            if self.head.take().is_some() {
+        self.repo_file = repo.and_then(|r| Some((r.clone(), path.strip_prefix(&r).ok()?.to_path_buf())));
+        let Some((repo, rel)) = self.repo_file.clone() else {
+            if self.base.take().is_some() {
                 self.refresh(cx);
             }
             return;
         };
         cx.spawn(async move |this, cx| {
-            let bytes = cx.background_executor().spawn(async move { core_git::head_bytes(&repo, &rel) }).await;
-            let head = bytes.and_then(|b| text_file::decode_as(&b, format).ok()).map(|(text, _)| text);
+            let bytes = cx.background_executor().spawn(async move { core_git::index_bytes(&repo, &rel) }).await;
+            let base = bytes.and_then(|b| text_file::decode_as(&b, format).ok()).map(|(text, _)| text);
             this.update(cx, |this, cx| {
-                if this.head != head {
-                    this.head = head;
+                if this.base != base {
+                    this.base = base;
                     this.refresh(cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Opens the git hunk marked on `line` inline (the index's lines, Revert,
+    /// Stage), or closes it if open.
+    fn toggle_peek(&mut self, line: usize, mark: Mark, cx: &mut Context<Self>) {
+        let hit = |h: &&core_git::Hunk| {
+            let r = &h.current_lines;
+            r.contains(&line)
+                || (r.is_empty() && (r.start == line || (mark == Mark::DeletedBelow && r.start > line)))
+        };
+        let start = self.git_hunks.iter().find(hit).map(|h| h.current_lines.start);
+        self.peek = if self.peek == start { None } else { start };
+        self.refresh(cx);
+    }
+
+    fn peeked(&self) -> Option<&core_git::Hunk> {
+        self.git_hunks.iter().find(|h| Some(h.current_lines.start) == self.peek)
+    }
+
+    /// Puts the index's lines back over the peeked hunk, as one user edit.
+    fn revert_git(&mut self, cx: &mut Context<Self>) {
+        let Some(h) = self.peeked().cloned() else { return };
+        let old = self.base_text[h.head.clone()].to_string();
+        self.peek = None;
+        self.buffer.update(cx, |f, cx| {
+            if let Err(e) = f.buffer.edit(Author::User, [yaat_core::buffer::Change::new(h.current.clone(), old)]) {
+                eprintln!("yaat: revert failed: {e}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// Stages the peeked hunk, off the UI thread; the repo model's refresh
+    /// then takes its marks away.
+    fn stage_git(&mut self, cx: &mut Context<Self>) {
+        let (Some(h), Some((repo, rel))) = (self.peeked().cloned(), self.repo_file.clone()) else { return };
+        let text = self.text(cx);
+        self.peek = None;
+        cx.spawn(async move |_, cx| {
+            let staged =
+                cx.background_executor().spawn(async move { core_git::stage_lines(&repo, &rel, &text, h.current_lines) }).await;
+            if let Err(e) = staged {
+                eprintln!("yaat: cannot stage: {e}");
+                return;
+            }
+            cx.update(|cx| {
+                if let Some(git) = Git::global(cx) {
+                    git.update(cx, |g, cx| g.refresh(cx));
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Lines a page moves: what fits in the view, less one for context.
@@ -1100,10 +1172,12 @@ impl Editor {
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
         // Git marks, but not on an agent's change in review: review shows it.
         let in_review: Vec<_> = hunks.iter().map(|h| h.current_lines.clone()).collect();
-        self.git_marks = match &self.head {
-            Some(head) => core_git::marks(&core_git::as_checked_out(head.clone(), &text), &text, &in_review),
-            None => Default::default(),
-        };
+        self.base_text = self.base.clone().map(|b| core_git::as_checked_out(b, &text)).unwrap_or_default();
+        self.git_hunks = if self.base.is_some() { core_git::hunks(&self.base_text, &text) } else { Vec::new() };
+        self.git_marks = core_git::marks(&self.git_hunks, &text, &in_review);
+        if self.peeked().is_none() {
+            self.peek = None;
+        }
 
         // A fold over an agent's change opens: the change is to be seen.
         let blocks = &self.blocks;
@@ -1131,6 +1205,15 @@ impl Editor {
             next_line = next_line.max(end);
         }
         rows.extend((next_line..lines.len()).filter(shown).map(|ix| line(ix, false)));
+        // The peeked git hunk: its bar, then the index's lines, above its own.
+        if let Some(h) = self.peeked() {
+            let at = rows
+                .iter()
+                .position(|r| matches!(r, Row::Line { ix, .. } if *ix >= h.current_lines.start))
+                .unwrap_or(rows.len());
+            let old = self.base_text[h.head.clone()].lines().map(|l| Row::Removed(l.to_string().into()));
+            rows.splice(at..at, std::iter::once(Row::GitBar).chain(old));
+        }
         self.hunks = hunks;
         // Measured again from what the next frame draws.
         self.remeasure = true;
@@ -1738,6 +1821,43 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// The bar over a peeked git hunk: Revert, Stage, and what it changes.
+    fn render_git_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(space::S8))
+                .h(px(HUNK_BUTTON_H))
+                .flex()
+                .items_center()
+                .rounded(px(t.style.small_radius))
+                .cursor_pointer()
+                .bg(t.card)
+                .hover(|d| d.bg(t.card_hover))
+                .text_color(t.text)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
+        };
+        let (added, removed) = self.peeked().map_or((0, 0), |h| (h.current_lines.len(), h.head_lines.len()));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S6))
+            .font_family(t.style.font_ui)
+            .text_size(px(fonts::CAPTION))
+            .child(div().w(px(space::S4)).h(px(metrics::ICON)).rounded_full().bg(t.ansi[4]))
+            .child(button("git-revert", "Revert").on_click(cx.listener(|this, _, _, cx| this.revert_git(cx))))
+            .child(button("git-stage", "Stage").on_click(cx.listener(|this, _, _, cx| this.stage_git(cx))))
+            .child(button("git-close", "Close").on_click(cx.listener(|this, _, _, cx| {
+                this.peek = None;
+                this.refresh(cx);
+            })))
+            .child(div().whitespace_nowrap().text_color(t.text_muted).child(format!("Unstaged change  +{added} −{removed}")))
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
@@ -2016,7 +2136,16 @@ impl Render for Editor {
                         let past_w = self.font_size * 0.3;
                         // A line with problems: its number in the worst one's colour, each underlined.
                         let line_problems = problems.get(ix).filter(|_| whole);
-                        let git_mark = self.git_marks.get(ix).filter(|_| whole).map(|m| git_mark(&t, *m, line_h));
+                        let git_mark = self.git_marks.get(ix).filter(|_| whole).map(|&m| {
+                            let line = *ix;
+                            git_mark(&t, m, line_h).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_peek(line, m, cx);
+                                }),
+                            )
+                        });
                         let opens_block = self.mode == Mode::File && whole && self.blocks.binary_search_by_key(&line_ix, |k| k.line).is_ok();
                         let is_folded = opens_block && self.folds.contains(&line_ix);
                         // A folded line ends in a pill that opens it.
@@ -2107,6 +2236,7 @@ impl Render for Editor {
                             div().relative().h_full().flex().items_center().text_color(t.text_faint).line_through().whitespace_nowrap().child(text.clone()),
                         )),
                     Row::Bar(hi) => row.child(div().w(gutter_w).flex_none()).child(self.render_bar(*hi, cx)),
+                    Row::GitBar => row.child(div().w(gutter_w).flex_none()).child(self.render_git_bar(cx)),
                 }
             })
             .collect();

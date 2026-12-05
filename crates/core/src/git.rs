@@ -217,7 +217,16 @@ fn changes(xy: &str) -> (Option<Change>, Option<Change>) {
 /// filtered as a checkout would be (`--filters`): that runs the smudge
 /// programs a repo's own config names, so LFS files read as their pointer.
 pub fn head_bytes(repo: &Path, path: &Path) -> Option<Vec<u8>> {
-    let spec = format!("HEAD:{}", path.to_string_lossy().replace('\\', "/"));
+    blob(repo, "HEAD", path)
+}
+
+/// `path` as the index (what is staged) has it, read as [`head_bytes`] is.
+pub fn index_bytes(repo: &Path, path: &Path) -> Option<Vec<u8>> {
+    blob(repo, "", path)
+}
+
+fn blob(repo: &Path, rev: &str, path: &Path) -> Option<Vec<u8>> {
+    let spec = format!("{rev}:{}", path.to_string_lossy().replace('\\', "/"));
     run(repo, &["cat-file", "blob", &spec]).ok()
 }
 
@@ -299,13 +308,14 @@ pub enum Mark {
     DeletedBelow,
 }
 
-/// Each marked line of `current` (0-based), against `head`. Lines in
-/// `skip` (an agent's changes still in review) get none: review shows them.
-pub fn marks(head: &str, current: &str, skip: &[Range<usize>]) -> std::collections::BTreeMap<usize, Mark> {
+/// Each marked line of `current` (0-based), from its [`hunks`] against a
+/// base. Lines in `skip` (an agent's changes still in review) get none:
+/// review shows them.
+pub fn marks(hunks: &[Hunk], current: &str, skip: &[Range<usize>]) -> std::collections::BTreeMap<usize, Mark> {
     let mut out = std::collections::BTreeMap::new();
     let skipped = |l: usize| skip.iter().any(|r| r.contains(&l));
     let last = current.split('\n').count().saturating_sub(1);
-    for h in hunks(head, current) {
+    for h in hunks {
         if h.current_lines.is_empty() {
             let at = h.current_lines.start;
             let (line, mark) = if at > last || (at == last && current.ends_with('\n')) {
@@ -319,7 +329,7 @@ pub fn marks(head: &str, current: &str, skip: &[Range<usize>]) -> std::collectio
             continue;
         }
         let mark = if h.head_lines.is_empty() { Mark::Added } else { Mark::Changed };
-        out.extend(h.current_lines.filter(|&l| !skipped(l)).map(|l| (l, mark)));
+        out.extend(h.current_lines.clone().filter(|&l| !skipped(l)).map(|l| (l, mark)));
     }
     out
 }
@@ -465,7 +475,9 @@ mod tests {
     fn marks_say_added_changed_and_where_lines_went() {
         use Mark::*;
         let head = "a\nb\nc\nd\n";
-        let m = |current: &str, skip: &[Range<usize>]| marks(head, current, skip).into_iter().collect::<Vec<_>>();
+        let m = |current: &str, skip: &[Range<usize>]| {
+            marks(&hunks(head, current), current, skip).into_iter().collect::<Vec<_>>()
+        };
         assert_eq!(m(head, &[]), []);
         // b changed, d replaced by x; a line added; lines removed.
         assert_eq!(m("a\nB\nc\nx\n", &[]), [(1, Changed), (3, Changed)]);
@@ -489,7 +501,7 @@ mod tests {
         let working = "a\nB\nc\nd\nnew\ne\n";
         write(&dir, "f.txt", working);
         stage_lines(&dir, Path::new("f.txt"), working, 4..5).unwrap();
-        let index = |d: &Path| String::from_utf8(run(d, &["cat-file", "blob", ":f.txt"]).unwrap()).unwrap();
+        let index = |d: &Path| String::from_utf8(index_bytes(d, Path::new("f.txt")).unwrap()).unwrap();
         assert_eq!(index(&dir), "a\nb\nc\nd\nnew\ne\n");
         // The other one, from a line in it; then nothing is left to stage.
         stage_lines(&dir, Path::new("f.txt"), working, 1..2).unwrap();
