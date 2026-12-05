@@ -62,6 +62,8 @@ const UNDERLINE_INSET: f32 = 2.;
 /// A git mark's bar width, and the height of the notch where lines were removed.
 const GIT_MARK_W: f32 = 3.;
 const GIT_NOTCH_H: f32 = 3.;
+/// Spaces between a line's end and its blame.
+const BLAME_GAP: f32 = 4.;
 /// How wide a git mark takes clicks.
 const GIT_MARK_HIT: f32 = 10.;
 
@@ -490,6 +492,11 @@ fn git_mark(t: &Theme, mark: Mark, line_h: f32) -> gpui::Div {
     div().absolute().left(px(0.)).top(px(0.)).bottom(px(0.)).w(px(GIT_MARK_HIT)).cursor_pointer().child(bar)
 }
 
+/// Now, in seconds since the epoch.
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
 /// One drawn row.
 enum Row {
     /// A line of the file, by index; `changed` when an agent hunk covers it.
@@ -550,6 +557,11 @@ pub struct Editor {
     git_marks: std::collections::BTreeMap<usize, Mark>,
     /// The git hunk shown inline under its bar, by its first line.
     peek: Option<usize>,
+    /// Who last changed each line at HEAD, the commit it was read at, and
+    /// each line's commit in the text as it is now (None: changed since).
+    blame: Option<core_git::Blame>,
+    blame_oid: Option<String>,
+    line_blame: Vec<Option<usize>>,
     /// Colored spans per line; empty until the background parse lands.
     spans: Vec<LineSpans>,
     /// Blocks of code by opening line, from the same parse as `spans`.
@@ -682,6 +694,9 @@ impl Editor {
             git_hunks: Vec::new(),
             git_marks: Default::default(),
             peek: None,
+            blame: None,
+            blame_oid: None,
+            line_blame: Vec::new(),
             spans: Vec::new(),
             blocks: Vec::new(),
             block_anchors: Vec::new(),
@@ -726,8 +741,17 @@ impl Editor {
             return;
         }
         let (path, format) = (file.path.clone(), file.format);
-        self.repo_file = Git::global(cx)
-            .and_then(|g| g.read(cx).repo_of(&path).and_then(|r| Some((r.root.clone(), r.relative(&path)?))));
+        let repo = Git::global(cx).and_then(|g| {
+            let r = g.read(cx).repo_of(&path)?;
+            Some((r.root.clone(), r.relative(&path)?, r.status.branch.oid.clone()))
+        });
+        let oid = repo.as_ref().and_then(|(_, _, oid)| oid.clone());
+        self.repo_file = repo.map(|(root, rel, _)| (root, rel));
+        // Blame again only when HEAD moved: edits are followed by mapping.
+        if oid != self.blame_oid {
+            self.blame_oid = oid.clone();
+            self.read_blame(cx);
+        }
         let Some((repo, rel)) = self.repo_file.clone() else {
             if self.base.take().is_some() {
                 self.refresh(cx);
@@ -746,6 +770,30 @@ impl Editor {
             .ok();
         })
         .detach();
+    }
+
+    fn read_blame(&mut self, cx: &mut Context<Self>) {
+        let Some((repo, rel)) = self.repo_file.clone().filter(|_| self.blame_oid.is_some()) else {
+            self.blame = None;
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let blame = cx.background_executor().spawn(async move { core_git::blame(&repo, &rel).ok() }).await;
+            this.update(cx, |this, cx| {
+                this.blame = blame;
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Who last changed the line holding the caret: Some(None) when it
+    /// changed since HEAD; None without a blame.
+    pub fn caret_blame(&self, cx: &App) -> Option<Option<&core_git::Commit>> {
+        let blame = self.blame.as_ref()?;
+        let line = self.buffer.read(cx).buffer.line_of(self.edit.primary().head);
+        Some(self.line_blame.get(line).copied().flatten().map(|i| &blame.commits[i]))
     }
 
     /// Opens the git hunk marked on `line` inline (the index's lines, Revert,
@@ -1176,6 +1224,7 @@ impl Editor {
         if self.peeked().is_none() {
             self.peek = None;
         }
+        self.line_blame = self.blame.as_ref().map(|b| b.map(&text)).unwrap_or_default();
 
         // A fold over an agent's change opens: the change is to be seen.
         let blocks = &self.blocks;
@@ -1984,6 +2033,12 @@ impl Render for Editor {
         } else {
             Default::default()
         };
+        // Who last changed the caret's line, faint after its text.
+        let blame_line = (self.mode == Mode::File).then(|| b.line_of(self.edit.primary().head));
+        let blame_text = self.caret_blame(cx).map(|c| match c {
+            Some(c) => format!("{}, {} • {}", c.author, core_git::ago(c.time, now_secs()), c.summary),
+            None => "Not committed yet".to_string(),
+        });
         let band = (self.mode == Mode::File).then_some(settings.line_highlight).filter(|h| *h != LineHighlight::None);
         let mut band_ys: Vec<(usize, f32)> = if !carets.is_empty() {
             carets.iter().map(|g| ((g[1].target / line_h).round() as usize, g[1].value)).collect()
@@ -2223,6 +2278,14 @@ impl Render for Editor {
                                     .children(guide_divs)
                                     .children(pill)
                                     .children(underlines)
+                                    .children(blame_text.clone().filter(|_| whole && blame_line == Some(line_ix)).map(|text| {
+                                        div()
+                                            .absolute()
+                                            .left(px(x(full.len()) + space_w * BLAME_GAP))
+                                            .text_color(t.text_faint)
+                                            .whitespace_nowrap()
+                                            .child(text)
+                                    }))
                                     .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
                             ))
                     }

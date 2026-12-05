@@ -316,6 +316,106 @@ pub fn sync(repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A commit as blame names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: String,
+    pub author: String,
+    /// Seconds since the epoch.
+    pub time: i64,
+    pub summary: String,
+}
+
+/// Who last changed each line of a file at HEAD.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Blame {
+    pub commits: Vec<Commit>,
+    /// Per line of `head`, an index into `commits`.
+    pub lines: Vec<usize>,
+    /// The file at HEAD, to follow the working text's lines.
+    pub head: String,
+}
+
+/// Blames `path` (from the repo's top folder) as HEAD has it. The working
+/// file is not read: git would run the repo's clean filters on it; changes
+/// since HEAD are found by [`Blame::map`] instead.
+pub fn blame(repo: &Path, path: &Path) -> Result<Blame, String> {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let out = run(repo, &["blame", "--porcelain", "--no-textconv", "HEAD", "--", &path])?;
+    let head = String::from_utf8_lossy(&head_bytes(repo, Path::new(&path)).unwrap_or_default()).into_owned();
+    let mut blame = parse_blame(&String::from_utf8_lossy(&out));
+    blame.head = head;
+    Ok(blame)
+}
+
+fn parse_blame(out: &str) -> Blame {
+    let mut b = Blame::default();
+    let mut by_sha: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut current = 0;
+    for line in out.lines() {
+        if line.starts_with('\t') {
+            // The line's text closes its entry.
+            b.lines.push(current);
+            continue;
+        }
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key.len() == 40 && key.bytes().all(|c| c.is_ascii_hexdigit()) {
+            current = *by_sha.entry(key.to_string()).or_insert_with(|| {
+                b.commits.push(Commit { sha: key.to_string(), author: String::new(), time: 0, summary: String::new() });
+                b.commits.len() - 1
+            });
+            continue;
+        }
+        let c = &mut b.commits[current];
+        match key {
+            "author" => c.author = value.to_string(),
+            "author-time" => c.time = value.parse().unwrap_or(0),
+            "summary" => c.summary = value.to_string(),
+            _ => {}
+        }
+    }
+    b
+}
+
+impl Blame {
+    /// The commit of each line of `current` (the working text), as an index
+    /// into `commits`; None for a line changed since HEAD.
+    pub fn map(&self, current: &str) -> Vec<Option<usize>> {
+        let head = as_checked_out(self.head.clone(), current);
+        let count = current.split('\n').count();
+        let mut out = Vec::with_capacity(count);
+        let mut head_line = 0;
+        for h in hunks(&head, current) {
+            while out.len() < h.current_lines.start {
+                out.push(self.lines.get(head_line).copied());
+                head_line += 1;
+            }
+            out.extend(h.current_lines.map(|_| None));
+            head_line = h.head_lines.end;
+        }
+        while out.len() < count {
+            out.push(self.lines.get(head_line).copied());
+            head_line += 1;
+        }
+        out
+    }
+}
+
+/// How long ago `then` was, from `now` (seconds since the epoch), as people
+/// say it: "just now", "5 minutes ago", "3 days ago", "2 years ago".
+pub fn ago(then: i64, now: i64) -> String {
+    let s = (now - then).max(0);
+    let (n, unit) = match s {
+        0..60 => return "just now".into(),
+        60..3600 => (s / 60, "minute"),
+        3600..86400 => (s / 3600, "hour"),
+        86400..2592000 => (s / 86400, "day"),
+        2592000..31536000 => (s / 2592000, "month"),
+        _ => (s / 31536000, "year"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// A line's mark in the gutter, against HEAD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -575,6 +675,31 @@ mod tests {
         let err = sync(&b).unwrap_err();
         assert!(err.to_lowercase().contains("conflict"), "{err}");
         assert_eq!(get(&status(&b).unwrap(), "f.txt").unstaged, Some(Change::Conflicted));
+    }
+
+    #[test]
+    fn blame_names_each_line_and_follows_the_working_text() {
+        let dir = scratch("blame");
+        git(&dir, &["init", "-q"]);
+        write(&dir, "f.txt", "a\nb\nc\n");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "first"]);
+        write(&dir, "f.txt", "a\nB\nc\n");
+        git(&dir, &["commit", "-qam", "second one"]);
+        let b = blame(&dir, Path::new("f.txt")).unwrap();
+        let summaries = |current: &str| -> Vec<Option<String>> {
+            b.map(current).into_iter().map(|c| c.map(|i| b.commits[i].summary.clone())).collect()
+        };
+        let (first, second) = (Some("first".to_string()), Some("second one".to_string()));
+        assert_eq!(summaries("a\nB\nc\n"), [first.clone(), second.clone(), first.clone(), None]);
+        assert_eq!(b.commits[b.lines[1]].author, "t");
+        assert!(b.commits[0].time > 0);
+        // A line added above: the others keep their commits; the new one has none.
+        assert_eq!(summaries("new\na\nB\nc\n"), [None, first.clone(), second, first, None]);
+        assert!(blame(&dir, Path::new("absent.txt")).is_err());
+        assert_eq!(ago(100, 100), "just now");
+        assert_eq!(ago(0, 3 * 86400), "3 days ago");
+        assert_eq!(ago(0, 3600), "1 hour ago");
     }
 
     #[test]

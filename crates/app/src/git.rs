@@ -52,6 +52,16 @@ impl Module for GitModule {
             )
         })
         .order(0);
+        // Who last changed the caret's line, and when.
+        r.status_item("git.blame", StatusSide::Left, |s, cx| {
+            let editor = crate::editor::active(cx)?;
+            let text = match editor.read(cx).caret_blame(cx)? {
+                Some(c) => format!("{}, {}", c.author, git::ago(c.time, crate::editor::now_secs())),
+                None => "Not committed yet".to_string(),
+            };
+            Some(div().text_color(s.theme.text_faint).child(text).into_any_element())
+        })
+        .order(2);
         // How the branch stands with its upstream; a click syncs.
         r.status_item("git.sync", StatusSide::Left, |s, cx| {
             let git = Git::global(cx)?;
