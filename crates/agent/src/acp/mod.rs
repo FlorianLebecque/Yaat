@@ -55,6 +55,21 @@ pub fn opencode_models() -> anyhow::Result<Vec<ModelChoice>> {
     Ok(protocol::opencode_models(&String::from_utf8_lossy(&out.stdout)))
 }
 
+/// Files past this are not snapshot, so their edits are not reviewed.
+const SNAPSHOT_LIMIT: u64 = 8 << 20;
+
+/// A file's text: `Some(None)` when there is no file, `None` when it cannot
+/// be told (not a regular file, too large, not UTF-8, unreadable). Telling
+/// the two apart matters: a review reverts an edit to a file that was not
+/// there by deleting it.
+fn text_file(path: &std::path::Path) -> Option<Option<String>> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Ok(m) if m.is_file() && m.len() <= SNAPSHOT_LIMIT => std::fs::read_to_string(path).ok().map(Some),
+        _ => None,
+    }
+}
+
 /// What a request we sent is waiting for.
 enum Pending {
     Init,
@@ -239,9 +254,10 @@ impl AcpSession {
                     match &e {
                         AgentEvent::ContextUsage { .. } => self.inner.state.lock().unwrap().context = Some(e.clone()),
                         AgentEvent::ToolCall { id, name, input, .. } if matches!(name.as_str(), "Read" | "Edit" | "Write") => {
-                            if let Some(path) = input["file_path"].as_str() {
+                            if let Some(path) = input["file_path"].as_str()
+                                && let Some(snapshot) = text_file(&self.inner.cwd.join(path))
+                            {
                                 let path = self.inner.cwd.join(path);
-                                let snapshot = std::fs::read_to_string(&path).ok();
                                 let call = FileCall { name: name.clone(), input: input.clone(), path, snapshot };
                                 self.inner.state.lock().unwrap().files.insert(id.clone(), call);
                             }
@@ -249,7 +265,7 @@ impl AcpSession {
                         AgentEvent::ToolResult { tool_use_id, is_error: false, .. } => {
                             let call = self.inner.state.lock().unwrap().files.remove(tool_use_id);
                             if let Some(c) = call
-                                && let Ok(after) = std::fs::read_to_string(&c.path)
+                                && let Some(Some(after)) = text_file(&c.path)
                             {
                                 let mut s = self.inner.state.lock().unwrap();
                                 let seen = s.seen.insert(c.path.clone(), after.clone());
@@ -494,5 +510,23 @@ impl AgentSession for AcpSession {
     fn kill(&self) {
         self.inner.stdin.lock().unwrap().take();
         let _ = self.inner.child.lock().unwrap().kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absent_files_differ_from_unreadable_ones() {
+        let dir = std::env::temp_dir().join(format!("yaat-acp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hi").unwrap();
+        std::fs::write(dir.join("b.bin"), [0xff, 0xfe]).unwrap();
+        assert_eq!(text_file(&dir.join("a.txt")), Some(Some("hi".into())));
+        assert_eq!(text_file(&dir.join("none.txt")), Some(None));
+        assert_eq!(text_file(&dir.join("b.bin")), None);
+        assert_eq!(text_file(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
