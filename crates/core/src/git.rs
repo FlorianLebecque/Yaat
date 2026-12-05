@@ -3,6 +3,7 @@
 //! terminal. Every call blocks: the app runs them off the UI thread.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -17,6 +18,10 @@ const SCAN_DEPTH: usize = 3;
 /// Runs `git args` in `dir`; its output, or its error message.
 pub fn run(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
+        // A repo's own config can name a program for fsmonitor, run by every
+        // status: a folder that is merely opened must not run it. It only
+        // makes status faster.
+        .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(dir)
         // Reading status must not take the index lock a terminal's git wants.
@@ -185,6 +190,32 @@ fn changes(xy: &str) -> (Option<Change>, Option<Change>) {
     (c.next().and_then(one), c.next().and_then(one))
 }
 
+/// `path` (from the repo's top folder) as HEAD has it, filtered as a
+/// checkout writes it (line endings, LFS); None when HEAD has no such file
+/// (new, untracked, no commit yet) or git cannot tell.
+pub fn head_bytes(repo: &Path, path: &Path) -> Option<Vec<u8>> {
+    let spec = format!("HEAD:{}", path.to_string_lossy().replace('\\', "/"));
+    run(repo, &["cat-file", "--filters", &spec]).ok()
+}
+
+/// A block of lines that differs between HEAD and the working text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    /// Byte ranges, then line ranges, in HEAD's text and the working one.
+    pub head: Range<usize>,
+    pub current: Range<usize>,
+    pub head_lines: Range<usize>,
+    pub current_lines: Range<usize>,
+}
+
+/// What changed from `head` to `current`, by lines, as agent review sees it.
+pub fn hunks(head: &str, current: &str) -> Vec<Hunk> {
+    crate::review::regions(head, current, false)
+        .into_iter()
+        .map(|(head, current, head_lines, current_lines)| Hunk { head, current, head_lines, current_lines })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +318,30 @@ mod tests {
         // A merge that conflicts leaves the file conflicted.
         assert!(!try_git(&here, &["merge", "-q", "origin/main"]).status.success());
         assert_eq!(get(&status(&here).unwrap(), "f.txt").unstaged, Some(Change::Conflicted));
+    }
+
+    #[test]
+    fn head_text_is_filtered_and_diffed_by_lines() {
+        let dir = scratch("head");
+        git(&dir, &["init", "-q"]);
+        // Stored with LF, checked out with CRLF: HEAD reads as checked out.
+        git(&dir, &["config", "core.autocrlf", "true"]);
+        write(&dir, "f.txt", "a\r\nb\r\nc\r\n");
+        assert_eq!(head_bytes(&dir, Path::new("f.txt")), None);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        let head = String::from_utf8(head_bytes(&dir, Path::new("f.txt")).unwrap()).unwrap();
+        assert_eq!(head, "a\r\nb\r\nc\r\n");
+
+        // b changed, d added after c.
+        let h = hunks(&head, "a\r\nB\r\nc\r\nd\r\n");
+        assert_eq!(
+            h.iter().map(|h| (h.head_lines.clone(), h.current_lines.clone())).collect::<Vec<_>>(),
+            [(1..2, 1..2), (3..3, 3..4)]
+        );
+        assert_eq!(&head[h[0].head.clone()], "b\r\n");
+        assert!(hunks(&head, &head).is_empty());
+        assert_eq!(head_bytes(&dir, Path::new("missing.txt")), None);
     }
 
     #[test]
