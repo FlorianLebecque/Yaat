@@ -27,7 +27,7 @@ use yaat_c4::{
 };
 use yaat_ui::{
     Theme,
-    components::{ShadowSize, line, shadows, wrapped},
+    components::{ButtonKind, ButtonSize, ShadowSize, button, button_base, line, shadows, wrapped},
     motion,
     theme::{fonts, metrics, space},
 };
@@ -557,18 +557,7 @@ impl C4View {
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .px(px(space::S8))
-                .py(px(space::S2))
-                .rounded(px(t.style.inner_radius()))
-                .cursor_pointer()
-                .text_color(t.text_muted)
-                .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                .font_family(t.style.font_label)
-                .child(t.style.label(label).into_owned())
-        };
+        let button = |id: &'static str, label: &'static str| button(&t, id, ButtonKind::Ghost, ButtonSize::Small, label);
         let title: SharedString = match (&self.shown, &self.current) {
             (Some(s), _) => s.view.title.clone().into(),
             (None, Some(id)) => id.clone().into(),
@@ -595,14 +584,8 @@ impl C4View {
             .when(problems > 0, |d| {
                 let label = format!("{problems} problem{}", if problems == 1 { "" } else { "s" });
                 d.child(
-                    div()
-                        .id("c4-problems")
-                        .px(px(space::S8))
-                        .py(px(space::S2))
-                        .rounded(px(t.style.inner_radius()))
-                        .cursor_pointer()
+                    button_base(&t, "c4-problems", ButtonKind::Ghost, ButtonSize::Small)
                         .text_color(t.origin.agent)
-                        .hover(|d| d.bg(t.card_hover))
                         .child(label)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.problems_open = !this.problems_open;

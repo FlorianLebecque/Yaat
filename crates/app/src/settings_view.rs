@@ -18,7 +18,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::ScrollArea,
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base},
     motion,
     theme::{fonts, metrics, space},
 };
@@ -261,17 +261,8 @@ impl SettingsView {
                     )
                     .child(div().flex_1())
                     .child(
-                        div()
-                            .id("edit-json")
-                            .px(px(space::S10))
-                            .py(px(space::S4))
-                            .rounded(px(t.style.inner_radius()))
-                            .cursor_pointer()
-                            .text_color(t.text_muted)
-                            .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                            .on_click(move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: json.into() }), cx))
-                            .font_family(t.style.font_label)
-                            .child(t.style.label("Edit JSON").into_owned()),
+                        button(&t, "edit-json", ButtonKind::Ghost, ButtonSize::Medium, "Edit JSON")
+                            .on_click(move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: json.into() }), cx)),
                     ),
             )
             .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(match self.source {
@@ -443,13 +434,8 @@ impl SettingsView {
         };
 
         let reset = set.is_some().then(|| {
-            div()
-                .id(id("reset"))
-                .px(px(space::S6))
-                .rounded(px(t.style.small_radius))
-                .cursor_pointer()
+            button_base(&t, id("reset"), ButtonKind::Ghost, ButtonSize::Small)
                 .text_color(t.text_faint)
-                .hover(|d| d.bg(t.card_hover).text_color(t.text))
                 .on_click(write(None))
                 .child("↺")
                 .with_animation(id("reset-in"), Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()), |d, p| {
@@ -516,9 +502,6 @@ fn placeholder_text(text: String, x: f32, y: f32, color: gpui::Hsla) -> gpui::Di
         .text_color(color)
         .child(div().truncate().child(text))
 }
-
-/// A pill inside a row-inset track: concentric with the track, never sharper
-/// than a small element.
 
 /// The field `ns.key` as registered.
 fn field(cx: &App, ns: &str, key: &str) -> Option<&'static Field> {

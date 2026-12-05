@@ -24,7 +24,7 @@ use gpui::{
 };
 use yaat_ui::{
     Theme,
-    components::{ShadowSize, glass, icon_button, line, shadows},
+    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows},
     motion::{self, GLIDE_TAU, Glide},
     theme::{fonts, metrics, space},
 };
@@ -204,8 +204,6 @@ const TAB_CHROME: f32 = space::S12 + space::S6 + TAB_CLOSE + space::S6;
 const TAB_CLOSE: f32 = 18.;
 /// A tab's unsaved dot, full size (it grows in from half).
 const UNSAVED_DOT: f32 = 8.;
-/// The title bar's small text buttons (settings problems, theme switch).
-const TITLE_BUTTON_H: f32 = 24.;
 /// The theme switch's disc.
 const THEME_DISC: f32 = 10.;
 /// A resize handle's grip: length and thickness.
@@ -2149,19 +2147,11 @@ impl Workspace {
             .map(|d| match self.settings_problems.first() {
                 // A settings problem says so, and opens the file on click.
                 Some(first) => d.child(
-                    div()
-                        .id("settings-problems")
+                    button_base(&t, "settings-problems", ButtonKind::Ghost, ButtonSize::Medium)
+                        // A long problem shrinks to its line, not past the title bar.
+                        .flex_shrink(1.)
                         .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::S6))
-                        .px(px(space::S8))
-                        .h(px(TITLE_BUTTON_H))
-                        .rounded(px(t.style.inner_radius()))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(t.card_hover))
                         .text_size(px(fonts::SECONDARY))
-                        .text_color(t.text_muted)
                         .child(div().flex_none().size(px(metrics::DOT)).rounded_full().bg(t.origin.system))
                         .child(line(match self.settings_problems.len() {
                             1 => first.clone(),
@@ -2192,18 +2182,8 @@ impl Workspace {
             ThemeChoice::System => 0.5,
             ThemeChoice::Dark => 1.,
         };
-        div()
-            .id("theme-switch")
-            .flex()
-            .items_center()
-            .gap(px(space::S6))
-            .px(px(space::S8))
-            .h(px(TITLE_BUTTON_H))
-            .rounded(px(t.style.inner_radius()))
-            .cursor_pointer()
-            .hover(|d| d.bg(t.card_hover))
+        button_base(&t, "theme-switch", ButtonKind::Ghost, ButtonSize::Medium)
             .text_size(px(fonts::SECONDARY))
-            .text_color(t.text_muted)
             .child(
                 div()
                     .size(px(THEME_DISC))

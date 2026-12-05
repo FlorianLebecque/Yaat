@@ -34,6 +34,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
+    components::{ButtonKind, ButtonSize, button},
     motion::{self, Glide},
     scroll::SmoothScroll,
     scrollbar::{BarMark, ScrollBar},
@@ -344,8 +345,6 @@ const CARET_ROOM: f32 = 4.;
 const SIDE_MARGIN: f32 = 2.;
 /// Width of the beam caret, shared with the terminal so both draw the same.
 pub(crate) const CARET_W: f32 = 1.5;
-/// Height of a hunk bar's Keep/Revert buttons, sized to sit inside a text line.
-const HUNK_BUTTON_H: f32 = 18.;
 
 /// What a prompt asks of whoever holds it.
 pub enum EditorEvent {
@@ -1837,21 +1836,7 @@ impl Editor {
     fn render_bar(&self, hi: usize, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
         let h = &self.hunks[hi];
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id((id, hi))
-                .px(px(space::S8))
-                .h(px(HUNK_BUTTON_H))
-                .flex()
-                .items_center()
-                .rounded(px(t.style.small_radius))
-                .cursor_pointer()
-                .bg(t.card)
-                .hover(|d| d.bg(t.card_hover))
-                .text_color(t.text)
-                .font_family(t.style.font_label)
-                .child(t.style.label(label).into_owned())
-        };
+        let button = |id: &'static str, label: &'static str| button(&t, (id, hi), ButtonKind::Filled, ButtonSize::Small, label);
         let removed = h.base_lines.len();
         let added = h.current_lines.len();
         div()
@@ -1872,21 +1857,7 @@ impl Editor {
     /// The bar over a peeked git hunk: Revert, Stage, and what it changes.
     fn render_git_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .px(px(space::S8))
-                .h(px(HUNK_BUTTON_H))
-                .flex()
-                .items_center()
-                .rounded(px(t.style.small_radius))
-                .cursor_pointer()
-                .bg(t.card)
-                .hover(|d| d.bg(t.card_hover))
-                .text_color(t.text)
-                .font_family(t.style.font_label)
-                .child(t.style.label(label).into_owned())
-        };
+        let button = |id: &'static str, label: &'static str| button(&t, id, ButtonKind::Filled, ButtonSize::Small, label);
         let (added, removed) = self.peeked().map_or((0, 0), |h| (h.current_lines.len(), h.head_lines.len()));
         div()
             .flex()
@@ -1935,21 +1906,7 @@ impl Editor {
     /// The bar over a conflict: which side to keep.
     fn render_conflict_bar(&self, k: usize, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id((id, k))
-                .px(px(space::S8))
-                .h(px(HUNK_BUTTON_H))
-                .flex()
-                .items_center()
-                .rounded(px(t.style.small_radius))
-                .cursor_pointer()
-                .bg(t.card)
-                .hover(|d| d.bg(t.card_hover))
-                .text_color(t.text)
-                .font_family(t.style.font_label)
-                .child(t.style.label(label).into_owned())
-        };
+        let button = |id: &'static str, label: &'static str| button(&t, (id, k), ButtonKind::Filled, ButtonSize::Small, label);
         div()
             .flex()
             .items_center()
@@ -2576,19 +2533,7 @@ impl Render for Editor {
                     .children(hbar.map(|bar| div().absolute().left(gutter_w).right(px(minimap_w)).top(px(0.)).bottom(px(0.)).child(bar))),
             )
             .when(in_review, |d| {
-                let button = |id: &'static str, label: &'static str| {
-                    div()
-                        .id(id)
-                        .px(px(space::S10))
-                        .py(px(space::S4))
-                        .rounded(px(t.style.inner_radius()))
-                        .cursor_pointer()
-                        .bg(t.card)
-                        .hover(|d| d.bg(t.card_hover))
-                        .text_color(t.text)
-                        .font_family(t.style.font_label)
-                        .child(t.style.label(label).into_owned())
-                };
+                let button = |id: &'static str, label: &'static str| button(&t, id, ButtonKind::Filled, ButtonSize::Medium, label);
                 d.child(
                     div()
                         .flex_none()

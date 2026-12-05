@@ -22,7 +22,7 @@ use gpui::{
 use yaat_graph::{EdgePath, Graph, LayoutError, Rect};
 use yaat_ui::{
     Theme,
-    components::{ShadowSize, line, shadows},
+    components::{ButtonKind, ButtonSize, ShadowSize, button, button_base, line, shadows},
     motion::{self, Glide},
     theme::{fonts, metrics, space},
 };
@@ -821,15 +821,7 @@ fn shell(
     let close = on_close.clone();
     let escape = on_back.clone().unwrap_or_else(|| on_close.clone());
     let back_button = on_back.clone().map(|back| {
-        div()
-            .id(name("back"))
-            .px(px(space::S8))
-            .rounded(px(t.style.small_radius))
-            .cursor_pointer()
-            .font_family(t.style.font_label)
-            .text_color(t.text_muted)
-            .hover(|d| d.bg(t.card_hover).text_color(t.text))
-            .child(t.style.label("‹ Back").into_owned())
+        button(&t, name("back"), ButtonKind::Ghost, ButtonSize::Small, "‹ Back")
             .on_click(move |_, window, cx| back(window, cx))
     });
     let panel = div()
@@ -880,13 +872,7 @@ fn shell(
                 })
                 .child(div().flex_1())
                 .child(
-                    div()
-                        .id(name("close"))
-                        .px(px(space::S8))
-                        .rounded(px(t.style.small_radius))
-                        .cursor_pointer()
-                        .text_color(t.text_muted)
-                        .hover(|d| d.bg(t.card_hover).text_color(t.text))
+                    button_base(&t, name("close"), ButtonKind::Ghost, ButtonSize::Small)
                         .child("×")
                         .on_click(move |_, window, cx| close(window, cx)),
                 ),

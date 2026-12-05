@@ -12,7 +12,7 @@ use gpui::{App, Context, Div, Entity, Hsla, ScrollEvent, SharedString, Stateful,
 use yaat_core::git::{self as core_git, Change, FileStatus, StashOp, State};
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, line},
+    components::{ButtonKind, ButtonSize, ScrollArea, button_base, line},
     theme::{fonts, metrics, space},
 };
 
@@ -385,13 +385,7 @@ fn act(repo: &Path, doing: &'static str, op: impl FnOnce(&Path) -> Result<(), St
 /// A small text button in a row, shown while the pointer is over the row
 /// (`group`); its click is its own, not the row's.
 fn row_button(t: &Theme, id: (&'static str, usize), group: &SharedString, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(space::S6))
-        .rounded(px(t.style.small_radius))
-        .text_color(t.text_muted)
-        .cursor_pointer()
-        .hover(|d| d.bg(t.card).text_color(t.text))
+    button_base(t, id, ButtonKind::Ghost, ButtonSize::Small)
         .opacity(0.)
         .group_hover(group.clone(), |d| d.opacity(1.))
         .child(label)
@@ -480,14 +474,8 @@ impl Render for ScmView {
             // any error under the header.
             let remote = |id: &'static str, label: String, doing: &'static str, op: fn(&Path) -> Result<(), String>| {
                 let root = repo.root.clone();
-                div()
-                    .id((id, n))
-                    .px(px(space::S6))
-                    .rounded(px(t.style.small_radius))
+                button_base(&t, (id, n), ButtonKind::Ghost, ButtonSize::Small)
                     .text_size(px(fonts::CAPTION))
-                    .text_color(t.text_muted)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.card_hover).text_color(t.text))
                     .child(label)
                     .on_click(move |_, _, cx| act(&root, doing, op, cx))
             };
@@ -501,7 +489,8 @@ impl Render for ScmView {
                     .items_center()
                     .gap(px(space::S8))
                     .child(div().text_color(t.text).child(name))
-                    .child(div().flex_1().min_w_0().text_color(t.text_faint).child(branch))
+                    // One line, ending in "…": the buttons beside it keep their size.
+                    .child(div().flex_1().min_w_0().text_color(t.text_faint).child(line(branch)))
                     .when(upstream, |d| {
                         d.child(remote("scm-pull", format!("Pull ↓{}", b.behind), "Pulling", core_git::pull))
                     })
@@ -515,14 +504,8 @@ impl Render for ScmView {
                     .child({
                         let rel = repo.shown.strip_prefix(&project).unwrap_or(&repo.shown).to_path_buf();
                         let open = std::cell::Cell::new(Some(Open::Tab(TabKind::GitGraph(rel))));
-                        div()
-                            .id(("scm-graph", n))
-                            .px(px(space::S6))
-                            .rounded(px(t.style.small_radius))
+                        button_base(&t, ("scm-graph", n), ButtonKind::Ghost, ButtonSize::Small)
                             .text_size(px(fonts::CAPTION))
-                            .text_color(t.text_muted)
-                            .cursor_pointer()
-                            .hover(|d| d.bg(t.card_hover).text_color(t.text))
                             .child("Graph")
                             .on_click(move |_, window, cx| {
                                 if let Some(open) = open.take() {
@@ -558,30 +541,14 @@ impl Render for ScmView {
                             .child(field),
                     )
                     .child(
-                        div()
-                            .id(("scm-commit", n))
-                            .h(px(row_h))
-                            .flex()
-                            .items_center()
+                        button_base(&t, ("scm-commit", n), ButtonKind::Primary, ButtonSize::Medium)
                             .justify_center()
-                            .rounded(px(t.style.small_radius))
-                            .bg(t.accent_fill)
-                            .hover(|d| d.bg(t.accent_fill_strong))
-                            .cursor_pointer()
                             .child(if staged { "Commit" } else { "Commit All" })
                             .on_click(cx.listener(move |this, _, _, cx| this.commit(r.clone(), How::Commit, cx))),
                     )
                     .child({
                         let small = |id: &'static str, label: &'static str| {
-                            div()
-                                .id((id, n))
-                                .px(px(space::S6))
-                                .rounded(px(t.style.small_radius))
-                                .text_size(px(fonts::CAPTION))
-                                .text_color(t.text_muted)
-                                .cursor_pointer()
-                                .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                                .child(label)
+                            button_base(&t, (id, n), ButtonKind::Ghost, ButtonSize::Small).text_size(px(fonts::CAPTION)).child(label)
                         };
                         let (r1, r2, r3) = (repo.root.clone(), repo.root.clone(), repo.root.clone());
                         let has_commit = repo.status.branch.oid.is_some();
@@ -614,16 +581,7 @@ impl Render for ScmView {
                     State::CherryPicking => ("Cherry-picking", "Resolve the conflicts, stage them, then Continue."),
                     State::Reverting => ("Reverting", "Resolve the conflicts, stage them, then Continue."),
                 };
-                let small = |id: &'static str, label: &'static str| {
-                    div()
-                        .id((id, n))
-                        .px(px(space::S6))
-                        .rounded(px(t.style.small_radius))
-                        .bg(t.card)
-                        .hover(|d| d.bg(t.card_hover))
-                        .cursor_pointer()
-                        .child(label)
-                };
+                let small = |id: &'static str, label: &'static str| button_base(&t, (id, n), ButtonKind::Filled, ButtonSize::Small).child(label);
                 let (r1, r2) = (repo.root.clone(), repo.root.clone());
                 rows.push(
                     div()

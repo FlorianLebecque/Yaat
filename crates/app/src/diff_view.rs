@@ -12,7 +12,7 @@ use gpui::{App, Context, Div, Entity, Hsla, ScrollEvent, SharedString, Subscript
 use yaat_core::git::{self as core_git, DiffRow, SplitRow};
 use yaat_ui::{
     Theme,
-    components::ScrollArea,
+    components::{ButtonKind, ButtonSize, ScrollArea, button_base},
     theme::{fonts, metrics, space},
 };
 
@@ -287,16 +287,7 @@ impl Render for DiffView {
         let of = self.of.clone();
         let button = |i: usize, cx: &mut Context<Self>| {
             let block = *starts.get(&i)?;
-            let one = |id: &'static str, label: &'static str| {
-                div()
-                    .id((id, block))
-                    .px(px(space::S6))
-                    .rounded(px(t.style.small_radius))
-                    .bg(t.card)
-                    .hover(|d| d.bg(t.card_hover))
-                    .cursor_pointer()
-                    .child(label)
-            };
+            let one = |id: &'static str, label: &'static str| button_base(&t, (id, block), ButtonKind::Filled, ButtonSize::Small).child(label);
             let buttons = match of {
                 DiffOf::Unstaged => vec![
                     one("diff-discard", "Discard")

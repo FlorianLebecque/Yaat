@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{App, Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
 
-use crate::{Shadow, Theme, scroll::SmoothScroll, scrollbar::ScrollBar, theme::metrics};
+use crate::{Shadow, Theme, scroll::SmoothScroll, scrollbar::ScrollBar, theme::{metrics, space}};
 
 /// Text in a row that stays on one line: it gives way to its neighbours and
 /// ends in "…" when there is no room. Text put straight into a flex row
@@ -141,6 +141,70 @@ impl ScrollArea {
         )
         .children(self.bar_element())
     }
+}
+
+/// What a button is for, which sets its colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonKind {
+    /// Text that fills only under the pointer: toolbars, actions in a row,
+    /// the title bar.
+    Ghost,
+    /// On a card's fill: actions in a bar or a card (Keep, Revert, chips).
+    Filled,
+    /// The one action to take: the accent's fill.
+    Primary,
+}
+
+/// How big a button is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonSize {
+    /// Inline, in a line of text or a header: a row less two insets tall.
+    Small,
+    /// In a bar, a card or the title bar: a row tall.
+    Medium,
+}
+
+/// A button's shell: its height, padding, radius, colours, hover and
+/// pointer from the theme, its content laid out in a row. Add the content
+/// (or use [`button`]) and `on_click`.
+pub fn button_base(theme: &Theme, id: impl Into<ElementId>, kind: ButtonKind, size: ButtonSize) -> Stateful<Div> {
+    let t = theme;
+    let (h, pad, radius) = match size {
+        ButtonSize::Small => (t.style.row_h - 2. * t.style.row_inset, space::S6, t.style.small_radius),
+        ButtonSize::Medium => (t.style.row_h, space::S10, t.style.inner_radius()),
+    };
+    // A ghost's text brightens under the pointer, with the fill.
+    let (bg, hover, text, hover_text) = match kind {
+        ButtonKind::Ghost => (None, t.card_hover, t.text_muted, t.text),
+        ButtonKind::Filled => (Some(t.card), t.card_hover, t.text, t.text),
+        ButtonKind::Primary => (Some(t.accent_fill_strong), t.accent_fill_strong, t.text, t.text),
+    };
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(space::S6))
+        .h(px(h))
+        .px(px(pad))
+        .rounded(px(radius))
+        .cursor_pointer()
+        .text_color(text)
+        .when_some(bg, |d, bg| d.bg(bg))
+        .hover(move |d| d.bg(hover).text_color(hover_text))
+}
+
+/// A button's shell while it can do nothing yet (Submit before every
+/// question is answered): a filled one's, with faint text, the arrow
+/// pointer and no hover. Give it no `on_click`.
+pub fn disabled_button(theme: &Theme, id: impl Into<ElementId>, size: ButtonSize) -> Stateful<Div> {
+    let t = *theme;
+    button_base(theme, id, ButtonKind::Filled, size).cursor_default().text_color(t.text_faint).hover(move |d| d.bg(t.card).text_color(t.text_faint))
+}
+
+/// A button whose content is a label, in the theme's label font.
+pub fn button(theme: &Theme, id: impl Into<ElementId>, kind: ButtonKind, size: ButtonSize, label: &str) -> Stateful<Div> {
+    button_base(theme, id, kind, size).font_family(theme.style.font_label).child(theme.style.label(label).into_owned())
 }
 
 /// Lucide `plus` (ISC).

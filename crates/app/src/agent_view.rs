@@ -27,7 +27,7 @@ use yaat_agent::{
 };
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, ShadowSize, line, shadows},
+    components::{ButtonKind, ButtonSize, ScrollArea, ShadowSize, button, button_base, disabled_button, line, shadows},
     motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -1471,14 +1471,7 @@ impl AgentView {
                 .child(div().flex_none().text_color(t.text_faint).child(state))
                 .when(running, |d| {
                     d.child(
-                        div()
-                            .id(ElementId::NamedInteger("stop-command".into(), ti as u64))
-                            .px(px(space::S6))
-                            .rounded(px(t.style.small_radius))
-                            .text_color(t.text_faint)
-                            .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                            .font_family(t.style.font_label)
-                            .child(t.style.label("Stop").into_owned())
+                        button(&t, ElementId::NamedInteger("stop-command".into(), ti as u64), ButtonKind::Ghost, ButtonSize::Small, "Stop")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.stop_task(id.clone(), cx);
@@ -1898,13 +1891,7 @@ impl AgentView {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let mode = div()
-            .id("permission-mode")
-            .px(px(space::S6))
-            .rounded(px(t.style.small_radius))
-            .cursor_pointer()
-            .bg(t.card)
-            .hover(|d| d.bg(t.card_hover))
+        let mode = button_base(&t, "permission-mode", ButtonKind::Filled, ButtonSize::Small)
             .text_color(if self.mode.as_deref() == Some("default") { t.text_muted } else { t.text })
             .child(self.mode.as_deref().map_or_else(|| format!("{}'s default", self.backend.name()), mode_label))
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
@@ -1940,13 +1927,7 @@ impl AgentView {
         let button = |id: &'static str, name: &str, commands: bool, modal: Modal| {
             let tasks = self.tasks.iter().filter(|t| t.is_command() == commands);
             let (n, running) = tasks.fold((0, 0), |(n, r), t| (n + 1, r + usize::from(t.status == TaskStatus::Running)));
-            div()
-                .id(id)
-                .px(px(space::S6))
-                .rounded(px(t.style.small_radius))
-                .cursor_pointer()
-                .bg(t.card)
-                .hover(|d| d.bg(t.card_hover))
+            button_base(&t, id, ButtonKind::Filled, ButtonSize::Small)
                 .text_color(if running > 0 { t.text } else { t.text_muted })
                 .child(match (n, running) {
                     (0, _) => name.to_string(),
@@ -1994,13 +1975,7 @@ impl AgentView {
                     .gap(px(space::S6))
                     .child(div().size(px(metrics::DOT)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
                     .child(
-                        div()
-                            .id("model")
-                            .px(px(space::S6))
-                            .rounded(px(t.style.small_radius))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(t.card_hover))
-                            .text_color(t.text_muted)
+                        button_base(&t, "model", ButtonKind::Ghost, ButtonSize::Small)
                             .child(format!(
                                 "{} · {}",
                                 self.backend.name(),
@@ -2360,35 +2335,20 @@ impl AgentView {
                                 .gap(px(space::S6))
                                 // Disabled until every question has an answer.
                                 .child(
-                                    div()
-                                        .id(ElementId::NamedInteger("q-submit".into(), e.id))
-                                        .flex()
-                                        .gap(px(space::S6))
-                                        .px(px(space::S12))
-                                        .py(px(space::S4))
-                                        .rounded(px(t.style.inner_radius()))
-                                        .bg(if complete { t.accent_fill_strong } else { t.card })
-                                        .text_color(if complete { t.text } else { t.text_faint })
-                                        .when(complete, |d| {
-                                            d.cursor_pointer()
+                                    {
+                                        let id = ElementId::NamedInteger("q-submit".into(), e.id);
+                                        if complete {
+                                            button_base(&t, id, ButtonKind::Primary, ButtonSize::Medium)
                                                 .on_click(cx.listener(move |this, _, _, cx| this.send_answers(ix, cx)))
-                                        })
-                                        .font_family(t.style.font_label)
-                                        .child(t.style.label("Submit").into_owned())
-                                        .child(div().text_color(t.text_faint).child(registry::pretty_keys(SUBMIT_KEY))),
+                                        } else {
+                                            disabled_button(&t, id, ButtonSize::Medium)
+                                        }
+                                    }
+                                    .child(div().font_family(t.style.font_label).child(t.style.label("Submit").into_owned()))
+                                    .child(div().text_color(t.text_faint).child(registry::pretty_keys(SUBMIT_KEY))),
                                 )
                                 .child(
-                                    div()
-                                        .id(ElementId::NamedInteger("q-decline".into(), e.id))
-                                        .px(px(space::S12))
-                                        .py(px(space::S4))
-                                        .rounded(px(t.style.inner_radius()))
-                                        .cursor_pointer()
-                                        .bg(t.card)
-                                        .hover(|d| d.bg(t.card_hover))
-                                        .text_color(t.text)
-                                        .font_family(t.style.font_label)
-                                        .child(t.style.label("Decline").into_owned())
+                                    button(&t, ElementId::NamedInteger("q-decline".into(), e.id), ButtonKind::Filled, ButtonSize::Medium, "Decline")
                                         .on_click(cx.listener(move |this, _, _, cx| this.decline_questions(ix, cx))),
                                 )
                                 .when(!complete, |d| {
@@ -2409,17 +2369,8 @@ impl AgentView {
                 // `key`: its binding in AgentModule, shown as a hint.
                 let button = |id: &'static str, label: &'static str, key: &str, primary: bool, answer: PermState| {
                     let request_id = request_id.clone();
-                    div()
-                        .id(ElementId::NamedInteger(id.into(), e.id))
-                        .flex()
-                        .gap(px(space::S6))
-                        .px(px(space::S12))
-                        .py(px(space::S4))
-                        .rounded(px(t.style.inner_radius()))
-                        .cursor_pointer()
-                        .bg(if primary { t.accent_fill_strong } else { t.card })
-                        .hover(|d| d.bg(if primary { t.accent_fill_strong } else { t.card_hover }))
-                        .text_color(t.text)
+                    let kind = if primary { ButtonKind::Primary } else { ButtonKind::Filled };
+                    button_base(&t, ElementId::NamedInteger(id.into(), e.id), kind, ButtonSize::Medium)
                         .child(div().font_family(t.style.font_label).child(t.style.label(label).into_owned()))
                         .child(div().text_color(t.text_faint).child(registry::pretty_keys(key)))
                         .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), answer, cx)))
@@ -2557,15 +2508,7 @@ impl AgentView {
                         }))
                         .children(tokens.map(|s| div().text_color(t.text_faint).child(s)))
                         .child(
-                            div()
-                                .id(ElementId::NamedInteger("stop-task".into(), i as u64))
-                                .px(px(space::S6))
-                                .rounded(px(t.style.small_radius))
-                                .cursor_pointer()
-                                .text_color(t.text_faint)
-                                .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                                .font_family(t.style.font_label)
-                                .child(t.style.label("Stop").into_owned())
+                            button(&t, ElementId::NamedInteger("stop-task".into(), i as u64), ButtonKind::Ghost, ButtonSize::Small, "Stop")
                                 .on_click(cx.listener(move |this, _, _, cx| this.stop_task(id.clone(), cx))),
                         )
                 })),
