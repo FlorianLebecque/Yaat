@@ -59,12 +59,12 @@ impl AcpConfig {
     }
 }
 
-/// The models OpenCode offers (every provider it is set up with), without
-/// opening a session. Takes about a second.
+/// The models OpenCode offers (every provider set up for the user), without
+/// opening a session, and outside any project (a project's config can
+/// declare plugins). Takes about a second.
 pub fn opencode_models() -> anyhow::Result<Vec<ModelChoice>> {
-    let out = Command::new("opencode").args(["models", "--verbose"]).output().context("cannot run opencode")?;
-    anyhow::ensure!(out.status.success(), "opencode models: {}", String::from_utf8_lossy(&out.stderr));
-    Ok(protocol::opencode_models(&String::from_utf8_lossy(&out.stdout)))
+    let out = history::opencode(&["models", "--verbose"]).ok_or_else(|| anyhow!("opencode models failed"))?;
+    Ok(protocol::opencode_models(&out))
 }
 
 /// Files past this are not snapshot, so their edits are not reviewed.
