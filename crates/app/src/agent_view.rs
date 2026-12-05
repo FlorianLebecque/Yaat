@@ -7,6 +7,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -18,6 +19,7 @@ use gpui::{
 use yaat_agent::{
     AgentEvent, AgentSession, Attachment, AttachmentContent, FileEdit, PermissionDecision, RateLimits, TaskInfo,
     SlashCommand, TokenUsage,
+    acp::{AcpConfig, AcpSession},
     claude::{
         ClaudeConfig, ClaudeSession,
         history::{self, Replay},
@@ -409,8 +411,57 @@ const EFFORT_LABELS: [&str; 5] = ["Low", "Medium", "High", "Extra high", "Max"];
 const EFFORT_STOP_W: f32 = 10.;
 const EFFORT_STOP_GAP: f32 = 2.;
 
+/// The agent a tab runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Backend {
+    #[default]
+    Claude,
+    OpenCode,
+}
+
+impl Backend {
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::Claude => "Claude",
+            Backend::OpenCode => "OpenCode",
+        }
+    }
+
+    /// The modes `shift-tab` cycles through.
+    fn modes(self) -> &'static [&'static str] {
+        match self {
+            Backend::Claude => &MODES,
+            Backend::OpenCode => &["build", "plan"],
+        }
+    }
+
+    /// How a session is saved (layouts, review): Claude's id as it is, others
+    /// prefixed with their backend.
+    fn key(self, id: &str) -> String {
+        match self {
+            Backend::Claude => id.to_string(),
+            Backend::OpenCode => format!("opencode:{id}"),
+        }
+    }
+
+    fn from_key(key: &str) -> (Self, &str) {
+        match key.strip_prefix("opencode:") {
+            Some(id) => (Backend::OpenCode, id),
+            None => (Backend::Claude, key),
+        }
+    }
+}
+
+fn effort_label(level: &str) -> String {
+    match EFFORTS.iter().position(|e| *e == level) {
+        Some(i) => EFFORT_LABELS[i].into(),
+        None => level[..1].to_uppercase() + &level[1..],
+    }
+}
+
 fn mode_label(mode: &str) -> String {
     match mode {
+        "build" => "Build".into(),
         "default" => "Ask".into(),
         "auto" => "Auto".into(),
         "plan" => "Plan".into(),
@@ -523,7 +574,13 @@ struct Entry {
 
 pub struct AgentView {
     root: PathBuf,
-    session: Option<ClaudeSession>,
+    backend: Backend,
+    /// The model a new session starts with; `None`: the backend's default.
+    start_model: Option<String>,
+    /// The effort levels the model takes, lowest first (OpenCode's differ by
+    /// model; empty until known).
+    efforts: Vec<String>,
+    session: Option<Arc<dyn AgentSession>>,
     session_id: Option<String>,
     /// A stored session this tab reopened: the next prompt resumes it.
     resume: Option<String>,
@@ -661,6 +718,9 @@ impl AgentView {
         cx.default_global::<AgentViews>().0.push(me);
         Self {
             root,
+            backend: Backend::Claude,
+            start_model: None,
+            efforts: EFFORTS.iter().map(|e| e.to_string()).collect(),
             session: None,
             session_id: None,
             resume: None,
@@ -719,15 +779,23 @@ impl AgentView {
         self.prompt.read(cx).focus_handle()
     }
 
-    /// The Claude Code session this tab shows, running or reopened.
-    pub fn session_id(&self) -> Option<&str> {
-        self.session_id.as_deref().or(self.resume.as_deref())
+    /// The session this tab shows, running or reopened, as saved
+    /// (`Backend::key`).
+    pub fn session_id(&self) -> Option<String> {
+        self.session_id.as_deref().or(self.resume.as_deref()).map(|id| self.backend.key(id))
     }
 
-    /// Shows stored session `id`'s transcript; the next prompt resumes it.
-    pub fn reopen(&mut self, id: String, cx: &mut Context<Self>) {
+    /// Shows stored session `key`'s transcript; the next prompt resumes it.
+    pub fn reopen(&mut self, key: String, cx: &mut Context<Self>) {
+        cx.emit(AgentViewEvent::Session(key.clone()));
+        let (backend, id) = Backend::from_key(&key);
+        let id = id.to_string();
+        self.set_backend(backend);
         self.resume = Some(id.clone());
-        cx.emit(AgentViewEvent::Session(id.clone()));
+        // ponytail: OpenCode sessions reopen with no transcript and start afresh; session/load when #51 gets there.
+        if backend != Backend::Claude {
+            return;
+        }
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
             let (replay, modified) = cx.background_spawn(async move { history::replay(&root, &id) }).await;
@@ -778,15 +846,46 @@ impl AgentView {
         self.scroll.scroll.target() >= self.scroll.max() - 48.
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) -> anyhow::Result<ClaudeSession> {
+    /// Which agent the tab runs. Its mode and effort lists differ, so a
+    /// choice made for the other one is dropped.
+    fn set_backend(&mut self, backend: Backend) {
+        if backend == self.backend {
+            return;
+        }
+        self.backend = backend;
+        self.mode = None;
+        self.effort = None;
+        self.model = None;
+        self.efforts = match backend {
+            Backend::Claude => EFFORTS.iter().map(|e| e.to_string()).collect(),
+            Backend::OpenCode => Vec::new(),
+        };
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) -> anyhow::Result<Arc<dyn AgentSession>> {
         if let Some(s) = &self.session {
             return Ok(s.clone());
         }
-        let mut config = ClaudeConfig::new(self.root.clone());
-        config.permission_mode = self.mode.clone();
-        config.effort = self.effort.clone();
-        config.resume = self.resume.take();
-        let (session, events) = ClaudeSession::spawn(config)?;
+        let (session, events): (Arc<dyn AgentSession>, _) = match self.backend {
+            Backend::Claude => {
+                let mut config = ClaudeConfig::new(self.root.clone());
+                config.model = self.start_model.clone();
+                config.permission_mode = self.mode.clone();
+                config.effort = self.effort.clone();
+                config.resume = self.resume.take();
+                let (s, events) = ClaudeSession::spawn(config)?;
+                (Arc::new(s), events)
+            }
+            Backend::OpenCode => {
+                let mut config = AcpConfig::opencode(self.root.clone());
+                config.model = self.start_model.clone();
+                config.mode = self.mode.clone();
+                config.effort = self.effort.clone();
+                self.resume = None;
+                let (s, events) = AcpSession::spawn(config)?;
+                (Arc::new(s), events)
+            }
+        };
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
@@ -1168,7 +1267,7 @@ impl AgentView {
         });
         let mut nodes = vec![Node {
             title: title.unwrap_or_else(|| "Main agent".into()),
-            kind: format!("Claude · {}", self.model.as_deref().unwrap_or("agent")).into(),
+            kind: format!("{} · {}", self.backend.name(), self.model.as_deref().unwrap_or("agent")).into(),
             detail: Some(if self.busy { "Working" } else { "Idle" }.into()),
             stats: (self.cost_usd > 0.).then(|| format!("${:.2}", self.cost_usd).into()),
             state: if self.busy { NodeState::Running } else { NodeState::Idle },
@@ -1419,8 +1518,9 @@ impl AgentView {
 
     /// Ask → Auto → Plan → Ask. Before the session starts, the choice is what it starts in.
     fn cycle_mode(&mut self, cx: &mut Context<Self>) {
-        let at = self.mode.as_deref().and_then(|m| MODES.iter().position(|x| *x == m));
-        let next = MODES[at.map_or(0, |i| (i + 1) % MODES.len())].to_string();
+        let modes = self.backend.modes();
+        let at = self.mode.as_deref().and_then(|m| modes.iter().position(|x| *x == m));
+        let next = modes[at.map_or(0, |i| (i + 1) % modes.len())].to_string();
         if let Some(s) = &self.session {
             let _ = s.set_permission_mode(&next);
         }
@@ -1432,8 +1532,12 @@ impl AgentView {
     /// Low → Medium → High → XHigh → Max → Low. Before the session starts, the
     /// choice is what it starts at.
     fn cycle_effort(&mut self, cx: &mut Context<Self>) {
-        let at = self.effort.as_deref().and_then(|e| EFFORTS.iter().position(|x| *x == e));
-        self.set_effort(EFFORTS[at.map_or(0, |i| (i + 1) % EFFORTS.len())], cx);
+        if self.efforts.is_empty() {
+            return;
+        }
+        let at = self.effort.as_deref().and_then(|e| self.efforts.iter().position(|x| x == e));
+        let next = self.efforts[at.map_or(0, |i| (i + 1) % self.efforts.len())].clone();
+        self.set_effort(&next, cx);
     }
 
     /// Before the session starts, the level is what it starts at.
@@ -1482,7 +1586,7 @@ impl AgentView {
             AgentEvent::SessionInfo(info) => {
                 let first = self.session_id.is_none();
                 if first {
-                    cx.emit(AgentViewEvent::Session(info.session_id.clone()));
+                    cx.emit(AgentViewEvent::Session(self.backend.key(&info.session_id)));
                 }
                 self.session_id = Some(info.session_id);
                 self.model = Some(info.model.into());
@@ -1589,8 +1693,8 @@ impl AgentView {
                 let (added, removed) = line_delta(edit.before.as_deref().unwrap_or(""), &edit.after);
                 let path = edit.path.strip_prefix(&self.root).unwrap_or(&edit.path).display().to_string();
                 self.push(None, EntryKind::Edit { path: path.into(), added, removed });
-                if let Some(session) = self.session_id.clone() {
-                    cx.emit(AgentViewEvent::FileEdited { session, edit });
+                if let Some(id) = &self.session_id {
+                    cx.emit(AgentViewEvent::FileEdited { session: self.backend.key(id), edit });
                 }
             }
             AgentEvent::TurnFinished(r) => {
@@ -1675,7 +1779,10 @@ impl AgentView {
                 self.session_id = None;
                 let msg = match code {
                     Some(0) | None => "The session ended. A new prompt starts a new one.".to_string(),
-                    Some(c) => format!("Claude Code exited with code {c}. A new prompt starts a new session."),
+                    Some(c) => format!(
+                        "{} exited with code {c}. A new prompt starts a new session.",
+                        if self.backend == Backend::Claude { "Claude Code" } else { self.backend.name() }
+                    ),
                 };
                 self.push(None, EntryKind::Notice(msg.into()));
             }
@@ -1742,21 +1849,24 @@ impl AgentView {
             .bg(t.card)
             .hover(|d| d.bg(t.card_hover))
             .text_color(if self.mode.as_deref() == Some("default") { t.text_muted } else { t.text })
-            .child(self.mode.as_deref().map_or_else(|| "Claude's default".into(), mode_label))
+            .child(self.mode.as_deref().map_or_else(|| format!("{}'s default", self.backend.name()), mode_label))
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
         // A slider of the five levels: filled up to the one in use; click or drag along it.
-        let at = self.effort.as_deref().and_then(|e| EFFORTS.iter().position(|x| *x == e));
-        let stops = EFFORTS.iter().enumerate().map(|(i, level)| {
+        let at = self.effort.as_deref().and_then(|e| self.efforts.iter().position(|x| x == e));
+        let stops = self.efforts.iter().cloned().enumerate().map(|(i, level)| {
             let fill = if at.is_some_and(|a| i <= a) { t.accent } else { t.card };
             div()
                 .id(("effort-stop", i))
                 .py(px(space::S4))
                 .cursor_pointer()
                 .child(div().w(px(EFFORT_STOP_W)).h(px(GAUGE_H)).rounded_full().bg(fill))
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| this.set_effort(level, cx)))
+                .on_mouse_down(gpui::MouseButton::Left, {
+                    let level = level.clone();
+                    cx.listener(move |this, _, _, cx| this.set_effort(&level, cx))
+                })
                 .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
                     if e.pressed_button == Some(gpui::MouseButton::Left) {
-                        this.set_effort(level, cx);
+                        this.set_effort(&level, cx);
                     }
                 }))
         });
@@ -1768,7 +1878,7 @@ impl AgentView {
             .child(div().text_color(t.text_faint).child("Effort"))
             .child(div().flex().items_center().gap(px(EFFORT_STOP_GAP)).children(stops))
             // Unknown until the session starts and reports the level its settings chose.
-            .child(div().text_color(t.text_muted).child(at.map_or("Default", |a| EFFORT_LABELS[a])));
+            .child(div().text_color(t.text_muted).child(self.effort.as_deref().map_or("Default".into(), effort_label)));
         // "Agents · 1/3 running": subagents and background commands, each opening its modal.
         let button = |id: &'static str, name: &str, commands: bool, modal: Modal| {
             let tasks = self.tasks.iter().filter(|t| t.is_command() == commands);
@@ -1825,7 +1935,7 @@ impl AgentView {
                     .items_center()
                     .gap(px(space::S6))
                     .child(div().size(px(metrics::DOT)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
-                    .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| "Claude".into()))),
+                    .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| self.backend.name().into()))),
             )
             .child(mode)
             .child(effort)
@@ -2659,7 +2769,10 @@ impl Render for AgentView {
                             .gap(px(space::S10))
                             .when(entries.is_empty(), |d| {
                                 d.child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(
-                                    "Claude Code works in this project. Its edits show in the editor as changes to keep or revert.",
+                                    format!(
+                                        "{} works in this project. Its edits show in the editor as changes to keep or revert.",
+                                        if self.backend == Backend::Claude { "Claude Code" } else { self.backend.name() }
+                                    ),
                                 ))
                             })
                             .children(entries)

@@ -34,6 +34,9 @@ pub struct AcpConfig {
     pub args: Vec<String>,
     /// A model id from the agent's model option (`opencode/big-pickle`).
     pub model: Option<String>,
+    /// OpenCode's `build` or `plan`.
+    pub mode: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl AcpConfig {
@@ -43,6 +46,8 @@ impl AcpConfig {
             program: "opencode".into(),
             args: vec!["acp".into()],
             model: None,
+            mode: None,
+            effort: None,
         }
     }
 }
@@ -117,7 +122,8 @@ struct Inner {
     next_id: AtomicU64,
     events: Sender<AgentEvent>,
     cwd: PathBuf,
-    model: Option<String>,
+    /// Config options to set once the session opens, by option id.
+    start: Vec<(&'static str, String)>,
 }
 
 /// A running ACP session. Cheap to clone; all clones drive the same process.
@@ -150,7 +156,10 @@ impl AcpSession {
                 next_id: AtomicU64::new(1),
                 events: tx,
                 cwd: config.cwd.clone(),
-                model: config.model.clone(),
+                start: [("model", &config.model), ("mode", &config.mode), ("effort", &config.effort)]
+                    .into_iter()
+                    .filter_map(|(id, v)| Some((id, v.clone()?)))
+                    .collect(),
             }),
         };
 
@@ -363,12 +372,12 @@ impl AcpSession {
                 let r = &m["result"];
                 self.inner.state.lock().unwrap().session_id =
                     r["sessionId"].as_str().map(str::to_string);
-                match &self.inner.model {
-                    // Reported once the model is switched.
-                    Some(model) => {
-                        let _ = self.set_option("model", model);
-                    }
-                    None => self.configured(&r["configOptions"]),
+                // Reported once the options are set; sent before any prompt.
+                if self.inner.start.is_empty() {
+                    self.configured(&r["configOptions"]);
+                }
+                for (id, value) in &self.inner.start {
+                    let _ = self.set_option(id, value);
                 }
                 self.pump();
             }

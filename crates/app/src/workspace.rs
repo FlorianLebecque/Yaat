@@ -2705,7 +2705,7 @@ impl Render for Workspace {
                 tab,
                 title: self.tab_title(tab, kind),
                 session: match self.items.get(&tab) {
-                    Some(Item::Agent(v)) => v.read(cx).session_id().map(str::to_string),
+                    Some(Item::Agent(v)) => v.read(cx).session_id(),
                     _ => None,
                 },
             })
