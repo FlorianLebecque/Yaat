@@ -4,10 +4,13 @@
 //! knows or a git folder changes. A project switch replaces it. The status
 //! bar shows the branch from it.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use gpui::{App, AppContext, Context, Entity, Global, div, prelude::*, px};
-use yaat_core::git::{self, Status};
+use yaat_core::git::{self, Change, Status};
 use yaat_ui::theme::space;
 
 use crate::{
@@ -52,6 +55,18 @@ impl Module for GitModule {
     }
 }
 
+/// How a file or folder shows in the tree, weakest first: a folder takes
+/// the strongest of what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tint {
+    Ignored,
+    /// New: untracked, added, renamed or copied.
+    Added,
+    /// Modified or deleted.
+    Modified,
+    Conflicted,
+}
+
 /// One repo of the project, as last read.
 pub struct Repo {
     /// Its top folder.
@@ -59,6 +74,9 @@ pub struct Repo {
     pub status: Status,
     /// Watched for changes: its git folder and the folders of its files.
     folders: Vec<PathBuf>,
+    /// Tints of the files and folders it lists, by path as the project names
+    /// them (under the project's folder as opened, symlinks kept).
+    tints: HashMap<PathBuf, Tint>,
 }
 
 pub struct Git {
@@ -104,6 +122,16 @@ impl Git {
         self.repos.iter().filter(|r| path.starts_with(&r.root)).max_by_key(|r| r.root.components().count())
     }
 
+    /// How `path` (as the project names it) shows: its own tint, else that of
+    /// an ignored folder it is in.
+    pub fn tint(&self, path: &Path) -> Option<Tint> {
+        let own = self.repos.iter().find_map(|r| r.tints.get(path));
+        own.copied().or_else(|| {
+            let ignored = |p: &Path| self.repos.iter().any(|r| r.tints.get(p) == Some(&Tint::Ignored));
+            path.ancestors().skip(1).any(ignored).then_some(Tint::Ignored)
+        })
+    }
+
     /// Reads the repos and their status again, off the UI thread.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.reading {
@@ -132,8 +160,10 @@ impl Git {
     }
 }
 
-fn read(root: &Path) -> Vec<Repo> {
-    git::repos(root)
+fn read(project: &Path) -> Vec<Repo> {
+    // Repos are named by their real path; the tree by the project's.
+    let real = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
+    git::repos(project)
         .into_iter()
         .filter_map(|root| {
             // A folder that stopped being a repo since it was found is left out.
@@ -141,7 +171,62 @@ fn read(root: &Path) -> Vec<Repo> {
             // ponytail: one watch per folder holding tracked files; a repo with
             // tens of thousands of folders may meet the inotify watch limit.
             let folders = git::git_dir(&root).into_iter().chain(git::tracked_dirs(&root)).collect();
-            Some(Repo { root, status, folders })
+            let shown = match root.strip_prefix(&real) {
+                Ok(rel) => project.join(rel),
+                Err(_) => root.clone(),
+            };
+            let tints = tints(&shown, &status);
+            Some(Repo { root, status, folders, tints })
         })
         .collect()
+}
+
+/// The tint of each file `status` lists, under `root`, and of each folder
+/// above it in the repo; an ignored folder is listed as itself.
+fn tints(root: &Path, status: &Status) -> HashMap<PathBuf, Tint> {
+    let mut out = HashMap::new();
+    for f in &status.files {
+        let tint = match (f.staged, f.unstaged) {
+            (_, Some(Change::Conflicted)) => Tint::Conflicted,
+            (_, Some(Change::Ignored)) => Tint::Ignored,
+            (_, Some(Change::Modified | Change::Deleted | Change::TypeChanged)) => Tint::Modified,
+            (Some(Change::Modified | Change::Deleted | Change::TypeChanged), _) => Tint::Modified,
+            _ => Tint::Added,
+        };
+        let path = root.join(&f.path);
+        // Folders show what they hold, but an ignored file does not dim them.
+        if tint != Tint::Ignored {
+            for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(root) && *d != root) {
+                let t = out.entry(dir.to_path_buf()).or_insert(tint);
+                *t = (*t).max(tint);
+            }
+        }
+        out.insert(path, tint);
+    }
+    out
+}
+
+#[test]
+fn files_and_the_folders_above_them_are_tinted() {
+    use yaat_core::git::FileStatus;
+    let file = |path: &str, staged, unstaged| FileStatus { path: path.into(), staged, unstaged, from: None };
+    let status = Status {
+        files: vec![
+            file("src/new.rs", None, Some(Change::Untracked)),
+            file("src/deep/edit.rs", Some(Change::Added), Some(Change::Modified)),
+            file("src/deep/both.rs", None, Some(Change::Conflicted)),
+            file("build/", None, Some(Change::Ignored)),
+            file("gone.rs", Some(Change::Deleted), None),
+        ],
+        ..Status::default()
+    };
+    let t = tints(Path::new("/p"), &status);
+    let at = |p: &str| t.get(Path::new(p)).copied();
+    assert_eq!(at("/p/src/new.rs"), Some(Tint::Added));
+    assert_eq!(at("/p/src/deep/edit.rs"), Some(Tint::Modified));
+    assert_eq!(at("/p/src/deep"), Some(Tint::Conflicted));
+    assert_eq!(at("/p/src"), Some(Tint::Conflicted));
+    assert_eq!(at("/p/build"), Some(Tint::Ignored));
+    assert_eq!(at("/p/gone.rs"), Some(Tint::Modified));
+    assert_eq!(at("/p"), None);
 }
