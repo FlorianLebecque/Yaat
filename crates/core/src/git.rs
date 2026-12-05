@@ -413,6 +413,12 @@ pub fn push(repo: &Path) -> Result<(), String> {
     run(repo, &["push", "-u", remote, "HEAD"]).map(drop)
 }
 
+/// Pulls the branch's upstream into it, as the user's config says (merge
+/// or rebase).
+pub fn pull(repo: &Path) -> Result<(), String> {
+    run(repo, &["pull"]).map(drop)
+}
+
 /// Fetches from every remote, pruning branches gone there.
 pub fn fetch(repo: &Path) -> Result<(), String> {
     run(repo, &["fetch", "--all", "--prune"]).map(drop)

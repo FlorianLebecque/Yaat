@@ -303,7 +303,24 @@ impl Render for ScmView {
                 Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
                 _ => repo.shown.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             };
-            let branch = repo.status.branch.name.clone().unwrap_or_else(|| "detached".into());
+            let b = &repo.status.branch;
+            let branch = b.name.clone().unwrap_or_else(|| "detached".into());
+            // Pull, Push and Fetch, at once: what they do shows here, then
+            // any error under the header.
+            let remote = |id: &'static str, label: String, doing: &'static str, op: fn(&Path) -> Result<(), String>| {
+                let root = repo.root.clone();
+                div()
+                    .id((id, n))
+                    .px(px(space::S6))
+                    .rounded(px(t.style.small_radius))
+                    .text_size(px(fonts::CAPTION))
+                    .text_color(t.text_muted)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.card_hover).text_color(t.text))
+                    .child(label)
+                    .on_click(move |_, _, cx| act(&root, doing, op, cx))
+            };
+            let upstream = b.upstream.is_some();
             rows.push(
                 div()
                     .h(px(row_h))
@@ -313,7 +330,17 @@ impl Render for ScmView {
                     .items_center()
                     .gap(px(space::S8))
                     .child(div().text_color(t.text).child(name))
-                    .child(div().text_color(t.text_faint).child(branch))
+                    .child(div().flex_1().min_w_0().text_color(t.text_faint).child(branch))
+                    .when(upstream, |d| {
+                        d.child(remote("scm-pull", format!("Pull ↓{}", b.behind), "Pulling", core_git::pull))
+                    })
+                    .child(remote(
+                        "scm-push",
+                        if upstream { format!("Push ↑{}", b.ahead) } else { "Publish".into() },
+                        "Pushing",
+                        core_git::push,
+                    ))
+                    .child(remote("scm-fetch", "Fetch".into(), "Fetching", core_git::fetch))
                     .children(
                         git.and_then(|g| g.busy.get(&repo.root))
                             .map(|doing| div().text_color(t.text_faint).child(format!("{doing}…"))),
