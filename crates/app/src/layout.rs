@@ -38,6 +38,8 @@ pub enum TabKind {
     SourceControl,
     /// The commits that changed a file, relative to the project root.
     GitHistory(PathBuf),
+    /// A repo's commit graph, its folder relative to the project root.
+    GitGraph(PathBuf),
 }
 
 /// Which changes of a file a diff tab shows.

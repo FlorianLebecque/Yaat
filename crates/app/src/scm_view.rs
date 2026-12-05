@@ -20,7 +20,7 @@ use crate::{
     buffers::FileBuffer,
     editor::{Editor, EditorEvent},
     git::{self, Git, Open, Repo, RevealBranches},
-    layout::DiffOf,
+    layout::{DiffOf, TabKind},
 };
 
 /// Which list a file is in.
@@ -512,6 +512,24 @@ impl Render for ScmView {
                         core_git::push,
                     ))
                     .child(remote("scm-fetch", "Fetch".into(), "Fetching", core_git::fetch))
+                    .child({
+                        let rel = repo.shown.strip_prefix(&project).unwrap_or(&repo.shown).to_path_buf();
+                        let open = std::cell::Cell::new(Some(Open::Tab(TabKind::GitGraph(rel))));
+                        div()
+                            .id(("scm-graph", n))
+                            .px(px(space::S6))
+                            .rounded(px(t.style.small_radius))
+                            .text_size(px(fonts::CAPTION))
+                            .text_color(t.text_muted)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(t.card_hover).text_color(t.text))
+                            .child("Graph")
+                            .on_click(move |_, window, cx| {
+                                if let Some(open) = open.take() {
+                                    git::open(open, window, cx);
+                                }
+                            })
+                    })
                     .children(
                         git.and_then(|g| g.busy.get(&repo.root))
                             .map(|doing| div().text_color(t.text_faint).child(format!("{doing}…"))),

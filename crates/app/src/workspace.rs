@@ -611,6 +611,7 @@ impl Workspace {
                 TabKind::GitDiff { .. } => "git_diff",
                 TabKind::SourceControl => "source_control",
                 TabKind::GitHistory(_) => "git_history",
+                TabKind::GitGraph(_) => "git_graph",
             };
             keys.set("tab.kind", kind);
             if let TabKind::Viewer { viewer, .. } = &l.tabs[&tab] {
@@ -945,6 +946,10 @@ impl Workspace {
                         .unwrap_or_default()
                 });
                 Item::Viewer(cx.new(|cx| crate::scm_view::ScmView::new(open, theme, cx)).into())
+            }
+            TabKind::GitGraph(path) => {
+                let path = self.root.join(path);
+                Item::Viewer(cx.new(|cx| crate::graph_view::GraphView::new(path, theme, cx)).into())
             }
             TabKind::GitHistory(path) => {
                 let path = self.root.join(path);
@@ -1499,6 +1504,10 @@ impl Workspace {
             TabKind::Terminals => "Terminals".into(),
             TabKind::Projects => "Projects".into(),
             TabKind::SourceControl => "Source Control".into(),
+            TabKind::GitGraph(path) => match path.file_name() {
+                Some(name) => format!("{} (graph)", name.to_string_lossy()).into(),
+                None => "Commit Graph".into(),
+            },
             TabKind::GitHistory(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 format!("{name} (history)").into()

@@ -968,6 +968,102 @@ pub fn file_history(repo: &Path, path: &Path) -> Vec<(Commit, PathBuf)> {
         .collect()
 }
 
+/// A commit of the graph: who, when, what, its parents and the refs on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphCommit {
+    pub commit: Commit,
+    pub parents: Vec<String>,
+    /// `HEAD -> main`, `origin/main`, `tag: v1`.
+    pub refs: Vec<String>,
+}
+
+/// The newest `limit` commits of every branch, children before parents.
+pub fn graph_commits(repo: &Path, limit: usize) -> Vec<GraphCommit> {
+    let n = format!("-n{limit}");
+    let out = run(repo, &["log", "--all", "--topo-order", &n, "--format=%H%x00%P%x00%D%x00%an%x00%at%x00%s"])
+        .unwrap_or_default();
+    String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\0');
+            let (sha, parents, refs) = (f.next()?, f.next()?, f.next()?);
+            Some(GraphCommit {
+                commit: Commit {
+                    sha: sha.to_string(),
+                    author: f.next()?.to_string(),
+                    time: f.next()?.parse().unwrap_or(0),
+                    summary: f.next().unwrap_or("").to_string(),
+                },
+                parents: parents.split(' ').filter(|p| !p.is_empty()).map(str::to_string).collect(),
+                refs: refs.split(", ").filter(|r| !r.is_empty()).map(str::to_string).collect(),
+            })
+        })
+        .collect()
+}
+
+/// How one row of the graph is drawn, by lane (0 leftmost).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraphRow {
+    /// The commit's lane.
+    pub lane: usize,
+    /// Lanes passing by without a commit here.
+    pub through: Vec<usize>,
+    /// Lanes coming down into the commit (its children's).
+    pub from_above: Vec<usize>,
+    /// Lanes leaving the commit downward, one per parent.
+    pub to_below: Vec<usize>,
+    /// How many lanes the row spans.
+    pub width: usize,
+}
+
+/// Lays `commits` (children first) out in lanes: a commit takes the lane
+/// a child left for it (the leftmost, if several), else the first free one;
+/// its first parent continues its lane, other parents take free ones.
+pub fn graph_rows(commits: &[GraphCommit]) -> Vec<GraphRow> {
+    let mut lanes: Vec<Option<&str>> = Vec::new();
+    let mut rows = Vec::with_capacity(commits.len());
+    for c in commits {
+        let sha = c.commit.sha.as_str();
+        let from_above: Vec<usize> = (0..lanes.len()).filter(|&l| lanes[l] == Some(sha)).collect();
+        let through: Vec<usize> = (0..lanes.len()).filter(|&l| lanes[l].is_some_and(|s| s != sha)).collect();
+        let free = |lanes: &Vec<Option<&str>>| lanes.iter().position(Option::is_none).unwrap_or(lanes.len());
+        let lane = from_above.first().copied().unwrap_or_else(|| free(&lanes));
+        for &l in &from_above {
+            lanes[l] = None;
+        }
+        let mut to_below = Vec::new();
+        for (i, p) in c.parents.iter().enumerate() {
+            // A parent another child already waits for: join its lane.
+            if let Some(k) = lanes.iter().position(|s| *s == Some(p.as_str())) {
+                to_below.push(k);
+                continue;
+            }
+            let k = if i == 0 { lane } else { free(&lanes) };
+            if k == lanes.len() {
+                lanes.push(None);
+            }
+            lanes[k] = Some(p.as_str());
+            to_below.push(k);
+        }
+        while lanes.last() == Some(&None) {
+            lanes.pop();
+        }
+        let width = [lane + 1, lanes.len()].into_iter().chain(from_above.iter().map(|l| l + 1)).max().unwrap_or(1);
+        rows.push(GraphRow { lane, through, from_above, to_below, width });
+    }
+    rows
+}
+
+/// The commits to push (on HEAD, not its upstream) and to pull (the other
+/// way); both empty without an upstream.
+pub fn outgoing_incoming(repo: &Path) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+    let list = |range: &str| -> std::collections::HashSet<String> {
+        let out = run(repo, &["rev-list", range]).unwrap_or_default();
+        String::from_utf8_lossy(&out).lines().map(str::to_string).collect()
+    };
+    (list("@{u}..HEAD"), list("HEAD..@{u}"))
+}
+
 /// A line's mark in the gutter, against HEAD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -1546,6 +1642,40 @@ mod tests {
         let got: Vec<(&str, &str)> = h.iter().map(|(c, p)| (c.summary.as_str(), p.to_str().unwrap())).collect();
         assert_eq!(got, [("edited", "new.txt"), ("renamed", "new.txt"), ("made", "old.txt")]);
         assert_eq!(h[0].0.author, "t");
+    }
+
+    #[test]
+    fn graph_lanes_fork_and_merge() {
+        let c = |sha: &str, parents: &[&str]| GraphCommit {
+            commit: Commit { sha: sha.into(), author: String::new(), time: 0, summary: String::new() },
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            refs: Vec::new(),
+        };
+        // m merges b into a; a and b both come from r.
+        let commits = [c("m", &["a", "b"]), c("b", &["r"]), c("a", &["r"]), c("r", &[])];
+        let rows = graph_rows(&commits);
+        let r = |row: &GraphRow| (row.lane, row.through.clone(), row.from_above.clone(), row.to_below.clone());
+        assert_eq!(r(&rows[0]), (0, vec![], vec![], vec![0, 1]));
+        assert_eq!(r(&rows[1]), (1, vec![0], vec![1], vec![1]));
+        // a's parent r is already awaited in lane 1: a joins it.
+        assert_eq!(r(&rows[2]), (0, vec![1], vec![0], vec![1]));
+        assert_eq!(r(&rows[3]), (1, vec![], vec![1], vec![]));
+        assert_eq!(rows.iter().map(|r| r.width).max(), Some(2));
+
+        let dir = scratch("graph");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")] {
+            git(&dir, &["config", k, v]);
+        }
+        write(&dir, "f.txt", "a\n");
+        commit(&dir, "one", false).unwrap();
+        write(&dir, "f.txt", "b\n");
+        commit(&dir, "two", false).unwrap();
+        let g = graph_commits(&dir, 10);
+        assert_eq!(g.iter().map(|c| c.commit.summary.as_str()).collect::<Vec<_>>(), ["two", "one"]);
+        assert_eq!(g[0].refs, ["HEAD -> main"]);
+        assert_eq!(g[0].parents, [g[1].commit.sha.clone()]);
+        assert_eq!(outgoing_incoming(&dir), Default::default());
     }
 
     #[test]
