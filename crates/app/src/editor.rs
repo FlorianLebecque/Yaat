@@ -62,6 +62,8 @@ const UNDERLINE_INSET: f32 = 2.;
 /// A git mark's bar width, and the height of the notch where lines were removed.
 const GIT_MARK_W: f32 = 3.;
 const GIT_NOTCH_H: f32 = 3.;
+/// How strongly a conflict's sides are tinted.
+const CONFLICT_TINT: f32 = 0.14;
 /// Spaces between a line's end and its blame.
 const BLAME_GAP: f32 = 4.;
 /// How wide a git mark takes clicks.
@@ -509,6 +511,8 @@ enum Row {
     Bar(usize),
     /// The Revert / Stage bar above the peeked git hunk.
     GitBar,
+    /// The Accept bar above a merge conflict, by index into `conflicts`.
+    ConflictBar(usize),
 }
 
 pub struct Editor {
@@ -557,6 +561,8 @@ pub struct Editor {
     git_marks: std::collections::BTreeMap<usize, Mark>,
     /// The git hunk shown inline under its bar, by its first line.
     peek: Option<usize>,
+    /// Conflicts a merge left in the text.
+    conflicts: Vec<core_git::Conflict>,
     /// Who last changed each line at HEAD, the commit it was read at, and
     /// each line's commit in the text as it is now (None: changed since).
     blame: Option<core_git::Blame>,
@@ -694,6 +700,7 @@ impl Editor {
             git_hunks: Vec::new(),
             git_marks: Default::default(),
             peek: None,
+            conflicts: Vec::new(),
             blame: None,
             blame_oid: None,
             line_blame: Vec::new(),
@@ -1252,6 +1259,17 @@ impl Editor {
             next_line = next_line.max(end);
         }
         rows.extend((next_line..lines.len()).filter(shown).map(|ix| line(ix, false)));
+        // Each conflict's Accept bar, above its first marker.
+        self.conflicts = if self.mode == Mode::File && text.contains("<<<<<<<") {
+            core_git::conflicts(&text)
+        } else {
+            Vec::new()
+        };
+        for (k, c) in self.conflicts.iter().enumerate().rev() {
+            if let Some(at) = rows.iter().position(|r| matches!(r, Row::Line { ix, .. } if *ix == c.start)) {
+                rows.insert(at, Row::ConflictBar(k));
+            }
+        }
         // The peeked git hunk: its bar, then the index's lines, above its own.
         if let Some(h) = self.peeked() {
             let at = rows
@@ -1905,6 +1923,72 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// A line's tint in a conflict: ours green, theirs blue, as VS Code
+    /// shows them; the markers and the base shaded.
+    fn conflict_tint(&self, line: usize) -> Option<Hsla> {
+        let t = &self.theme;
+        let c = self.conflicts.iter().find(|c| (c.start..=c.end).contains(&line))?;
+        Some(if c.current().contains(&line) {
+            Hsla { a: CONFLICT_TINT, ..t.ansi[2] }
+        } else if c.incoming().contains(&line) {
+            Hsla { a: CONFLICT_TINT, ..t.ansi[4] }
+        } else {
+            t.hairline
+        })
+    }
+
+    /// Keeps one side of conflict `k` (or both), as one step to undo.
+    fn accept(&mut self, k: usize, take: core_git::Take, cx: &mut Context<Self>) {
+        let Some(c) = self.conflicts.get(k).copied() else { return };
+        self.buffer.update(cx, |f, cx| {
+            let (range, kept) = core_git::resolve(&f.buffer.text(), &c, take);
+            if let Err(e) = f.buffer.edit(Author::User, [yaat_core::buffer::Change::new(range, kept)]) {
+                eprintln!("yaat: cannot resolve the conflict: {e}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// The bar over a conflict: which side to keep.
+    fn render_conflict_bar(&self, k: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id((id, k))
+                .px(px(space::S8))
+                .h(px(HUNK_BUTTON_H))
+                .flex()
+                .items_center()
+                .rounded(px(t.style.small_radius))
+                .cursor_pointer()
+                .bg(t.card)
+                .hover(|d| d.bg(t.card_hover))
+                .text_color(t.text)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S6))
+            .font_family(t.style.font_ui)
+            .text_size(px(fonts::CAPTION))
+            .child(div().w(px(space::S4)).h(px(metrics::ICON)).rounded_full().bg(t.ansi[5]))
+            .child(button("accept-current", "Accept Current").on_click(
+                cx.listener(move |this, _, _, cx| this.accept(k, core_git::Take::Current, cx)),
+            ))
+            .child(button("accept-incoming", "Accept Incoming").on_click(
+                cx.listener(move |this, _, _, cx| this.accept(k, core_git::Take::Incoming, cx)),
+            ))
+            .child(
+                button("accept-both", "Accept Both")
+                    .on_click(cx.listener(move |this, _, _, cx| this.accept(k, core_git::Take::Both, cx))),
+            )
+            .child(div().whitespace_nowrap().text_color(t.text_muted).child("Merge conflict"))
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
@@ -2251,6 +2335,7 @@ impl Render for Editor {
                                 .bg(severity_color(&t, *s))
                         });
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
+                            .when_some(self.conflict_tint(line_ix), |d, c| d.bg(c))
                             .child(
                                 gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }, caret_lines.contains(ix))
                                     .when_some(line_problems, |d, (worst, _)| d.text_color(severity_color(&t, *worst)))
@@ -2298,6 +2383,7 @@ impl Render for Editor {
                         )),
                     Row::Bar(hi) => row.child(div().w(gutter_w).flex_none()).child(self.render_bar(*hi, cx)),
                     Row::GitBar => row.child(div().w(gutter_w).flex_none()).child(self.render_git_bar(cx)),
+                    Row::ConflictBar(k) => row.child(div().w(gutter_w).flex_none()).child(self.render_conflict_bar(*k, cx)),
                 }
             })
             .collect();

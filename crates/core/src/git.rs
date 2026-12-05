@@ -880,6 +880,71 @@ pub fn split_rows(rows: &[DiffRow]) -> Vec<SplitRow> {
     out
 }
 
+/// A conflict a merge left in a file, by 0-based line: `<<<<<<<` at
+/// `start`, `|||||||` (the base, in diff3 style) at `base`, `=======` at
+/// `mid`, `>>>>>>>` at `end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub start: usize,
+    pub base: Option<usize>,
+    pub mid: usize,
+    pub end: usize,
+}
+
+impl Conflict {
+    /// Our side's lines (the branch checked out), and theirs.
+    pub fn current(&self) -> Range<usize> {
+        self.start + 1..self.base.unwrap_or(self.mid)
+    }
+
+    pub fn incoming(&self) -> Range<usize> {
+        self.mid + 1..self.end
+    }
+}
+
+/// The conflicts in `text`; a block left unclosed is not one.
+pub fn conflicts(text: &str) -> Vec<Conflict> {
+    let mut out = Vec::new();
+    let mut open: Option<Conflict> = None;
+    for (i, line) in text.split('\n').enumerate() {
+        let marker =
+            |m: &str| line.starts_with(m) && (line.len() == 7 || line.as_bytes()[7] == b' ' || line.ends_with('\r'));
+        match &mut open {
+            None if marker("<<<<<<<") => open = Some(Conflict { start: i, base: None, mid: 0, end: 0 }),
+            Some(c) if c.mid == 0 && c.base.is_none() && marker("|||||||") => c.base = Some(i),
+            Some(c) if c.mid == 0 && marker("=======") => c.mid = i,
+            Some(c) if c.mid != 0 && marker(">>>>>>>") => {
+                c.end = i;
+                out.extend(open.take());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Which side of a conflict to keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    Current,
+    Incoming,
+    Both,
+}
+
+/// The bytes of `text` a conflict takes (its markers included) and what
+/// to put there instead.
+pub fn resolve(text: &str, c: &Conflict, take: Take) -> (Range<usize>, String) {
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let at = |l: usize| starts.get(l).copied().unwrap_or(text.len());
+    let lines = |r: Range<usize>| text[at(r.start)..at(r.end)].to_string();
+    let kept = match take {
+        Take::Current => lines(c.current()),
+        Take::Incoming => lines(c.incoming()),
+        Take::Both => lines(c.current()) + &lines(c.incoming()),
+    };
+    (at(c.start)..at(c.end + 1), kept)
+}
+
 /// A line's mark in the gutter, against HEAD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -1416,6 +1481,27 @@ mod tests {
         discard(&at, None).unwrap();
         remove_worktree(&r, &at).unwrap();
         assert_eq!(worktrees(&r).len(), 1);
+    }
+
+    #[test]
+    fn conflicts_are_found_and_resolved() {
+        let text = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\nb\n<<<<<<< HEAD\nx\n||||||| base\no\n=======\ny\n>>>>>>> t\n";
+        let all = conflicts(text);
+        assert_eq!(
+            all,
+            [Conflict { start: 1, base: None, mid: 3, end: 5 }, Conflict { start: 7, base: Some(9), mid: 11, end: 13 }]
+        );
+        let apply = |c: &Conflict, take| {
+            let (r, kept) = resolve(text, c, take);
+            format!("{}{kept}{}", &text[..r.start], &text[r.end..])
+        };
+        assert!(apply(&all[0], Take::Current).starts_with("a\nours\nb\n"));
+        assert!(apply(&all[0], Take::Incoming).starts_with("a\ntheirs\nb\n"));
+        assert!(apply(&all[0], Take::Both).starts_with("a\nours\ntheirs\nb\n"));
+        assert!(apply(&all[1], Take::Current).ends_with("b\nx\n"));
+        // An unclosed block, or a marker inside a line, is not a conflict.
+        assert!(conflicts("<<<<<<< HEAD\nx\n=======\n").is_empty());
+        assert!(conflicts("a <<<<<<< b\n").is_empty());
     }
 
     #[test]

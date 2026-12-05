@@ -1138,6 +1138,35 @@ impl Render for ScmView {
                             let path = path.clone();
                             act(&root, "Unstaging", move |r| core_git::unstage(r, Some(&path)), cx);
                         })
+                    } else if group == Group::Conflicted {
+                        // Resolved: its open text saved first, then staged, unless markers remain.
+                        let full = repo.shown.join(&f.path);
+                        row_button(&t, ("scm-resolve", n), &hover, "+").on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            for b in (this.open_buffers)(&full, cx) {
+                                b.update(cx, |f, cx| {
+                                    if f.buffer.is_dirty()
+                                        && let Err(e) = f.save()
+                                    {
+                                        eprintln!("yaat: cannot save {}: {e}", f.path.display());
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                            let path = path.clone();
+                            act(
+                                &root,
+                                "Staging",
+                                move |r| {
+                                    let text = std::fs::read_to_string(r.join(&path)).unwrap_or_default();
+                                    if !core_git::conflicts(&text).is_empty() {
+                                        return Err(format!("{} still has conflicts to resolve.", path.display()));
+                                    }
+                                    core_git::stage(r, Some(&path))
+                                },
+                                cx,
+                            );
+                        }))
                     } else {
                         row_button(&t, ("scm-stage", n), &hover, "+").on_click(move |_, _, cx| {
                             cx.stop_propagation();
