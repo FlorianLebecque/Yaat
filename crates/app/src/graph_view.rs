@@ -167,7 +167,7 @@ impl Render for GraphView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
         let t = self.theme;
-        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll.tick(window, cx);
         let h = t.style.row_h;
         let width = self.rows.iter().map(|r| r.width).max().unwrap_or(1);
         let now = crate::editor::now_secs();

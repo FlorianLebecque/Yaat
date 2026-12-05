@@ -608,7 +608,7 @@ impl Render for SettingsView {
                     ),
             );
         }
-        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll.tick(window, cx);
         self.scroll
             .render(
                 "settings",

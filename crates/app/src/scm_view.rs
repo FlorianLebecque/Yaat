@@ -427,7 +427,7 @@ impl Render for ScmView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
         let t = self.theme;
-        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll.tick(window, cx);
         let row_h = t.style.row_h;
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         // Commit fields first: making one needs the context the model's read holds.

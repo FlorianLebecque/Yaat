@@ -249,7 +249,7 @@ impl Render for DiffView {
         let t = self.theme;
         let settings: EditorSettings = registry::settings(cx, None);
         let line_h = settings.line_height;
-        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll.tick(window, cx);
         let changed = self.rows.iter().any(|r| !matches!(r, DiffRow::Same { .. }));
         let char_w = settings.font_size * 0.6;
         let number_w = char_w * NUMBER_CHARS;

@@ -64,7 +64,7 @@ impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
         let t = self.theme;
-        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll.tick(window, cx);
         let project = Git::global(cx).map(|g| g.read(cx).root().to_path_buf()).unwrap_or_default();
         let now = crate::editor::now_secs();
         let note = match (&self.repo, self.read, self.commits.is_empty()) {

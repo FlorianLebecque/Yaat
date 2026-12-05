@@ -1878,10 +1878,16 @@ impl AgentView {
         }
         // The same glide as every other view; following keeps its target at the end.
         self.scroll.scroll.set_max(self.scroll.max());
+        // Dragging the bar leaves the end; letting go at it follows it again.
+        if self.scroll.dragging() {
+            self.follow = false;
+        } else if !self.follow && self.near_bottom() && self.scroll.max() > 0. && self.busy {
+            self.follow = true;
+        }
         if self.follow && self.scroll.scroll.target() != self.scroll.max() {
             self.scroll.scroll.glide_to(self.scroll.max(), now);
         }
-        self.scroll.tick(window, reduce);
+        self.scroll.tick(window, cx);
         if moving || std::mem::take(&mut self.measure) {
             self.last_frame = Some(now);
             window.request_animation_frame();

@@ -128,7 +128,7 @@ fn ago(at: SystemTime) -> String {
 impl Render for SessionsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
-        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll.tick(window, cx);
         let open = self.open.iter().map(|a| {
             let tab = a.tab;
             self.row(ElementId::NamedInteger("open-agent".into(), tab), a.title.clone(), "open".into())

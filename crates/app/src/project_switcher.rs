@@ -689,7 +689,7 @@ fn tilde(path: &Path, home: &str) -> String {
 impl Render for ProjectsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<Theme>();
-        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll.tick(window, cx);
         let rows: Vec<_> = (0..self.rows.len()).map(|ix| self.render_row(ix, &t, cx)).collect();
         let field = div()
             .flex_1()

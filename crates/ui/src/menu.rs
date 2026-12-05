@@ -571,9 +571,8 @@ impl Render for MenuStack {
                 window.focus(&r, cx);
             }
         }
-        let reduce = cx.reduce_motion();
         for l in self.levels.iter_mut() {
-            l.scroll.tick(window, reduce);
+            l.scroll.tick(window, cx);
         }
         let t = *cx.global::<Theme>();
         let mut out = Vec::new();

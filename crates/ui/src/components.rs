@@ -2,9 +2,9 @@
 
 use std::{cell::Cell, rc::Rc, time::Instant};
 
-use gpui::{Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
+use gpui::{App, Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
 
-use crate::{Shadow, Theme, scroll::SmoothScroll, theme::metrics};
+use crate::{Shadow, Theme, scroll::SmoothScroll, scrollbar::ScrollBar, theme::metrics};
 
 /// Text in a row that stays on one line: it gives way to its neighbours and
 /// ends in "…" when there is no room. Text put straight into a flex row
@@ -25,6 +25,9 @@ pub fn wrapped(text: impl IntoElement) -> Div {
 /// directly.
 pub struct ScrollArea {
     pub scroll: SmoothScroll,
+    bar: ScrollBar,
+    /// This frame's theme, for the bar (from `tick`).
+    theme: Option<Theme>,
     line_h: f32,
     /// Heights from the last layout: the view's and its content's.
     view_h: Rc<Cell<f32>>,
@@ -33,7 +36,14 @@ pub struct ScrollArea {
 
 impl ScrollArea {
     pub fn new(line_h: f32) -> Self {
-        Self { scroll: SmoothScroll::new(line_h), line_h, view_h: Rc::default(), content_h: Rc::default() }
+        Self {
+            scroll: SmoothScroll::new(line_h),
+            bar: ScrollBar::vertical(),
+            theme: None,
+            line_h,
+            view_h: Rc::default(),
+            content_h: Rc::default(),
+        }
     }
 
     /// The furthest the content scrolls, as last laid out.
@@ -59,9 +69,15 @@ impl ScrollArea {
         dy
     }
 
-    /// Advances the glide. Call at the start of each render.
-    pub fn tick(&mut self, window: &mut Window, reduce_motion: bool) {
+    /// Advances the glide, and applies the scroll bar's drag or click. Call
+    /// at the start of each render.
+    pub fn tick(&mut self, window: &mut Window, cx: &App) {
+        let reduce_motion = cx.reduce_motion();
+        self.theme = Some(*cx.global::<Theme>());
         self.scroll.set_max(self.max());
+        if self.bar.apply(&mut self.scroll) {
+            window.request_animation_frame();
+        }
         if self.scroll.tick(Instant::now()) {
             if reduce_motion {
                 self.scroll.finish();
@@ -92,6 +108,18 @@ impl ScrollArea {
                     .child(content)
                     .child(canvas(move |b, _, _| content_h.set(b.size.height.as_f32()), |_, _, _, _| {}).absolute().size_full()),
             )
+            .children(self.bar_element())
+    }
+
+    /// Whether the scroll bar's thumb is being dragged.
+    pub fn dragging(&self) -> bool {
+        self.bar.dragging()
+    }
+
+    /// The scroll bar, as last laid out; nothing when the content fits.
+    fn bar_element(&self) -> Option<gpui::AnyElement> {
+        let t = self.theme.as_ref()?;
+        self.bar.render("scroll-bar", t, self.scroll.offset(), self.view_h.get(), self.content_h.get())
     }
 }
 
@@ -111,6 +139,7 @@ impl ScrollArea {
                 .child(content)
                 .child(canvas(move |b, _, _| content_h.set(b.size.height.as_f32()), |_, _, _, _| {}).absolute().size_full()),
         )
+        .children(self.bar_element())
     }
 }
 

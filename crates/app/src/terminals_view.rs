@@ -47,7 +47,7 @@ impl TerminalsView {
 impl Render for TerminalsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<Theme>();
-        self.scroll.tick(window, cx.reduce_motion());
+        self.scroll.tick(window, cx);
         let header = div()
             .h(px(t.style.row_h))
             .pl(px(metrics::GAP))
