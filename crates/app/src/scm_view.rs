@@ -18,6 +18,7 @@ use yaat_ui::{
 
 use crate::{
     buffers::FileBuffer,
+    editor::{Editor, EditorEvent},
     git::{self, Git, Open, Repo},
     layout::DiffOf,
 };
@@ -66,6 +67,8 @@ const CONFIRM: Duration = Duration::from_secs(3);
 
 pub struct ScmView {
     open_buffers: OpenBuffers,
+    /// Each repo's commit message field, by its top folder.
+    messages: std::collections::HashMap<PathBuf, Entity<Editor>>,
     /// A destructive button clicked once, and when: a second click soon
     /// after does it.
     armed: Option<(String, Instant)>,
@@ -78,7 +81,46 @@ impl ScmView {
         if let Some(git) = Git::global(cx) {
             cx.observe(&git, |_, _, cx| cx.notify()).detach();
         }
-        Self { open_buffers, armed: None, scroll: ScrollArea::new(22.), theme }
+        Self { open_buffers, messages: Default::default(), armed: None, scroll: ScrollArea::new(22.), theme }
+    }
+
+    /// The commit message field of `repo`, made on first use; Enter commits.
+    fn message(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<Editor> {
+        if let Some(m) = self.messages.get(repo) {
+            return m.clone();
+        }
+        let theme = self.theme;
+        let field = cx.new(|cx| Editor::new_prompt(theme, cx).with_placeholder("Message (Enter to commit)"));
+        let at = repo.to_path_buf();
+        cx.subscribe(&field, move |this, _, event, cx| {
+            if let EditorEvent::Submit = event {
+                this.commit(at.clone(), false, cx);
+            }
+        })
+        .detach();
+        self.messages.insert(repo.to_path_buf(), field.clone());
+        field
+    }
+
+    /// Commits in `repo` with its field's message (a smart commit when
+    /// nothing is staged); the field empties once it worked.
+    fn commit(&mut self, repo: PathBuf, amend: bool, cx: &mut Context<Self>) {
+        let field = self.message(&repo, cx);
+        let message = field.read(cx).text(cx);
+        let Some(git) = Git::global(cx) else { return };
+        git.update(cx, |git, cx| {
+            git.act_then(
+                &repo,
+                if amend { "Amending" } else { "Committing" },
+                move |r| core_git::commit(r, &message, amend),
+                move |cx, worked| {
+                    if worked {
+                        field.update(cx, |f, cx| f.clear(cx));
+                    }
+                },
+                cx,
+            )
+        });
     }
 
     /// A destructive button's click: the first arms it, the second (soon
@@ -113,7 +155,7 @@ impl ScmView {
                 &repo,
                 "Discarding",
                 move |r| core_git::discard(r, path.as_deref()),
-                move |cx| {
+                move |cx, _| {
                     for b in buffers {
                         b.update(cx, |f, cx| {
                             f.reload();
@@ -182,6 +224,11 @@ impl Render for ScmView {
         self.scroll.tick(window, cx.reduce_motion());
         let row_h = t.style.row_h;
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        // Commit fields first: making one needs the context the model's read holds.
+        let roots: Vec<PathBuf> =
+            Git::global(cx).map(|g| g.read(cx).repos.iter().map(|r| r.root.clone()).collect()).unwrap_or_default();
+        let fields: std::collections::HashMap<PathBuf, Entity<Editor>> =
+            roots.into_iter().map(|r| (r.clone(), self.message(&r, cx))).collect();
         let git = Git::global(cx);
         let git = git.as_ref().map(|g| g.read(cx));
         let project = git.map(|g| g.root().to_path_buf()).unwrap_or_default();
@@ -223,6 +270,43 @@ impl Render for ScmView {
                     .children(
                         git.and_then(|g| g.busy.get(&repo.root))
                             .map(|doing| div().text_color(t.text_faint).child(format!("{doing}…"))),
+                    )
+                    .into_any_element(),
+            );
+            // The commit box: the message, then Commit (all, when nothing is staged).
+            let field = fields[&repo.root].clone();
+            let staged = !files(repo, Group::Staged).is_empty();
+            let r = repo.root.clone();
+            rows.push(
+                div()
+                    .mx(px(metrics::GAP))
+                    .mt(px(space::S4))
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S6))
+                    .child(
+                        div()
+                            .px(px(space::S8))
+                            .py(px(space::S4))
+                            .rounded(px(t.style.small_radius))
+                            .border(px(t.style.border_width))
+                            .border_color(t.hairline)
+                            .bg(t.editor)
+                            .child(field),
+                    )
+                    .child(
+                        div()
+                            .id(("scm-commit", n))
+                            .h(px(row_h))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(t.style.small_radius))
+                            .bg(t.accent_fill)
+                            .hover(|d| d.bg(t.accent_fill_strong))
+                            .cursor_pointer()
+                            .child(if staged { "Commit" } else { "Commit All" })
+                            .on_click(cx.listener(move |this, _, _, cx| this.commit(r.clone(), false, cx))),
                     )
                     .into_any_element(),
             );

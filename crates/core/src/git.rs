@@ -26,6 +26,9 @@ fn command(dir: &Path) -> Command {
     // No terminal to answer in: a credential prompt fails at once, with
     // git's message, instead of waiting unseen.
     git.env("GIT_TERMINAL_PROMPT", "0");
+    // A path is a path: a file named `x*` or `:(glob)…` must not reach
+    // other files through git's pattern syntax (discard deletes).
+    git.env("GIT_LITERAL_PATHSPECS", "1");
     git
 }
 
@@ -360,6 +363,59 @@ pub fn discard(repo: &Path, path: Option<&Path>) -> Result<(), String> {
     } else {
         run(repo, &["clean", "-fdq", "--", &spec]).map(drop)
     }
+}
+
+/// Whether anything is staged.
+pub fn has_staged(repo: &Path) -> bool {
+    // `--quiet` exits 1 when there is a difference.
+    run(repo, &["diff", "--cached", "--quiet"]).is_err()
+}
+
+/// Commits what is staged with `message`, hooks and signing as the user's
+/// config says. Nothing staged: every change goes in, new files too (a
+/// smart commit). `amend`: replaces the last commit instead, keeping its
+/// message when `message` is empty.
+pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<(), String> {
+    let message = message.trim();
+    if amend && message.is_empty() {
+        return run(repo, &["commit", "--amend", "--no-edit"]).map(drop);
+    }
+    if message.is_empty() {
+        return Err("Write a commit message first.".into());
+    }
+    if !amend && !has_staged(repo) {
+        stage(repo, None)?;
+    }
+    let args: &[&str] = if amend { &["commit", "--amend", "-F", "-"] } else { &["commit", "-F", "-"] };
+    run_with_input(repo, args, message.as_bytes()).map(drop)
+}
+
+/// Undoes the last commit, keeping its changes staged; gives its message
+/// back. The first commit is undone too, leaving no commit at all.
+pub fn undo_commit(repo: &Path) -> Result<String, String> {
+    let message = String::from_utf8_lossy(&run(repo, &["log", "-1", "--format=%B"])?).trim().to_string();
+    if run(repo, &["rev-parse", "--verify", "-q", "HEAD~1"]).is_ok() {
+        run(repo, &["reset", "--soft", "HEAD~1"])?;
+    } else {
+        run(repo, &["update-ref", "-d", "HEAD"])?;
+    }
+    Ok(message)
+}
+
+/// Pushes the branch to its upstream; a branch with none is published to
+/// the first remote and tracks it from then on.
+pub fn push(repo: &Path) -> Result<(), String> {
+    if run(repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok() {
+        return run(repo, &["push"]).map(drop);
+    }
+    let remotes = String::from_utf8_lossy(&run(repo, &["remote"])?).into_owned();
+    let remote = remotes.lines().next().ok_or("This repository has no remote to push to.")?;
+    run(repo, &["push", "-u", remote, "HEAD"]).map(drop)
+}
+
+/// Fetches from every remote, pruning branches gone there.
+pub fn fetch(repo: &Path) -> Result<(), String> {
+    run(repo, &["fetch", "--all", "--prune"]).map(drop)
 }
 
 /// Pulls the branch's upstream into it, then pushes it there, as the
@@ -900,12 +956,60 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "b\n");
         discard(&dir, Some(Path::new("new/n.txt"))).unwrap();
         assert!(!dir.join("new/n.txt").exists());
+        // A name that reads as a pattern deletes only itself.
+        write(&dir, "x*", "1\n");
+        write(&dir, "xy", "2\n");
+        discard(&dir, Some(Path::new("x*"))).unwrap();
+        assert!(!dir.join("x*").exists() && dir.join("xy").exists());
+        std::fs::remove_file(dir.join("xy")).unwrap();
         write(&dir, "g.txt", "z\n");
         write(&dir, "other.txt", "o\n");
         discard(&dir, None).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("g.txt")).unwrap(), "a\n");
         assert!(!dir.join("other.txt").exists());
         assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "b\n");
+    }
+
+    #[test]
+    fn commits_are_made_amended_undone_and_pushed() {
+        let dir = scratch("commit");
+        git(&dir, &["init", "-q", "--bare", "-b", "main", "up.git"]);
+        git(&dir, &["clone", "-q", "up.git", "r"]);
+        let r = dir.join("r");
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")] {
+            git(&r, &["config", k, v]);
+        }
+        let last = |r: &Path| String::from_utf8(run(r, &["log", "-1", "--format=%s"]).unwrap()).unwrap();
+        write(&r, "a.txt", "a\n");
+        assert!(commit(&r, "  ", false).is_err());
+        // Nothing staged: everything goes in, the new file too.
+        commit(&r, "first", false).unwrap();
+        assert_eq!(last(&r).trim(), "first");
+        assert!(status(&r).unwrap().files.is_empty());
+        write(&r, "a.txt", "b\n");
+        stage(&r, None).unwrap();
+        commit(&r, "", true).unwrap();
+        assert_eq!(last(&r).trim(), "first");
+        commit(&r, "first, amended", true).unwrap();
+        assert_eq!(last(&r).trim(), "first, amended");
+        // No upstream yet: published, then tracked.
+        push(&r).unwrap();
+        assert_eq!(status(&r).unwrap().branch.upstream.as_deref(), Some("origin/main"));
+        write(&r, "b.txt", "b\n");
+        commit(&r, "second\n\nwith a body", false).unwrap();
+        assert_eq!(undo_commit(&r).unwrap(), "second\n\nwith a body");
+        assert_eq!(get(&status(&r).unwrap(), "b.txt").staged, Some(Change::Added));
+        fetch(&r).unwrap();
+        // The first commit undone leaves none.
+        let solo = scratch("commit-solo");
+        git(&solo, &["init", "-q"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")] {
+            git(&solo, &["config", k, v]);
+        }
+        write(&solo, "x.txt", "x\n");
+        commit(&solo, "only", false).unwrap();
+        assert_eq!(undo_commit(&solo).unwrap(), "only");
+        assert_eq!(status(&solo).unwrap().branch.oid, None);
     }
 
     #[test]
