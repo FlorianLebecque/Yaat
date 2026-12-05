@@ -36,6 +36,8 @@ pub enum TabKind {
     GitDiff { path: PathBuf, of: DiffOf },
     /// The project's repos: their changes, commits, branches.
     SourceControl,
+    /// The commits that changed a file, relative to the project root.
+    GitHistory(PathBuf),
 }
 
 /// Which changes of a file a diff tab shows.

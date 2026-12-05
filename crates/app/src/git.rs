@@ -107,6 +107,15 @@ impl Module for GitModule {
         .when("resource.path && !resource.is_dir");
         r.menu_command("file_tree.entry", "git.open_changes").group("3_git");
         r.menu_command("tab", "git.open_changes").group("3_git");
+        r.command("git.file_history", "Open File History", |w, _, cx| {
+            if let Some((path, false)) = w.target_path() {
+                let rel = path.strip_prefix(w.root()).unwrap_or(&path).to_path_buf();
+                w.open_kind(TabKind::GitHistory(rel), cx);
+            }
+        })
+        .when("resource.path && !resource.is_dir");
+        r.menu_command("file_tree.entry", "git.file_history").group("3_git");
+        r.menu_command("tab", "git.file_history").group("3_git");
         r.command("git.sync", "Git: Sync (Pull, then Push)", |_, _, cx| {
             if let Some(git) = Git::global(cx) {
                 git.update(cx, |git, cx| git.sync(cx));

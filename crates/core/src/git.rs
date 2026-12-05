@@ -945,6 +945,29 @@ pub fn resolve(text: &str, c: &Conflict, take: Take) -> (Range<usize>, String) {
     (at(c.start)..at(c.end + 1), kept)
 }
 
+/// The commits that changed `path` (from the repo's top folder), newest
+/// first, through renames, each with the file's path then.
+pub fn file_history(repo: &Path, path: &Path) -> Vec<(Commit, PathBuf)> {
+    let spec = path.to_string_lossy().replace('\\', "/");
+    let out = run(repo, &["log", "--follow", "--name-only", "--format=%x1e%H%x00%an%x00%at%x00%s", "--", &spec])
+        .unwrap_or_default();
+    String::from_utf8_lossy(&out)
+        .split('\x1e')
+        .filter_map(|record| {
+            let mut lines = record.lines();
+            let mut f = lines.next()?.split('\0');
+            let commit = Commit {
+                sha: f.next()?.to_string(),
+                author: f.next()?.to_string(),
+                time: f.next()?.parse().unwrap_or(0),
+                summary: f.next().unwrap_or("").to_string(),
+            };
+            let at = lines.find(|l| !l.is_empty()).map_or_else(|| path.to_path_buf(), PathBuf::from);
+            Some((commit, at))
+        })
+        .collect()
+}
+
 /// A line's mark in the gutter, against HEAD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -1502,6 +1525,27 @@ mod tests {
         // An unclosed block, or a marker inside a line, is not a conflict.
         assert!(conflicts("<<<<<<< HEAD\nx\n=======\n").is_empty());
         assert!(conflicts("a <<<<<<< b\n").is_empty());
+    }
+
+    #[test]
+    fn a_files_history_follows_renames() {
+        let dir = scratch("history");
+        git(&dir, &["init", "-q"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")] {
+            git(&dir, &["config", k, v]);
+        }
+        write(&dir, "old.txt", "one\ntwo\nthree\nfour\n");
+        commit(&dir, "made", false).unwrap();
+        write(&dir, "other.txt", "x\n");
+        commit(&dir, "elsewhere", false).unwrap();
+        git(&dir, &["mv", "old.txt", "new.txt"]);
+        commit(&dir, "renamed", false).unwrap();
+        write(&dir, "new.txt", "one\ntwo\nthree\nfive\n");
+        commit(&dir, "edited", false).unwrap();
+        let h = file_history(&dir, Path::new("new.txt"));
+        let got: Vec<(&str, &str)> = h.iter().map(|(c, p)| (c.summary.as_str(), p.to_str().unwrap())).collect();
+        assert_eq!(got, [("edited", "new.txt"), ("renamed", "new.txt"), ("made", "old.txt")]);
+        assert_eq!(h[0].0.author, "t");
     }
 
     #[test]

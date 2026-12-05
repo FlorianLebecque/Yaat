@@ -10,6 +10,7 @@ mod encoding;
 mod file_tree;
 mod diff_view;
 mod git;
+mod history_view;
 mod scm_view;
 mod graph_paint;
 mod layout;
