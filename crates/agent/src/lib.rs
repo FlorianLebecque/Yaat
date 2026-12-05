@@ -2,9 +2,10 @@
 //! a session runs its process on threads and hands events over an
 //! `async_channel`, which any executor can await.
 //!
-//! Decisions: Stele `project/yaat/architecture/agents-over-acp` and
-//! `project/yaat/architecture/agent-edits-are-reviewed-proposals`.
+//! Decisions: Stele `project/scroll/architecture/agents-over-acp` and
+//! `project/scroll/architecture/agent-edits-are-reviewed-proposals`.
 
+pub mod acp;
 pub mod claude;
 mod events;
 

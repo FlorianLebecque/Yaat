@@ -1,0 +1,419 @@
+//! ACP backend: any agent speaking the Agent Client Protocol (JSON-RPC over
+//! stdio), one child per session. OpenCode is `opencode acp`.
+//!
+//! Hand-rolled on threads like the Claude backend, carrying only the messages
+//! Yaat uses. Decision: Stele `project/scroll/architecture/agents-over-acp`.
+
+mod protocol;
+
+pub use protocol::{Config, ConfigChoice};
+
+use std::{
+    collections::{HashMap, VecDeque},
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use anyhow::{Context as _, anyhow};
+use async_channel::{Receiver, Sender};
+use serde_json::{Value, json};
+
+use crate::{AgentEvent, AgentSession, Attachment, PermissionDecision, SessionInfo};
+
+/// How to start an ACP agent session.
+#[derive(Debug, Clone)]
+pub struct AcpConfig {
+    /// Project root; the agent's working directory.
+    pub cwd: PathBuf,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// A model id from the agent's model option (`opencode/big-pickle`).
+    pub model: Option<String>,
+}
+
+impl AcpConfig {
+    pub fn opencode(cwd: impl Into<PathBuf>) -> Self {
+        Self {
+            cwd: cwd.into(),
+            program: "opencode".into(),
+            args: vec!["acp".into()],
+            model: None,
+        }
+    }
+}
+
+/// What a request we sent is waiting for.
+enum Pending {
+    Init,
+    NewSession,
+    Prompt,
+    /// `session/set_config_option`, answered with every option's new value.
+    Config,
+}
+
+#[derive(Default)]
+struct State {
+    session_id: Option<String>,
+    /// Prompts not sent yet: ACP runs one turn at a time.
+    queue: VecDeque<Value>,
+    /// A `session/prompt` is waiting for its result.
+    busy: bool,
+    shutdown_requested: bool,
+    mapper: protocol::Mapper,
+    /// The last `ContextUsage`, re-sent on `request_context_usage`.
+    context: Option<AgentEvent>,
+    config: Config,
+}
+
+struct Inner {
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Child>,
+    state: Mutex<State>,
+    pending: Mutex<HashMap<u64, Pending>>,
+    next_id: AtomicU64,
+    events: Sender<AgentEvent>,
+    cwd: PathBuf,
+    model: Option<String>,
+}
+
+/// A running ACP session. Cheap to clone; all clones drive the same process.
+#[derive(Clone)]
+pub struct AcpSession {
+    inner: Arc<Inner>,
+}
+
+impl AcpSession {
+    /// Starts the agent and opens a session; prompts sent before it is open
+    /// wait for it. The stream ends after `AgentEvent::Exited`.
+    pub fn spawn(config: AcpConfig) -> anyhow::Result<(Self, Receiver<AgentEvent>)> {
+        let mut child = Command::new(&config.program)
+            .args(&config.args)
+            .current_dir(&config.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("cannot start {}", config.program.display()))?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (tx, rx) = async_channel::unbounded();
+        let session = Self {
+            inner: Arc::new(Inner {
+                stdin: Mutex::new(child.stdin.take()),
+                child: Mutex::new(child),
+                state: Mutex::new(State::default()),
+                pending: Mutex::new(HashMap::new()),
+                next_id: AtomicU64::new(1),
+                events: tx,
+                cwd: config.cwd.clone(),
+                model: config.model.clone(),
+            }),
+        };
+
+        // The agent writes files itself: no client file system or terminal.
+        session.request(Pending::Init, "initialize", json!({
+            "protocolVersion": 1,
+            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+            "clientInfo": { "name": "yaat", "version": env!("CARGO_PKG_VERSION") },
+        }))?;
+
+        let reader = session.clone();
+        std::thread::Builder::new()
+            .name("acp-stdout".into())
+            .spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    match serde_json::from_str::<Value>(&line) {
+                        Ok(msg) => reader.on_message(&msg),
+                        Err(_) => reader.emit(AgentEvent::Log(line)),
+                    }
+                }
+                reader.inner.stdin.lock().unwrap().take();
+                let code = reader
+                    .inner
+                    .child
+                    .lock()
+                    .unwrap()
+                    .wait()
+                    .ok()
+                    .and_then(|s| s.code());
+                reader.emit(AgentEvent::Exited { code });
+                reader.inner.events.close();
+            })?;
+
+        let logger = session.clone();
+        std::thread::Builder::new()
+            .name("acp-stderr".into())
+            .spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    logger.emit(AgentEvent::Log(line));
+                }
+            })?;
+
+        Ok((session, rx))
+    }
+
+    /// The agent's config options as last reported (models, mode, effort).
+    pub fn config(&self) -> Config {
+        self.inner.state.lock().unwrap().config.clone()
+    }
+
+    fn emit(&self, e: AgentEvent) {
+        let _ = self.inner.events.try_send(e);
+    }
+
+    fn write(&self, v: &Value) -> anyhow::Result<()> {
+        let mut guard = self.inner.stdin.lock().unwrap();
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("the agent session has ended"))?;
+        writeln!(stdin, "{v}")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn request(&self, kind: Pending, method: &str, params: Value) -> anyhow::Result<()> {
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        self.inner.pending.lock().unwrap().insert(id, kind);
+        self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+    }
+
+    fn session_id(&self) -> anyhow::Result<String> {
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .session_id
+            .clone()
+            .ok_or_else(|| anyhow!("the agent session is not open yet"))
+    }
+
+    fn set_option(&self, id: &str, value: &str) -> anyhow::Result<()> {
+        let session_id = self.session_id()?;
+        self.request(
+            Pending::Config,
+            "session/set_config_option",
+            json!({ "sessionId": session_id, "configId": id, "value": value }),
+        )
+    }
+
+    fn on_message(&self, m: &Value) {
+        match (m.get("id"), m["method"].as_str()) {
+            (Some(id), Some(method)) => self.on_request(id, method, &m["params"]),
+            (None, Some("session/update")) => {
+                let events = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .mapper
+                    .update(&m["params"]["update"]);
+                for e in events {
+                    if let AgentEvent::ContextUsage { .. } = e {
+                        self.inner.state.lock().unwrap().context = Some(e.clone());
+                    }
+                    self.emit(e);
+                }
+            }
+            (Some(id), None) => self.on_response(id.as_u64().unwrap_or(0), m),
+            _ => self.emit(AgentEvent::Other(m.clone())),
+        }
+    }
+
+    /// A request from the agent.
+    fn on_request(&self, id: &Value, method: &str, _params: &Value) {
+        let reply = match method {
+            // ponytail: every permission prompt is cancelled until the tab answers them.
+            "session/request_permission" => {
+                json!({ "result": { "outcome": { "outcome": "cancelled" } } })
+            }
+            _ => {
+                json!({ "error": { "code": -32601, "message": format!("Yaat does not handle {method}") } })
+            }
+        };
+        let mut msg = json!({ "jsonrpc": "2.0", "id": id });
+        msg.as_object_mut()
+            .unwrap()
+            .extend(reply.as_object().unwrap().clone());
+        let _ = self.write(&msg);
+    }
+
+    fn on_response(&self, id: u64, m: &Value) {
+        let Some(kind) = self.inner.pending.lock().unwrap().remove(&id) else {
+            return;
+        };
+        let error = m.get("error");
+        match kind {
+            Pending::Prompt => {
+                let events = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .mapper
+                    .finish(error.map_or(Ok(&m["result"]), Err));
+                for e in events {
+                    self.emit(e);
+                }
+                self.inner.state.lock().unwrap().busy = false;
+                self.pump();
+            }
+            _ if error.is_some() => {
+                let what = match kind {
+                    Pending::Init => "initialize",
+                    Pending::NewSession => "session/new",
+                    Pending::Config => "session/set_config_option",
+                    Pending::Prompt => unreachable!(),
+                };
+                self.emit(AgentEvent::Log(format!(
+                    "{what} failed: {}",
+                    error.unwrap()
+                )));
+            }
+            Pending::Init => {
+                let cwd = self.inner.cwd.display().to_string();
+                if let Err(e) = self.request(
+                    Pending::NewSession,
+                    "session/new",
+                    json!({ "cwd": cwd, "mcpServers": [] }),
+                ) {
+                    self.emit(AgentEvent::Log(format!("session/new failed: {e}")));
+                }
+            }
+            Pending::NewSession => {
+                let r = &m["result"];
+                self.inner.state.lock().unwrap().session_id =
+                    r["sessionId"].as_str().map(str::to_string);
+                match &self.inner.model {
+                    // Reported once the model is switched.
+                    Some(model) => {
+                        let _ = self.set_option("model", model);
+                    }
+                    None => self.configured(&r["configOptions"]),
+                }
+                self.pump();
+            }
+            Pending::Config => self.configured(&m["result"]["configOptions"]),
+        }
+    }
+
+    /// Takes the agent's config options and reports the session with them.
+    fn configured(&self, options: &Value) {
+        let config = Config::read(options);
+        let session_id = {
+            let mut s = self.inner.state.lock().unwrap();
+            s.config = config.clone();
+            s.session_id.clone().unwrap_or_default()
+        };
+        self.emit(AgentEvent::SessionInfo(SessionInfo {
+            session_id,
+            model: config.model.clone().unwrap_or_default(),
+            permission_mode: config.mode.clone().unwrap_or_default(),
+            ..Default::default()
+        }));
+        for e in config.events() {
+            self.emit(e);
+        }
+    }
+
+    /// Sends the next queued prompt once the session is open and idle, or
+    /// ends the process when shutting down with nothing left.
+    fn pump(&self) {
+        let mut s = self.inner.state.lock().unwrap();
+        if s.busy {
+            return;
+        }
+        let Some(session_id) = s.session_id.clone() else {
+            return;
+        };
+        match s.queue.pop_front() {
+            Some(prompt) => {
+                s.busy = true;
+                drop(s);
+                if let Err(e) = self.request(
+                    Pending::Prompt,
+                    "session/prompt",
+                    json!({ "sessionId": session_id, "prompt": prompt }),
+                ) {
+                    self.inner.state.lock().unwrap().busy = false;
+                    self.emit(AgentEvent::Log(format!("session/prompt failed: {e}")));
+                }
+            }
+            None if s.shutdown_requested => {
+                drop(s);
+                self.inner.stdin.lock().unwrap().take();
+            }
+            None => {}
+        }
+    }
+}
+
+impl AgentSession for AcpSession {
+    fn prompt(&self, text: &str, attachments: &[Attachment]) -> anyhow::Result<()> {
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .queue
+            .push_back(protocol::prompt_blocks(text, attachments));
+        self.pump();
+        Ok(())
+    }
+
+    fn respond_permission(
+        &self,
+        _request_id: &str,
+        _decision: PermissionDecision,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn set_permission_mode(&self, _mode: &str) -> anyhow::Result<()> {
+        Err(anyhow!("not supported yet"))
+    }
+
+    fn set_effort(&self, _level: &str) -> anyhow::Result<()> {
+        Err(anyhow!("not supported yet"))
+    }
+
+    fn interrupt(&self) -> anyhow::Result<()> {
+        let session_id = self.session_id()?;
+        self.inner.state.lock().unwrap().queue.clear();
+        self.write(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session_id } }))
+    }
+
+    /// ACP has no background tasks to stop.
+    fn stop_task(&self, _task_id: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// ACP reports no plan limits.
+    fn request_usage(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn request_context_usage(&self) -> anyhow::Result<()> {
+        if let Some(e) = self.inner.state.lock().unwrap().context.clone() {
+            self.emit(e);
+        }
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        self.inner.state.lock().unwrap().shutdown_requested = true;
+        self.pump();
+    }
+
+    fn kill(&self) {
+        self.inner.stdin.lock().unwrap().take();
+        let _ = self.inner.child.lock().unwrap().kill();
+    }
+}

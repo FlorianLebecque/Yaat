@@ -1,6 +1,6 @@
 [package]
 name = "yaat-agent"
-description = "Yaat's agent interface and backends (Claude Code over stream-json). No GPUI."
+description = "Yaat's agent interface and backends (Claude Code over stream-json, others over ACP). No GPUI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
