@@ -284,6 +284,25 @@ fn run_with_input(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, St
 /// as text and stored as a blob, so no patch has to apply and no filter a
 /// repo's config names runs; its line endings stay the index's.
 pub fn stage_lines(repo: &Path, path: &Path, current: &str, lines: Range<usize>) -> Result<(), String> {
+    rewrite_index(repo, path, current, |h| touches(&h.current_lines, &lines))
+}
+
+/// Unstages the lines `lines` of the index's text of `path`: the hunks of
+/// it against HEAD that touch them go back to HEAD's lines.
+pub fn unstage_lines(repo: &Path, path: &Path, lines: Range<usize>) -> Result<(), String> {
+    let head = String::from_utf8_lossy(&head_bytes(repo, path).unwrap_or_default()).into_owned();
+    rewrite_index(repo, path, &head, |h| touches(&h.head_lines, &lines))
+}
+
+/// Whether line range `r` touches `lines`, an empty range counting as the
+/// line it sits at.
+fn touches(r: &Range<usize>, lines: &Range<usize>) -> bool {
+    r.start < lines.end.max(lines.start + 1) && lines.start < r.end.max(r.start + 1)
+}
+
+/// Moves the index's text of `path` toward `target`: the hunks between them
+/// that `pick` keeps take `target`'s lines.
+fn rewrite_index(repo: &Path, path: &Path, target: &str, pick: impl Fn(&Hunk) -> bool) -> Result<(), String> {
     let path = path.to_string_lossy().replace('\\', "/");
     let entry = String::from_utf8_lossy(&run(repo, &["ls-files", "-s", "--", &path])?).to_string();
     // `mode sha stage\tpath`
@@ -292,20 +311,36 @@ pub fn stage_lines(repo: &Path, path: &Path, current: &str, lines: Range<usize>)
     let stored = String::from_utf8(run(repo, &["cat-file", "blob", &format!(":{path}")])?)
         .map_err(|_| format!("{path} is not UTF-8 in the index"))?;
     let lf = !stored.contains("\r\n");
-    let index = as_checked_out(stored, current);
-    let touches = |r: &Range<usize>| r.start < lines.end.max(lines.start + 1) && lines.start < r.end.max(r.start + 1);
-    let mut staged = index.clone();
+    let index = as_checked_out(stored, target);
+    let mut text = index.clone();
     // From the end, so earlier byte ranges stay put.
-    for h in hunks(&index, current).iter().rev().filter(|h| touches(&h.current_lines)) {
-        staged.replace_range(h.head.clone(), &current[h.current.clone()]);
+    for h in hunks(&index, target).iter().rev().filter(|h| pick(h)) {
+        text.replace_range(h.head.clone(), &target[h.current.clone()]);
     }
     if lf {
-        staged = staged.replace("\r\n", "\n");
+        text = text.replace("\r\n", "\n");
     }
-    let sha = run_with_input(repo, &["hash-object", "-w", "--no-filters", "--stdin"], staged.as_bytes())?;
+    let sha = run_with_input(repo, &["hash-object", "-w", "--no-filters", "--stdin"], text.as_bytes())?;
     let sha = String::from_utf8_lossy(&sha).trim().to_string();
     run(repo, &["update-index", "--cacheinfo", &format!("{mode},{sha},{path}")])?;
     Ok(())
+}
+
+/// Stages a whole file (or every change, with `None`): new, changed or gone.
+pub fn stage(repo: &Path, path: Option<&Path>) -> Result<(), String> {
+    let path = path.map_or(".".into(), |p| p.to_string_lossy().replace('\\', "/"));
+    run(repo, &["add", "-A", "--", &path]).map(drop)
+}
+
+/// Unstages a whole file (or everything, with `None`): the index takes
+/// HEAD's version back; before the first commit, the file leaves it.
+pub fn unstage(repo: &Path, path: Option<&Path>) -> Result<(), String> {
+    let path = path.map_or(".".into(), |p| p.to_string_lossy().replace('\\', "/"));
+    if run(repo, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+        run(repo, &["reset", "-q", "HEAD", "--", &path]).map(drop)
+    } else {
+        run(repo, &["rm", "-r", "-q", "--cached", "--", &path]).map(drop)
+    }
 }
 
 /// Pulls the branch's upstream into it, then pushes it there, as the
@@ -802,6 +837,31 @@ mod tests {
             pairs(&diff_rows("a\nb\nc\n", "a\n")),
             [(Some(0), Some(0), false), (Some(1), None, true), (Some(2), None, true)]
         );
+    }
+
+    #[test]
+    fn files_and_hunks_are_staged_and_unstaged() {
+        let dir = scratch("unstage");
+        git(&dir, &["init", "-q"]);
+        write(&dir, "f.txt", "a\nb\nc\nd\n");
+        // Before the first commit, unstaging takes a file out of the index.
+        stage(&dir, Some(Path::new("f.txt"))).unwrap();
+        assert_eq!(get(&status(&dir).unwrap(), "f.txt").staged, Some(Change::Added));
+        unstage(&dir, None).unwrap();
+        assert_eq!(get(&status(&dir).unwrap(), "f.txt").unstaged, Some(Change::Untracked));
+        stage(&dir, None).unwrap();
+        git(&dir, &["commit", "-qm", "one"]);
+
+        // Both hunks staged, then the second one (index line 3) unstaged.
+        let working = "a\nB\nc\nD\n";
+        write(&dir, "f.txt", working);
+        stage(&dir, Some(Path::new("f.txt"))).unwrap();
+        unstage_lines(&dir, Path::new("f.txt"), 3..4).unwrap();
+        let index = String::from_utf8(index_bytes(&dir, Path::new("f.txt")).unwrap()).unwrap();
+        assert_eq!(index, "a\nB\nc\nd\n");
+        unstage(&dir, Some(Path::new("f.txt"))).unwrap();
+        let f = get(&status(&dir).unwrap(), "f.txt").clone();
+        assert_eq!((f.staged, f.unstaged), (None, Some(Change::Modified)));
     }
 
     #[test]

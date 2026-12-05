@@ -39,6 +39,11 @@ pub struct DiffView {
     rows: Vec<DiffRow>,
     /// The same rows side by side.
     split: Vec<SplitRow>,
+    /// The new side's text, for staging from it.
+    new_text: String,
+    /// Each change: the row it starts on, inline and side by side, and the
+    /// new side's lines it spans (an empty range where lines were removed).
+    blocks: Vec<(usize, usize, std::ops::Range<usize>)>,
     /// The view's width at the last paint: it picks the layout.
     width: Rc<Cell<f32>>,
     /// Why there is nothing to show (outside a repo).
@@ -68,6 +73,8 @@ impl DiffView {
             new: Vec::new(),
             rows: Vec::new(),
             split: Vec::new(),
+            new_text: String::new(),
+            blocks: Vec::new(),
             width: Rc::default(),
             note: None,
             scroll: ScrollArea::new(20.),
@@ -127,6 +134,8 @@ impl DiffView {
             this.update(cx, |this, cx| {
                 this.rows = core_git::diff_rows(&old, &new);
                 this.split = core_git::split_rows(&this.rows);
+                this.blocks = blocks(&this.rows, &this.split, new.lines().count());
+                this.new_text = new.clone();
                 let lines = |t: &str| t.lines().map(|l| SharedString::from(l.to_string())).collect();
                 (this.old, this.new) = (lines(&old), lines(&new));
                 this.note = None;
@@ -137,6 +146,20 @@ impl DiffView {
         .detach();
     }
 
+    /// Stages (or, in a staged diff, unstages) the change `block`.
+    fn stage_block(&mut self, block: usize, cx: &mut Context<Self>) {
+        let (Some((repo, rel)), Some((_, _, lines))) = (self.repo_file(cx), self.blocks.get(block).cloned()) else {
+            return;
+        };
+        let (of, text) = (self.of.clone(), self.new_text.clone());
+        let Some(git) = Git::global(cx) else { return };
+        git.update(cx, |git, cx| match of {
+            DiffOf::Unstaged => git.act(&repo, "Staging", move |r| core_git::stage_lines(r, &rel, &text, lines), cx),
+            DiffOf::Staged => git.act(&repo, "Unstaging", move |r| core_git::unstage_lines(r, &rel, lines), cx),
+            DiffOf::Commit(_) => {}
+        });
+    }
+
     fn what(&self) -> String {
         match &self.of {
             DiffOf::Unstaged => "Changes not staged: the index against the working copy".into(),
@@ -144,6 +167,39 @@ impl DiffView {
             DiffOf::Commit(sha) => format!("Commit {}: its parent against it", &sha[..sha.len().min(7)]),
         }
     }
+}
+
+/// Where each change starts, inline and side by side, and the new side's
+/// lines it spans; `new_count`: the new side's line count.
+fn blocks(rows: &[DiffRow], split: &[SplitRow], new_count: usize) -> Vec<(usize, usize, std::ops::Range<usize>)> {
+    let mut starts =
+        split.iter().enumerate().filter(|(k, r)| r.changed && (*k == 0 || !split[k - 1].changed)).map(|(k, _)| k);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if matches!(rows[i], DiffRow::Same { .. }) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut added = Vec::new();
+        while let Some(row) = rows.get(i).filter(|r| !matches!(r, DiffRow::Same { .. })) {
+            if let DiffRow::Added { new } = row {
+                added.push(*new);
+            }
+            i += 1;
+        }
+        let at = match rows.get(i) {
+            Some(DiffRow::Same { new, .. }) => *new,
+            _ => new_count,
+        };
+        let lines = match (added.first(), added.last()) {
+            (Some(a), Some(z)) => *a..z + 1,
+            _ => at..at,
+        };
+        out.push((start, starts.next().unwrap_or(start), lines));
+    }
+    out
 }
 
 impl Render for DiffView {
@@ -183,6 +239,36 @@ impl Render for DiffView {
                 .overflow_hidden()
         };
         let line = |lines: &[SharedString], n: Option<usize>| n.and_then(|n| lines.get(n).cloned());
+        // A change's first row carries its Stage (or Unstage) button.
+        let label = match self.of {
+            DiffOf::Unstaged => Some("Stage"),
+            DiffOf::Staged => Some("Unstage"),
+            DiffOf::Commit(_) => None,
+        };
+        let starts: std::collections::HashMap<usize, usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(b, (inline, side, _))| (if split { *side } else { *inline }, b))
+            .collect();
+        let button = |i: usize, cx: &mut Context<Self>| {
+            let (label, block) = (label?, *starts.get(&i)?);
+            Some(
+                div()
+                    .id(("diff-stage", block))
+                    .absolute()
+                    .right(px(space::S8))
+                    .px(px(space::S6))
+                    .rounded(px(t.style.small_radius))
+                    .bg(t.card)
+                    .hover(|d| d.bg(t.card_hover))
+                    .cursor_pointer()
+                    .font_family(t.style.font_ui)
+                    .text_size(px(fonts::CAPTION))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.stage_block(block, cx))),
+            )
+        };
 
         // Only the rows in view, placed at their height in the whole.
         let first = (self.scroll.scroll.offset() / line_h).floor().max(0.) as usize;
@@ -207,6 +293,7 @@ impl Render for DiffView {
                     .child(half(r.old, &self.old, removed_bg, r.changed))
                     .child(div().w(px(1.)).h_full().flex_none().bg(t.hairline))
                     .child(half(r.new, &self.new, added_bg, r.changed))
+                    .children(button(i, cx))
             });
             (self.split.len(), rows.collect())
         } else {
@@ -222,6 +309,7 @@ impl Render for DiffView {
                     .child(number(new))
                     .child(sign(mark))
                     .children(text)
+                    .children(button(i, cx))
             });
             (self.rows.len(), rows.collect())
         };

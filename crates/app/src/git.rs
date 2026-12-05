@@ -184,6 +184,10 @@ pub struct Git {
     /// The repo the project is in first, then those below it.
     pub repos: Vec<Repo>,
     watch: Option<Watch>,
+    /// What runs in a repo now ("Pushing"), and the last error there, by
+    /// repo; kept across reads.
+    pub busy: HashMap<PathBuf, &'static str>,
+    pub errors: HashMap<PathBuf, String>,
     /// A read is under way; `again`: something changed meanwhile.
     reading: bool,
     again: bool,
@@ -196,7 +200,15 @@ impl Global for GitGlobal {}
 impl Git {
     fn install(root: PathBuf, cx: &mut App) -> Entity<Git> {
         let git = cx.new(|cx| {
-            let mut git = Self { root, repos: Vec::new(), watch: None, reading: false, again: false };
+            let mut git = Self {
+                root,
+                repos: Vec::new(),
+                watch: None,
+                busy: HashMap::new(),
+                errors: HashMap::new(),
+                reading: false,
+                again: false,
+            };
             // The project folder too, for a repo made in it (`git init`).
             let watch = crate::watch::watch(
                 cx,
@@ -235,6 +247,35 @@ impl Git {
         }
         let shown = crate::editor::active(cx).map(|e| e.read(cx).buffer().read(cx).path.clone());
         shown.and_then(|p| self.repo_of(&p)).or(self.repos.first())
+    }
+
+    /// Runs `op` on the repo at `repo` off the UI thread, `doing` saying what
+    /// for the Source Control tab; then reads the repos again. Its error, if
+    /// any, stays shown until the next action there.
+    pub fn act(
+        &mut self,
+        repo: &Path,
+        doing: &'static str,
+        op: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = repo.to_path_buf();
+        self.errors.remove(&repo);
+        self.busy.insert(repo.clone(), doing);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let at = repo.clone();
+            let done = cx.background_executor().spawn(async move { op(&at) }).await;
+            this.update(cx, |git, cx| {
+                git.busy.remove(&repo);
+                if let Err(e) = done {
+                    git.errors.insert(repo, e);
+                }
+                git.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Pulls then pushes the repo shown, off the UI thread; its status item

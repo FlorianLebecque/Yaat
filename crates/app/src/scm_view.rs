@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Hsla, ScrollEvent, SharedString, Window, div, prelude::*, px};
-use yaat_core::git::{Change, FileStatus};
+use gpui::{App, Context, Div, Hsla, ScrollEvent, SharedString, Stateful, Window, div, prelude::*, px};
+use yaat_core::git::{self as core_git, Change, FileStatus};
 use yaat_ui::{
     Theme,
     components::{ScrollArea, line},
@@ -67,6 +67,28 @@ impl ScmView {
     }
 }
 
+/// Runs a git action on `repo` through the repo model.
+fn act(repo: &Path, doing: &'static str, op: impl FnOnce(&Path) -> Result<(), String> + Send + 'static, cx: &mut App) {
+    if let Some(git) = Git::global(cx) {
+        git.update(cx, |git, cx| git.act(repo, doing, op, cx));
+    }
+}
+
+/// A small text button in a row, shown while the pointer is over the row
+/// (`group`); its click is its own, not the row's.
+fn row_button(t: &Theme, id: (&'static str, usize), group: &SharedString, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(space::S6))
+        .rounded(px(t.style.small_radius))
+        .text_color(t.text_muted)
+        .cursor_pointer()
+        .hover(|d| d.bg(t.card).text_color(t.text))
+        .opacity(0.)
+        .group_hover(group.clone(), |d| d.opacity(1.))
+        .child(label)
+}
+
 /// A change's letter and colour, as the file tree tints it.
 fn badge(t: &Theme, change: Change) -> (&'static str, Hsla) {
     match change {
@@ -115,10 +137,11 @@ impl Render for ScmView {
                 .px(px(metrics::GAP))
                 .flex()
                 .items_center()
+                .gap(px(space::S6))
                 .text_size(px(fonts::CAPTION))
                 .text_color(t.text_muted)
                 .font_family(t.style.font_label)
-                .child(t.style.label(&text).into_owned())
+                .child(div().flex_1().child(t.style.label(&text).into_owned()))
         };
         let mut n = 0usize;
         for repo in repos {
@@ -137,23 +160,71 @@ impl Render for ScmView {
                     .gap(px(space::S8))
                     .child(div().text_color(t.text).child(name))
                     .child(div().text_color(t.text_faint).child(branch))
+                    .children(
+                        git.and_then(|g| g.busy.get(&repo.root))
+                            .map(|doing| div().text_color(t.text_faint).child(format!("{doing}…"))),
+                    )
                     .into_any_element(),
             );
+            if let Some(e) = git.and_then(|g| g.errors.get(&repo.root)) {
+                rows.push(
+                    div()
+                        .mx(px(metrics::GAP))
+                        .my(px(space::S4))
+                        .text_size(px(fonts::CAPTION))
+                        .text_color(t.ansi[1])
+                        .whitespace_normal()
+                        .child(e.clone())
+                        .into_any_element(),
+                );
+            }
             for group in [Group::Conflicted, Group::Staged, Group::Changes] {
                 let files = files(repo, group);
                 if files.is_empty() {
                     continue;
                 }
-                rows.push(caption(format!("{} {}", group.title(), files.len())).into_any_element());
+                n += 1;
+                let all: SharedString = format!("scm-group-{n}").into();
+                let root = repo.root.clone();
+                let header = caption(format!("{} {}", group.title(), files.len())).group(all.clone());
+                let header = match group {
+                    Group::Changes => header.child(
+                        row_button(&t, ("scm-stage-all", n), &all, "Stage All")
+                            .on_click(move |_, _, cx| act(&root, "Staging", |r| core_git::stage(r, None), cx)),
+                    ),
+                    Group::Staged => header.child(
+                        row_button(&t, ("scm-unstage-all", n), &all, "Unstage All")
+                            .on_click(move |_, _, cx| act(&root, "Unstaging", |r| core_git::unstage(r, None), cx)),
+                    ),
+                    Group::Conflicted => header,
+                };
+                rows.push(header.into_any_element());
                 for (f, change) in files {
                     let (letter, color) = badge(&t, change);
                     let file = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let dir = f.path.parent().map(|d| d.display().to_string()).unwrap_or_default();
                     let open = std::cell::Cell::new(Some(opens(&project, repo, f, group, change)));
                     n += 1;
+                    let hover: SharedString = format!("scm-row-{n}").into();
+                    let (root, path) = (repo.root.clone(), f.path.clone());
+                    // Staged: back out; otherwise (changed, or resolved): in.
+                    let button = if group == Group::Staged {
+                        row_button(&t, ("scm-unstage", n), &hover, "−").on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let path = path.clone();
+                            act(&root, "Unstaging", move |r| core_git::unstage(r, Some(&path)), cx);
+                        })
+                    } else {
+                        row_button(&t, ("scm-stage", n), &hover, "+").on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let path = path.clone();
+                            act(&root, "Staging", move |r| core_git::stage(r, Some(&path)), cx);
+                        })
+                    };
                     rows.push(
                         div()
                             .id(("scm-file", n))
+                            .group(hover.clone())
                             .h(px(row_h))
                             .mx(px(t.style.row_inset))
                             .px(px(metrics::GAP - t.style.row_inset))
@@ -165,6 +236,7 @@ impl Render for ScmView {
                             .hover(|d| d.bg(t.card_hover))
                             .child(line(SharedString::from(file)).text_color(t.text))
                             .child(line(SharedString::from(dir)).flex_1().min_w_0().text_color(t.text_faint))
+                            .child(button)
                             .child(div().w(px(space::S16)).flex_none().text_color(color).child(letter))
                             .on_click(move |_, window, cx| {
                                 if let Some(open) = open.take() {
