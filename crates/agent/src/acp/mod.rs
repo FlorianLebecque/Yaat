@@ -23,7 +23,7 @@ use anyhow::{Context as _, anyhow};
 use async_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 
-use crate::{AgentEvent, AgentSession, Attachment, PermissionDecision, SessionInfo};
+use crate::{AgentEvent, AgentSession, Attachment, FileEdit, PermissionDecision, SessionInfo};
 
 /// How to start an ACP agent session.
 #[derive(Debug, Clone)]
@@ -71,6 +71,19 @@ struct State {
     /// Permission requests waiting for the user: the agent's request id and
     /// the options to answer with.
     permissions: HashMap<String, (Value, protocol::PermissionOptions)>,
+    /// Reads and writes under way, by tool call: the agent writes files
+    /// itself, so Yaat works out what each write changed.
+    files: HashMap<String, FileCall>,
+    /// Each file as the agent last read or wrote it.
+    seen: HashMap<PathBuf, String>,
+}
+
+struct FileCall {
+    name: String,
+    input: Value,
+    path: PathBuf,
+    /// The file when the call started; `None` when it was not there.
+    snapshot: Option<String>,
 }
 
 struct Inner {
@@ -220,8 +233,37 @@ impl AcpSession {
                     .mapper
                     .update(&m["params"]["update"]);
                 for e in events {
-                    if let AgentEvent::ContextUsage { .. } = e {
-                        self.inner.state.lock().unwrap().context = Some(e.clone());
+                    match &e {
+                        AgentEvent::ContextUsage { .. } => self.inner.state.lock().unwrap().context = Some(e.clone()),
+                        AgentEvent::ToolCall { id, name, input, .. } if matches!(name.as_str(), "Read" | "Edit" | "Write") => {
+                            if let Some(path) = input["file_path"].as_str() {
+                                let path = self.inner.cwd.join(path);
+                                let snapshot = std::fs::read_to_string(&path).ok();
+                                let call = FileCall { name: name.clone(), input: input.clone(), path, snapshot };
+                                self.inner.state.lock().unwrap().files.insert(id.clone(), call);
+                            }
+                        }
+                        AgentEvent::ToolResult { tool_use_id, is_error: false, .. } => {
+                            let call = self.inner.state.lock().unwrap().files.remove(tool_use_id);
+                            if let Some(c) = call
+                                && let Ok(after) = std::fs::read_to_string(&c.path)
+                            {
+                                let mut s = self.inner.state.lock().unwrap();
+                                let seen = s.seen.insert(c.path.clone(), after.clone());
+                                drop(s);
+                                if c.name != "Read"
+                                    && let Some(before) =
+                                        protocol::baseline(&c.name, &c.input, &after, c.snapshot.as_deref(), seen.as_deref())
+                                    && before.as_deref() != Some(after.as_str())
+                                {
+                                    self.emit(e.clone());
+                                    let edit = FileEdit { path: c.path, before, after, tool_use_id: Some(tool_use_id.clone()) };
+                                    self.emit(AgentEvent::FileEdited(edit));
+                                    continue;
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                     self.emit(e);
                 }
@@ -262,6 +304,7 @@ impl AcpSession {
         match kind {
             Pending::Prompt => {
                 self.cancel_permissions();
+                self.inner.state.lock().unwrap().files.clear();
                 let events = self
                     .inner
                     .state

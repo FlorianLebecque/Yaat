@@ -174,6 +174,38 @@ pub(crate) fn permission(request_id: String, p: &Value) -> (PermissionRequest, P
     (request, options)
 }
 
+/// A file's content before an `Edit` or `Write` the agent made itself, or
+/// `None` when it cannot be known for sure (`Some(None)`: it was created).
+/// `snapshot` is the file when the call started, which can already hold the
+/// write; `seen` the file as the agent last read or wrote it.
+pub(crate) fn baseline(
+    name: &str,
+    input: &Value,
+    after: &str,
+    snapshot: Option<&str>,
+    seen: Option<&str>,
+) -> Option<Option<String>> {
+    if snapshot != Some(after) {
+        return Some(snapshot.map(str::to_string));
+    }
+    if name == "Edit"
+        && let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str())
+        && !new.is_empty()
+    {
+        if input["replace_all"].as_bool() == Some(true) {
+            return Some(Some(after.replace(new, old)));
+        }
+        if after.matches(new).count() == 1 {
+            return Some(Some(after.replacen(new, old, 1)));
+        }
+    }
+    if let Some(seen) = seen.filter(|s| *s != after) {
+        return Some(Some(seen.to_string()));
+    }
+    // OpenCode overwrites only files it has read: an unread one is new.
+    (name == "Write" && seen.is_none()).then_some(None)
+}
+
 /// `filePath` → `file_path`, on the input's own keys.
 fn snake_keys(input: &Value) -> Value {
     let Some(o) = input.as_object() else {
@@ -472,6 +504,24 @@ mod tests {
         assert_eq!((r.tool_name.as_str(), &r.input, &r.always[..]), ("Bash", &json!({ "command": "ls -la /p" }), &["Bash".to_string()][..]));
         assert_eq!(r.tool_use_id.as_deref(), Some("call_7b"));
         assert_eq!(o, PermissionOptions { allow_once: Some("once".into()), allow_always: Some("always".into()), reject: Some("reject".into()) });
+    }
+
+    #[test]
+    fn the_content_before_an_edit() {
+        let edit = json!({ "old_string": "gamma", "new_string": "GAMMA" });
+        // Caught before the write; a file that was not there is created.
+        assert_eq!(baseline("Edit", &edit, "a\nGAMMA\n", Some("a\ngamma\n"), None), Some(Some("a\ngamma\n".into())));
+        assert_eq!(baseline("Write", &json!({}), "hi", None, None), Some(None));
+        // Caught after: the edit undone, when it can only be undone one way.
+        assert_eq!(baseline("Edit", &edit, "a\nGAMMA\n", Some("a\nGAMMA\n"), None), Some(Some("a\ngamma\n".into())));
+        let all = json!({ "old_string": "x", "new_string": "y", "replace_all": true });
+        assert_eq!(baseline("Edit", &all, "y y", Some("y y"), None), Some(Some("x x".into())));
+        let twice = "GAMMA GAMMA";
+        assert_eq!(baseline("Edit", &edit, twice, Some(twice), Some("gamma GAMMA")), Some(Some("gamma GAMMA".into())));
+        assert_eq!(baseline("Edit", &edit, twice, Some(twice), None), None);
+        // A Write over a file the agent read; over one it did not, it created it.
+        assert_eq!(baseline("Write", &json!({}), "new", Some("new"), Some("old")), Some(Some("old".into())));
+        assert_eq!(baseline("Write", &json!({}), "new", Some("new"), None), Some(None));
     }
 
     #[test]

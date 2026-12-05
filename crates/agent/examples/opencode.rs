@@ -60,7 +60,10 @@ fn main() -> anyhow::Result<()> {
                 };
                 session.respond_permission(&p.request_id, d)?;
             }
-            AgentEvent::FileEdited(f) => println!("✎ {}", f.path.display()),
+            AgentEvent::FileEdited(f) => match &f.before {
+                Some(before) => println!("✎ {} was {before:?}", f.path.display()),
+                None => println!("✎ {} created", f.path.display()),
+            },
             AgentEvent::TurnFinished(r) => {
                 println!("· turn {}", r.subtype);
                 finished += 1;
