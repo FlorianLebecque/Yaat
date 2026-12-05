@@ -218,7 +218,7 @@ impl Workspace {
                 .px(px(space::S10))
                 .flex()
                 .items_center()
-                .rounded(px((t.style.row_radius - 2.).max(0.)))
+                .rounded(px(t.style.inner_radius()))
                 .font_family(t.style.font_label)
                 .text_size(px(fonts::BODY))
                 .text_color(if open { t.text } else { t.text_muted })

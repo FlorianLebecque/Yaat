@@ -181,6 +181,18 @@ impl Style {
         self.row_h - self.row_inset
     }
 
+    /// A radius inside a row (a button, a chip, a pill): concentric with the
+    /// row, never sharper than `small_radius`.
+    pub fn inner_radius(&self) -> f32 {
+        (self.row_radius - self.row_inset).max(self.small_radius)
+    }
+
+    /// A row inside a raised surface (a menu's, a completion list's):
+    /// concentric with the surface.
+    pub fn raised_row_radius(&self) -> f32 {
+        (self.raised_radius - self.row_inset).max(0.)
+    }
+
     /// A style part way from `self` to `to`: sizes slide, switches flip halfway.
     pub fn mix(&self, to: &Self, t: f32) -> Self {
         let l = |a: f32, b: f32| a + (b - a) * t;

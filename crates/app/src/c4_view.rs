@@ -557,13 +557,12 @@ impl C4View {
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let pill_radius = (t.style.row_radius - t.style.row_inset).max(t.style.small_radius);
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
                 .px(px(space::S8))
                 .py(px(space::S2))
-                .rounded(px(pill_radius))
+                .rounded(px(t.style.inner_radius()))
                 .cursor_pointer()
                 .text_color(t.text_muted)
                 .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -600,7 +599,7 @@ impl C4View {
                         .id("c4-problems")
                         .px(px(space::S8))
                         .py(px(space::S2))
-                        .rounded(px(pill_radius))
+                        .rounded(px(t.style.inner_radius()))
                         .cursor_pointer()
                         .text_color(t.origin.agent)
                         .hover(|d| d.bg(t.card_hover))
@@ -651,7 +650,7 @@ impl C4View {
                     .px(px(space::S8))
                     .py(px(space::S6))
                     // Concentric with the popover.
-                    .rounded(px((t.style.raised_radius - t.style.row_inset).max(0.)))
+                    .rounded(px(t.style.raised_row_radius()))
                     .cursor_pointer()
                     .when(current, |d| d.bg(t.accent_fill))
                     .hover(|d| d.bg(t.card_hover))

@@ -221,7 +221,7 @@ impl SettingsView {
                 .id(label)
                 .px(px(space::S12))
                 .py(px(space::S4))
-                .rounded(px(pill_radius(&t)))
+                .rounded(px(t.style.inner_radius()))
                 .text_color(if on { t.text } else { t.text_muted })
                 .when(on, |d| d.bg(t.accent_fill_strong))
                 .when(!on, |d| {
@@ -265,7 +265,7 @@ impl SettingsView {
                             .id("edit-json")
                             .px(px(space::S10))
                             .py(px(space::S4))
-                            .rounded(px(pill_radius(&t)))
+                            .rounded(px(t.style.inner_radius()))
                             .cursor_pointer()
                             .text_color(t.text_muted)
                             .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -347,7 +347,7 @@ impl SettingsView {
                         .id(id(o))
                         .px(px(space::S10))
                         .py(px(space::S4))
-                        .rounded(px(pill_radius(&t)))
+                        .rounded(px(t.style.inner_radius()))
                         .text_size(px(fonts::SECONDARY))
                         .text_color(if on { tone } else { t.text_muted })
                         .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(t.card_hover)).on_click(write(Some(o.into()))))
@@ -380,7 +380,7 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(pill_radius(&t)))
+                        .rounded(px(t.style.inner_radius()))
                         .text_color(if live { t.text_muted } else { t.text_faint })
                         .when(live, |d| {
                             d.cursor_pointer()
@@ -407,7 +407,7 @@ impl SettingsView {
                             .relative()
                             .px(px(space::S6))
                             .py(px(space::S2))
-                            .rounded(px(pill_radius(&t)))
+                            .rounded(px(t.style.inner_radius()))
                             .border(px(t.style.border_width))
                             .border_color(if focused { t.accent_fill_strong } else { gpui::transparent_black() })
                             .child(editor)
@@ -519,9 +519,6 @@ fn placeholder_text(text: String, x: f32, y: f32, color: gpui::Hsla) -> gpui::Di
 
 /// A pill inside a row-inset track: concentric with the track, never sharper
 /// than a small element.
-fn pill_radius(t: &Theme) -> f32 {
-    (t.style.row_radius - t.style.row_inset).max(t.style.small_radius)
-}
 
 /// The field `ns.key` as registered.
 fn field(cx: &App, ns: &str, key: &str) -> Option<&'static Field> {

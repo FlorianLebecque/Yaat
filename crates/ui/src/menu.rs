@@ -508,7 +508,7 @@ impl MenuStack {
             .items_center()
             .gap(px(space::S24))
             // Concentric with the panel.
-            .rounded(px((t.style.raised_radius - t.style.row_inset).max(0.)))
+            .rounded(px(t.style.raised_row_radius()))
             .text_color(if row.enabled { t.text } else { t.text_faint })
             .when(lit, |d| d.bg(t.accent_fill))
             .when(chosen, |d| d.bg(t.accent_fill_strong))

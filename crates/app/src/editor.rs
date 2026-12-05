@@ -2581,7 +2581,7 @@ impl Render for Editor {
                         .id(id)
                         .px(px(space::S10))
                         .py(px(space::S4))
-                        .rounded(px((t.style.row_radius - space::S2).max(t.style.small_radius)))
+                        .rounded(px(t.style.inner_radius()))
                         .cursor_pointer()
                         .bg(t.card)
                         .hover(|d| d.bg(t.card_hover))
