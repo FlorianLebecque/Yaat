@@ -423,18 +423,34 @@ pub fn pull(repo: &Path) -> Result<(), String> {
     run(repo, &["pull"]).map(drop)
 }
 
-/// Repo-local config keys that make a fetch start a program (or pull in
-/// config that might): an automatic fetch skips a repo that sets any.
-const FETCH_PROGRAMS: &str = r"^(core\.sshcommand|core\.gitproxy|credential\..*|remote\..*\.(uploadpack|receivepack|vcs)|include\..*|includeif\..*|protocol\..*)$";
+/// Repo-local config keys a fetch nobody asked for accepts: what a clone,
+/// a branch, user settings and line endings set. Any other key (an ssh
+/// command, an askpass, a credential helper, `url.*.insteadOf`, includes,
+/// submodules, protocols, hooks…) might start a program, so a repo that
+/// sets one is not fetched by itself.
+const UNASKED_FETCH_KEYS: &str = r"(?i)^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol|symlinks|safecrlf|quotepath|longpaths)|remote\..+\.(url|pushurl|fetch|push|tagopt|prune|mirror|skipdefaultupdate)|branch\..+\.(remote|merge|rebase|pushremote|description)|user\.(name|email|signingkey)|pull\.(rebase|ff)|push\.(default|autosetupremote|followtags)|init\.defaultbranch|extensions\.(objectformat|worktreeconfig)|commit\.gpgsign|tag\.gpgsign|gpg\.format|fetch\.prune|color\..+)$";
 
-/// A fetch nobody asked for (auto-fetch): as [`fetch`], with hooks off,
-/// and refused for a repo whose own config names a program to run.
+/// A fetch nobody asked for (auto-fetch): as [`fetch`], but only for a
+/// repo whose local config holds nothing but [`UNASKED_FETCH_KEYS`], with
+/// hooks, submodules, auto gc and maintenance off.
 pub fn fetch_unasked(repo: &Path) -> Result<(), String> {
-    if let Ok(keys) = run(repo, &["config", "--local", "--name-only", "--get-regexp", FETCH_PROGRAMS]) {
-        let keys = String::from_utf8_lossy(&keys).trim().replace('\n', ", ");
-        return Err(format!("not fetched by itself: its config sets {keys}"));
+    let keys = run(repo, &["config", "--local", "--list", "--name-only"])?;
+    let allowed = regex::Regex::new(UNASKED_FETCH_KEYS).expect("a valid pattern");
+    let other: Vec<String> =
+        String::from_utf8_lossy(&keys).lines().filter(|k| !allowed.is_match(k)).map(str::to_string).collect();
+    if !other.is_empty() {
+        return Err(format!("not fetched by itself: its config sets {}", other.join(", ")));
     }
-    run(repo, &["-c", "core.hooksPath=/dev/null", "fetch", "--all", "--prune"]).map(drop)
+    let off = [
+        "core.hooksPath=/dev/null",
+        "fetch.recurseSubmodules=false",
+        "submodule.recurse=false",
+        "gc.auto=0",
+        "maintenance.auto=false",
+    ];
+    let mut args: Vec<&str> = off.iter().flat_map(|c| ["-c", c]).collect();
+    args.extend(["fetch", "--all", "--prune"]);
+    run(repo, &args).map(drop)
 }
 
 /// Fetches from every remote, pruning branches gone there.
@@ -1476,6 +1492,13 @@ mod tests {
         git(&r, &["config", "core.sshCommand", "touch pwned; ssh"]);
         assert!(fetch_unasked(&r).unwrap_err().contains("core.sshcommand"));
         git(&r, &["config", "--unset", "core.sshCommand"]);
+        // Not on the list, so refused too: what a denylist would miss.
+        for (k, v) in [("core.askPass", "touch pwned"), ("url.ext::x.insteadOf", "/up")] {
+            git(&r, &["config", k, v]);
+            assert!(fetch_unasked(&r).is_err(), "{k}");
+            git(&r, &["config", "--unset", k]);
+        }
+        fetch_unasked(&r).unwrap();
         // The first commit undone leaves none.
         let solo = scratch("commit-solo");
         git(&solo, &["init", "-q"]);
