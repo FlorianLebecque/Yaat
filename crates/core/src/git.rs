@@ -434,10 +434,16 @@ const UNASKED_FETCH_KEYS: &str = r"(?i)^(core\.(repositoryformatversion|filemode
 /// repo whose local config holds nothing but [`UNASKED_FETCH_KEYS`], with
 /// hooks, submodules, auto gc and maintenance off.
 pub fn fetch_unasked(repo: &Path) -> Result<(), String> {
-    let keys = run(repo, &["config", "--local", "--list", "--name-only"])?;
+    // Every key the repo itself sets: its config and, with
+    // `extensions.worktreeConfig`, each working tree's own.
+    let keys = run(repo, &["config", "--list", "--name-only", "--show-scope"])?;
     let allowed = regex::Regex::new(UNASKED_FETCH_KEYS).expect("a valid pattern");
-    let other: Vec<String> =
-        String::from_utf8_lossy(&keys).lines().filter(|k| !allowed.is_match(k)).map(str::to_string).collect();
+    let other: Vec<String> = String::from_utf8_lossy(&keys)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(scope, k)| matches!(*scope, "local" | "worktree") && !allowed.is_match(k))
+        .map(|(_, k)| k.to_string())
+        .collect();
     if !other.is_empty() {
         return Err(format!("not fetched by itself: its config sets {}", other.join(", ")));
     }
@@ -1498,6 +1504,11 @@ mod tests {
             assert!(fetch_unasked(&r).is_err(), "{k}");
             git(&r, &["config", "--unset", k]);
         }
+        // A working tree's own config file counts as the repo's.
+        git(&r, &["config", "extensions.worktreeConfig", "true"]);
+        git(&r, &["config", "--worktree", "core.sshCommand", "touch pwned; ssh"]);
+        assert!(fetch_unasked(&r).unwrap_err().contains("core.sshcommand"));
+        git(&r, &["config", "--worktree", "--unset", "core.sshCommand"]);
         fetch_unasked(&r).unwrap();
         // The first commit undone leaves none.
         let solo = scratch("commit-solo");
