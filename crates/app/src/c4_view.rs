@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Instant, SystemTime},
 };
 
 use gpui::{
@@ -47,8 +47,6 @@ impl Module for C4Module {
     }
 }
 
-/// How often the workspace's sources are checked for changes.
-const POLL: Duration = Duration::from_millis(700);
 /// Below this zoom, descriptions are left out; below `TITLE_ZOOM`, all text.
 const DETAIL_ZOOM: f32 = 0.32;
 const TITLE_ZOOM: f32 = 0.12;
@@ -158,6 +156,9 @@ pub struct C4View {
     workspace: PathBuf,
     model: Option<Arc<Model>>,
     stamp: Stamp,
+    /// The folders a source could be in, watched for changes.
+    folders: Vec<PathBuf>,
+    watch: Option<crate::watch::Watch>,
     reloading: bool,
     /// Bumped by every reload: layouts of an older model are dropped.
     generation: u64,
@@ -204,6 +205,8 @@ impl C4View {
             workspace,
             model: None,
             stamp: Vec::new(),
+            folders: Vec::new(),
+            watch: None,
             reloading: false,
             generation: 0,
             current: None,
@@ -233,10 +236,14 @@ impl C4View {
         self.reloading = true;
         let dir = self.workspace.clone();
         cx.spawn(async move |this, cx| {
-            let (model, stamp) = cx.background_executor().spawn(async move { (yaat_c4::load(&dir), stamp_of(&dir)) }).await;
+            let (model, stamp, folders) = cx
+                .background_executor()
+                .spawn(async move { (yaat_c4::load(&dir), stamp_of(&dir), yaat_c4::folders(&dir)) })
+                .await;
             this.update(cx, |this, cx| {
                 this.reloading = false;
                 this.stamp = stamp;
+                this.set_folders(folders);
                 this.generation += 1;
                 this.cache.clear();
                 this.prefetching.clear();
@@ -264,27 +271,38 @@ impl C4View {
         .detach();
     }
 
-    /// Checks the sources every `POLL`; reloads when one changed, appeared
-    /// or went away, whoever wrote it.
+    /// Watches the folders sources live in; on a change there, reloads when
+    /// a source changed, appeared or went away, whoever wrote it.
     fn watch(&mut self, cx: &mut Context<Self>) {
+        let watch = crate::watch::watch(cx, |this: &mut Self, _| this.folders.clone(), |this, cx| this.check(cx));
+        self.watch = Some(watch);
+    }
+
+    /// Reads the sources' times (and the folders, a new one may hold the next
+    /// source) off the UI thread; reloads when a source changed.
+    fn check(&mut self, cx: &mut Context<Self>) {
+        let dir = self.workspace.clone();
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let Ok(dir) = this.read_with(cx, |this, _| this.workspace.clone()) else { return };
-                let stamp = cx.background_executor().spawn(async move { stamp_of(&dir) }).await;
-                let alive = this
-                    .update(cx, |this, cx| {
-                        if !this.reloading && this.stamp != stamp {
-                            this.reload(cx);
-                        }
-                    })
-                    .is_ok();
-                if !alive {
-                    return;
+            let (stamp, folders) =
+                cx.background_executor().spawn(async move { (stamp_of(&dir), yaat_c4::folders(&dir)) }).await;
+            this.update(cx, |this, cx| {
+                this.set_folders(folders);
+                if !this.reloading && this.stamp != stamp {
+                    this.reload(cx);
                 }
-            }
+            })
+            .ok();
         })
         .detach();
+    }
+
+    fn set_folders(&mut self, folders: Vec<PathBuf>) {
+        if self.folders != folders {
+            self.folders = folders;
+            if let Some(watch) = &self.watch {
+                watch.resync();
+            }
+        }
     }
 
     /// Shows view `id`: from the cache, else computed and laid out in the
@@ -1015,7 +1033,7 @@ mod tests {
         assert_eq!(initial_view(&model, &dir.join("b.c4")).as_deref(), Some("second"));
         assert_eq!(initial_view(&model, &dir.join("other.c4")).as_deref(), Some("index"));
         let before = stamp_of(&dir);
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(dir.join("b.c4"), "views { view second { include x } }\n").unwrap();
         assert_ne!(stamp_of(&dir), before, "a write changes the stamp");
         std::fs::remove_dir_all(&dir).unwrap();
