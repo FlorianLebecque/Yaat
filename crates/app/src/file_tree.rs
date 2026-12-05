@@ -57,6 +57,7 @@ use yaat_ui::{
     Theme,
     components::line,
     scroll::SmoothScroll,
+    scrollbar::ScrollBar,
     theme::{fonts, metrics, space},
 };
 
@@ -101,6 +102,7 @@ pub struct FileTreeView {
     /// The file shown in the last-used editor pane.
     selected: Option<PathBuf>,
     scroll: SmoothScroll,
+    bar: ScrollBar,
     /// The view's height at the last paint, for revealing rows.
     view_h: std::rc::Rc<std::cell::Cell<f32>>,
     theme: Theme,
@@ -137,6 +139,7 @@ impl FileTreeView {
             tree,
             selected: None,
             scroll: SmoothScroll::new(theme.style.row_h),
+            bar: ScrollBar::vertical(),
             view_h: Default::default(),
             theme,
             naming: None,
@@ -321,6 +324,9 @@ impl Render for FileTreeView {
             self.watch.resync();
         }
         self.update_bounds();
+        if self.bar.apply(&mut self.scroll) {
+            window.request_animation_frame();
+        }
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
                 self.scroll.finish();
@@ -451,6 +457,8 @@ impl Render for FileTreeView {
                     .size_full()
             })
             .font_family(t.style.font_ui)
+            // The rows' own height: the tree scrolls past its end, the bar does not.
+            .children(self.bar.render("file-tree-bar", &t, offset, self.view_h.get(), count as f32 * row_h + 2. * pad))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             // Below the rows: the project folder's menu (New File, …).
             .on_mouse_down(

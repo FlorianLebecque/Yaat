@@ -34,6 +34,7 @@ use yaat_ui::{
     Theme,
     motion::{self, Glide},
     scroll::SmoothScroll,
+    scrollbar::ScrollBar,
     theme::{Syntax, fonts, metrics, space},
 };
 
@@ -331,11 +332,6 @@ const CARET_ROOM: f32 = 4.;
 /// Room kept beside a caret scrolled into view sideways, in font sizes
 /// (about three characters).
 const SIDE_MARGIN: f32 = 2.;
-/// The sideways scrollbar: its height (what the pointer can grab), the
-/// thumb's inset in it, and the thumb's shortest length.
-const SCROLLBAR_H: f32 = 10.;
-const SCROLLBAR_INSET: f32 = 2.;
-const THUMB_MIN: f32 = 24.;
 /// Width of the beam caret, shared with the terminal so both draw the same.
 pub(crate) const CARET_W: f32 = 1.5;
 /// Height of a hunk bar's Keep/Revert buttons, sized to sit inside a text line.
@@ -593,8 +589,9 @@ pub struct Editor {
     remeasure: bool,
     /// A buffer offset to scroll into view sideways at the next render.
     reveal_x: Option<usize>,
-    /// The scrollbar's thumb is being dragged, held this far from its left end.
-    thumb_grab: Option<f32>,
+    /// The scroll bars (yaat_ui::scrollbar), down and sideways.
+    vbar: ScrollBar,
+    hbar: ScrollBar,
     /// Row height, from settings.
     line_h: f32,
     /// The file's language id, for per-language settings.
@@ -722,7 +719,8 @@ impl Editor {
             widest: 0.,
             remeasure: false,
             reveal_x: None,
-            thumb_grab: None,
+            vbar: ScrollBar::vertical(),
+            hbar: ScrollBar::horizontal(),
             line_h: EditorSettings::default().line_height,
             language: None,
             theme,
@@ -1766,44 +1764,7 @@ impl Editor {
         Some(gpui::deferred(gpui::anchored().position(h.at + point(px(0.), px(HOVER_GAP))).snap_to_window().child(card)).with_priority(1))
     }
 
-    /// The scrollbar's thumb length and how far it travels, while lines run
-    /// past the edge of a file.
-    fn thumb(&self) -> Option<(f32, f32)> {
-        let (text_w, max) = (self.text_w(), self.hscroll.max());
-        if self.mode != Mode::File || max <= 0. || text_w <= 0. {
-            return None;
-        }
-        let w = (text_w * text_w / (text_w + max)).max(THUMB_MIN).min(text_w);
-        Some((w, text_w - w))
-    }
-
-    /// Moves the dragged thumb's grab point to the pointer's `x` (window).
-    fn drag_thumb(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let (Some(grab), Some((_, travel))) = (self.thumb_grab, self.thumb()) else { return };
-        let left = (x - self.area.get().origin.x).as_f32() - self.gutter_w() - grab;
-        self.hscroll.jump_to(left / travel.max(1.) * self.hscroll.max());
-        cx.notify();
-    }
-
-    fn on_thumb_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((w, travel)) = self.thumb() else { return };
-        let x = (e.position.x - self.area.get().origin.x).as_f32() - self.gutter_w();
-        let left = self.hscroll.offset() / self.hscroll.max() * travel;
-        // On the thumb it drags from there; on the track it jumps under the pointer first.
-        self.thumb_grab = Some(if (left..left + w).contains(&x) { x - left } else { w / 2. });
-        self.drag_thumb(e.position.x, cx);
-        cx.stop_propagation();
-    }
-
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.thumb_grab.is_some() {
-            if e.pressed_button == Some(MouseButton::Left) {
-                self.drag_thumb(e.position.x, cx);
-            } else {
-                self.thumb_grab = None;
-            }
-            return;
-        }
         if !self.dragging || e.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
             if e.pressed_button.is_none() {
@@ -2022,6 +1983,10 @@ impl Render for Editor {
         let line_h = self.line_h;
         let empty_prompt = self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty());
         let unreadable: Option<SharedString> = self.unreadable(cx).map(|why| format!("{why} It is not shown, and Yaat will not save over it.").into());
+        // The scroll bars' drags and clicks, before the glides move.
+        if self.vbar.apply(&mut self.scroll) | self.hbar.apply(&mut self.hscroll) {
+            window.request_animation_frame();
+        }
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
                 self.scroll.finish();
@@ -2405,8 +2370,13 @@ impl Render for Editor {
             window.request_animation_frame();
         }
 
-        let thumb = self.thumb().map(|(w, travel)| (w, self.hscroll.offset() / self.hscroll.max() * travel));
-        let dragging_thumb = self.thumb_grab.is_some();
+        let view_h = self.area.get().size.height.as_f32();
+        // The text's own height: the file scrolls past its end, the bar does not.
+        let vbar = self.vbar.render("editor-vbar", &t, self.scroll.offset(), view_h, self.rows.len() as f32 * line_h + 2. * pad);
+        let text_w = self.text_w();
+        let hbar = (self.mode == Mode::File && text_w > 0.)
+            .then(|| self.hbar.render("editor-hbar", &t, self.hscroll.offset(), text_w, text_w + self.hscroll.max()))
+            .flatten();
         let in_review = !self.hunks.is_empty();
         let area = self.area.clone();
         let focus = self.focus.clone();
@@ -2470,8 +2440,8 @@ impl Render for Editor {
                             .child(div().flex_1().min_w_0().child(g.field.clone()))
                             .child(div().flex_none().text_color(t.text_faint).child("line:col"))
                     }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| (this.dragging, this.thumb_grab) = (false, None)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                     // Records where the lines area is, for hit tests.
                     .child(
                         canvas(
@@ -2576,28 +2546,9 @@ impl Render for Editor {
                                 .bg(t.accent)
                         }),
                     ))
-                    // The sideways scrollbar, over the bottom of the text.
-                    .children(thumb.map(|(w, left)| {
-                        div()
-                            .id("editor-hbar")
-                            .absolute()
-                            .left(gutter_w)
-                            .right(px(0.))
-                            .bottom(px(0.))
-                            .h(px(SCROLLBAR_H))
-                            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_thumb_down))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(SCROLLBAR_INSET))
-                                    .bottom(px(SCROLLBAR_INSET))
-                                    .left(px(left))
-                                    .w(px(w))
-                                    .rounded_full()
-                                    .bg(if dragging_thumb { t.text_muted.opacity(0.6) } else { t.text_faint.opacity(0.5) })
-                                    .hover(|d| d.bg(t.text_muted.opacity(0.6))),
-                            )
-                    })),
+                    // The scroll bars: down the right edge, and sideways under the text (past the gutter).
+                    .children(vbar)
+                    .children(hbar.map(|bar| div().absolute().left(gutter_w).right(px(0.)).top(px(0.)).bottom(px(0.)).child(bar))),
             )
             .when(in_review, |d| {
                 let button = |id: &'static str, label: &'static str| {

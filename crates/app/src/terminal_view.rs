@@ -23,6 +23,7 @@ use yaat_terminal::{
 use yaat_ui::{
     Theme,
     scroll::SmoothScroll,
+    scrollbar::ScrollBar,
     theme::metrics,
 };
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,7 @@ pub struct TerminalView {
     theme: Theme,
     /// Through history, in pixels from its top; the end is the live screen.
     scroll: SmoothScroll,
+    bar: ScrollBar,
     /// Keep the live screen in view as output arrives.
     follow: bool,
     /// Wheel movement not yet sent as arrow keys to a full-screen program.
@@ -170,6 +172,7 @@ impl TerminalView {
             focus: cx.focus_handle(),
             theme,
             scroll: SmoothScroll::new(18.),
+            bar: ScrollBar::vertical(),
             follow: true,
             wheel_rest: 0.,
             cell: gpui::size(px(FALLBACK_CELL_W), px(FALLBACK_CELL_H)),
@@ -379,6 +382,11 @@ impl Render for TerminalView {
         }
         let metrics = Rc::new(Metrics { font, font_size, cell });
 
+        // The scroll bar: off the end stops following the output, back at it follows again.
+        if self.bar.apply(&mut self.scroll) {
+            self.follow = self.scroll.target() >= self.end() - 0.5;
+            window.request_animation_frame();
+        }
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
                 self.scroll.finish();
@@ -403,6 +411,11 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .track_focus(&self.focus)
             .size_full()
+            .relative()
+            .children({
+                let view = self.area.get().size.height.as_f32();
+                self.bar.render("terminal-bar", &t, self.scroll.offset(), view, view + self.scroll.max())
+            })
             .p(px(metrics::GAP))
             .cursor_text()
             .on_key_down(cx.listener(Self::on_key_down))
