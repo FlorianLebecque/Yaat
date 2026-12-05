@@ -38,9 +38,9 @@ pub struct Hunk {
 }
 
 /// Non-equal regions of `old` → `new`, as (old bytes, new bytes, old lines, new lines).
-type Region = (Range<usize>, Range<usize>, Range<usize>, Range<usize>);
+pub(crate) type Region = (Range<usize>, Range<usize>, Range<usize>, Range<usize>);
 
-fn regions(old: &str, new: &str, equal: bool) -> Vec<Region> {
+pub(crate) fn regions(old: &str, new: &str, equal: bool) -> Vec<Region> {
     let os = line_starts(old);
     let ns = line_starts(new);
     TextDiff::from_lines(old, new)

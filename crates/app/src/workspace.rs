@@ -609,6 +609,10 @@ impl Workspace {
                 TabKind::Terminals => "terminals",
                 TabKind::Projects => "projects",
                 TabKind::Viewer { .. } => "viewer",
+                TabKind::GitDiff { .. } => "git_diff",
+                TabKind::SourceControl => "source_control",
+                TabKind::GitHistory(_) => "git_history",
+                TabKind::GitGraph(_) => "git_graph",
             };
             keys.set("tab.kind", kind);
             if let TabKind::Viewer { viewer, .. } = &l.tabs[&tab] {
@@ -933,6 +937,33 @@ impl Workspace {
                 self.subscriptions.insert(tab, sub);
                 Item::Terminals(view)
             }
+            TabKind::SourceControl => {
+                let workspace = cx.entity().downgrade();
+                let open: crate::scm_view::OpenBuffers = Rc::new(move |under, cx| {
+                    workspace
+                        .read_with(cx, |w, _| {
+                            w.buffers.iter().filter(|(p, _)| p.starts_with(under)).map(|(_, b)| b.clone()).collect()
+                        })
+                        .unwrap_or_default()
+                });
+                Item::Viewer(cx.new(|cx| crate::scm_view::ScmView::new(open, theme, cx)).into())
+            }
+            TabKind::GitGraph(path) => {
+                let path = self.root.join(path);
+                Item::Viewer(cx.new(|cx| crate::graph_view::GraphView::new(path, theme, cx)).into())
+            }
+            TabKind::GitHistory(path) => {
+                let path = self.root.join(path);
+                Item::Viewer(cx.new(|cx| crate::history_view::HistoryView::new(path, theme, cx)).into())
+            }
+            TabKind::GitDiff { path, of } => {
+                let workspace = cx.entity().downgrade();
+                let full = self.root.join(path);
+                let buffer: crate::diff_view::BufferFor =
+                    Rc::new(move |cx| workspace.update(cx, |this, cx| this.buffer_for(full.clone(), cx)).ok());
+                let path = self.root.join(path);
+                Item::Viewer(cx.new(|cx| crate::diff_view::DiffView::new(path, of.clone(), buffer, theme, cx)).into())
+            }
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
                 let (weak, full) = (workspace.clone(), self.root.join(path));
@@ -961,6 +992,19 @@ impl Workspace {
             }
         };
         self.items.insert(tab, item);
+    }
+
+    /// The project's folder.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Opens a tab of `kind`, or brings up the one there is, and focuses it.
+    pub(crate) fn open_kind(&mut self, kind: TabKind, cx: &mut Context<Self>) {
+        self.origin = Origin::User;
+        let tab = self.layout.open(kind);
+        self.focus_tab = Some(tab);
+        self.changed(cx);
     }
 
     /// Opens a file in its default viewer, else the text editor.
@@ -1100,7 +1144,13 @@ impl Workspace {
     /// An activity bar icon: shows its view's tab wherever it is; with none,
     /// adds it to the left dock, split below what the dock holds so both
     /// show. On the tab the left dock already shows, hides the dock.
-    fn show_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
+    /// Shows `kind`'s view, never hiding it (unlike its activity icon).
+    pub(crate) fn reveal_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
+        self.place_view(kind);
+        self.changed(cx);
+    }
+
+    pub(crate) fn show_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
         match self.layout.find_tab(&kind) {
             Some(tab) if self.shown_in_left_dock(tab) => self.layout.left.open = false,
             _ => {
@@ -1130,14 +1180,16 @@ impl Workspace {
 
     /// The strip of view icons at the window's left edge.
     fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Lucide `folder`, `bot`, `square-terminal` and `folder-git-2` (ISC).
+        // Lucide `folder`, `bot`, `square-terminal`, `git-branch` and `folder-git-2` (ISC).
         const FILES: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"#;
         const AGENTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
         const TERMINALS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>"#;
         const PROJECTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></svg>"#;
+        const GIT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>"#;
         let t = self.theme;
         let icons = [
             ("activity-files", FILES, TabKind::FileTree),
+            ("activity-git", GIT, TabKind::SourceControl),
             ("activity-agents", AGENTS, TabKind::Agents),
             ("activity-terminals", TERMINALS, TabKind::Terminals),
             ("activity-projects", PROJECTS, TabKind::Projects),
@@ -1406,7 +1458,7 @@ impl Workspace {
 
     /// The file or folder a command acts on, and whether it is a folder: the
     /// right-clicked tree entry, else the target tab's file.
-    fn target_path(&self) -> Option<(PathBuf, bool)> {
+    pub(crate) fn target_path(&self) -> Option<(PathBuf, bool)> {
         match &self.menus.target {
             Some(menus::MenuTarget::Entry { path, is_dir }) => return Some((path.clone(), *is_dir)),
             Some(menus::MenuTarget::Project { path, .. }) => return Some((path.clone(), true)),
@@ -1452,6 +1504,24 @@ impl Workspace {
             TabKind::Terminal => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Terminal".into()),
             TabKind::Terminals => "Terminals".into(),
             TabKind::Projects => "Projects".into(),
+            TabKind::SourceControl => "Source Control".into(),
+            TabKind::GitGraph(path) => match path.file_name() {
+                Some(name) => format!("{} (graph)", name.to_string_lossy()).into(),
+                None => "Commit Graph".into(),
+            },
+            TabKind::GitHistory(path) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                format!("{name} (history)").into()
+            }
+            TabKind::GitDiff { path, of } => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match of {
+                    crate::layout::DiffOf::Unstaged => format!("{name} (changes)"),
+                    crate::layout::DiffOf::Staged => format!("{name} (staged)"),
+                    crate::layout::DiffOf::Commit(sha) => format!("{name} ({})", &sha[..sha.len().min(7)]),
+                }
+                .into()
+            }
             // A viewer names its tab; until then, the file name.
             TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
                 path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()

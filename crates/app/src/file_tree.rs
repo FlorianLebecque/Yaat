@@ -13,7 +13,10 @@ use gpui::{
 use yaat_core::{project::ListOptions, tree::FileTree};
 use serde::{Deserialize, Serialize};
 
-use crate::registry::{self, Module, Registry};
+use crate::{
+    git::Tint,
+    registry::{self, Module, Registry},
+};
 
 /// `"file_tree"` settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -126,6 +129,10 @@ impl FileTreeView {
                 }
             },
         );
+        // Git's state of each file colours its name.
+        if let Some(git) = crate::git::Git::global(cx) {
+            cx.observe(&git, |_, _, cx| cx.notify()).detach();
+        }
         let mut view = Self {
             tree,
             selected: None,
@@ -333,6 +340,7 @@ impl Render for FileTreeView {
         let last = (first + visible).min(count);
         let left = metrics::GAP;
         let naming = self.naming.as_ref();
+        let git = crate::git::Git::global(cx);
 
         let row_shell = |id: ElementId, depth: usize| {
             let guides = (0..depth).map(|d| {
@@ -395,11 +403,18 @@ impl Render for FileTreeView {
             let selected = self.selected.as_ref() == Some(&row.entry.path);
             let renaming = naming.filter(|n| n.naming == Naming::Rename(row.entry.path.clone()));
             let (svg, color) = icons::for_entry(&row.entry.name, row.entry.is_dir, row.expanded, &t);
+            let tint = git.as_ref().and_then(|g| g.read(cx).tint(&row.entry.path)).map(|tint| match tint {
+                Tint::Ignored => t.text_faint,
+                Tint::Added => t.ansi[2],
+                Tint::Modified => t.ansi[3],
+                Tint::Conflicted => t.ansi[5],
+            });
             row_shell(ElementId::NamedInteger("tree-row".into(), ix as u64), row.depth)
                 .cursor_pointer()
                 .text_color(if row.entry.is_dir { t.text } else { t.text_muted })
                 .hover(|d| d.bg(t.card_hover))
                 .when(selected, |d| d.bg(t.accent_fill).text_color(t.text))
+                .when_some(tint, |d, c| d.text_color(c))
                 .child(chevron(match (row.entry.is_dir, row.expanded) {
                     (true, true) => "▾",
                     (true, false) => "▸",

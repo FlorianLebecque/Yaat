@@ -31,6 +31,26 @@ pub enum TabKind {
     /// A file in a viewer (Stele: project/yaat/architecture/viewer-tabs):
     /// the viewer's registered id, the path relative to the project root.
     Viewer { viewer: String, path: PathBuf },
+    /// A file's changes (Stele: project/scroll/architecture/git-integration),
+    /// the path relative to the project root.
+    GitDiff { path: PathBuf, of: DiffOf },
+    /// The project's repos: their changes, commits, branches.
+    SourceControl,
+    /// The commits that changed a file, relative to the project root.
+    GitHistory(PathBuf),
+    /// A repo's commit graph, its folder relative to the project root.
+    GitGraph(PathBuf),
+}
+
+/// Which changes of a file a diff tab shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiffOf {
+    /// Not staged: the index against the working text.
+    Unstaged,
+    /// Staged: HEAD against the index.
+    Staged,
+    /// What a commit did: its parent against it.
+    Commit(String),
 }
 
 impl TabKind {

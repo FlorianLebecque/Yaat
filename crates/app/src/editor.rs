@@ -25,7 +25,9 @@ use yaat_core::{
     buffer::Author,
     editing::{Delete, EditState, Motion, Selection},
     fresh::Fresh,
+    git::{self as core_git, Mark},
     review::Hunk,
+    text_file,
     syntax::{self, Block, Kind, Language, LineSpans},
 };
 use yaat_ui::{
@@ -41,6 +43,7 @@ use yaat_lsp::{Encoding, Position, Severity};
 
 use crate::{
     buffers::FileBuffer,
+    git::Git,
     lsp::Lsp,
     markdown::{self as md_view, Markdown},
     registry::{self, Module, Registry, StatusSide},
@@ -56,6 +59,15 @@ const HOVER_GAP: f32 = 14.;
 /// A problem's underline: its thickness, and how far above the row's bottom.
 const UNDERLINE_H: f32 = 1.5;
 const UNDERLINE_INSET: f32 = 2.;
+/// A git mark's bar width, and the height of the notch where lines were removed.
+const GIT_MARK_W: f32 = 3.;
+const GIT_NOTCH_H: f32 = 3.;
+/// How strongly a conflict's sides are tinted.
+const CONFLICT_TINT: f32 = 0.14;
+/// Spaces between a line's end and its blame.
+const BLAME_GAP: f32 = 4.;
+/// How wide a git mark takes clicks.
+const GIT_MARK_HIT: f32 = 10.;
 
 /// What the pointer rests on: the problems there and what the language
 /// server says of the word.
@@ -467,6 +479,26 @@ fn from_utf16(text: &str, units: usize) -> usize {
     text.len()
 }
 
+/// A line's git mark, at the gutter's left edge where review's bar sits:
+/// a bar for added (green) and changed (blue) lines, a red notch on the
+/// line's top or bottom edge where lines were removed.
+/// It opens the hunk inline on a click, over a wider strip than it shows.
+fn git_mark(t: &Theme, mark: Mark, line_h: f32) -> gpui::Div {
+    let bar = div().absolute().left(px(0.)).w(px(GIT_MARK_W));
+    let bar = match mark {
+        Mark::Added => bar.top(px(0.)).bottom(px(0.)).bg(t.ansi[2]),
+        Mark::Changed => bar.top(px(0.)).bottom(px(0.)).bg(t.ansi[4]),
+        Mark::DeletedAbove => bar.top(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.ansi[1]),
+        Mark::DeletedBelow => bar.bottom(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.ansi[1]),
+    };
+    div().absolute().left(px(0.)).top(px(0.)).bottom(px(0.)).w(px(GIT_MARK_HIT)).cursor_pointer().child(bar)
+}
+
+/// Now, in seconds since the epoch.
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
 /// One drawn row.
 enum Row {
     /// A line of the file, by index; `changed` when an agent hunk covers it.
@@ -477,6 +509,10 @@ enum Row {
     Removed(SharedString),
     /// The Keep / Revert bar above a hunk, by index into `hunks`.
     Bar(usize),
+    /// The Revert / Stage bar above the peeked git hunk.
+    GitBar,
+    /// The Accept bar above a merge conflict, by index into `conflicts`.
+    ConflictBar(usize),
 }
 
 pub struct Editor {
@@ -512,6 +548,26 @@ pub struct Editor {
     font_family: SharedString,
     font_size: f32,
     hunks: Vec<Hunk>,
+    /// The file as the index has it (what is staged), decoded as the buffer
+    /// is; None outside a repo or for a file git does not track. Gutter
+    /// marks show what is not staged yet, as VS Code's do.
+    base: Option<String>,
+    /// The repo holding the file, and the file's path from its top folder.
+    repo_file: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// `base` with the working text's line endings, its hunks against the
+    /// text, and the marks they give, by line.
+    base_text: String,
+    git_hunks: Vec<core_git::Hunk>,
+    git_marks: std::collections::BTreeMap<usize, Mark>,
+    /// The git hunk shown inline under its bar, by its first line.
+    peek: Option<usize>,
+    /// Conflicts a merge left in the text.
+    conflicts: Vec<core_git::Conflict>,
+    /// Who last changed each line at HEAD, the commit it was read at, and
+    /// each line's commit in the text as it is now (None: changed since).
+    blame: Option<core_git::Blame>,
+    blame_oid: Option<String>,
+    line_blame: Vec<Option<usize>>,
     /// Colored spans per line; empty until the background parse lands.
     spans: Vec<LineSpans>,
     /// Blocks of code by opening line, from the same parse as `spans`.
@@ -643,6 +699,16 @@ impl Editor {
             font_family: defaults.font(&theme).into(),
             font_size: defaults.font_size,
             hunks: Vec::new(),
+            base: None,
+            repo_file: None,
+            base_text: String::new(),
+            git_hunks: Vec::new(),
+            git_marks: Default::default(),
+            peek: None,
+            conflicts: Vec::new(),
+            blame: None,
+            blame_oid: None,
+            line_blame: Vec::new(),
             spans: Vec::new(),
             blocks: Vec::new(),
             block_anchors: Vec::new(),
@@ -668,10 +734,131 @@ impl Editor {
         if let Some(lsp) = Lsp::global(cx) {
             cx.observe(&lsp, |_, _, cx| cx.notify()).detach();
         }
+        // A commit, a checkout or a staging may change what HEAD holds.
+        if let Some(git) = Git::global(cx) {
+            cx.observe(&git, |this, _, cx| this.read_base(cx)).detach();
+        }
         editor.refresh(cx);
+        editor.read_base(cx);
         let me = cx.entity().downgrade();
         cx.default_global::<TextEdits>().0.push(me);
         editor
+    }
+
+    /// Reads the file as the index has it, off the UI thread; redraws its
+    /// marks if that changed. Nothing for a scratch buffer or outside a repo.
+    fn read_base(&mut self, cx: &mut Context<Self>) {
+        let file = self.buffer.read(cx);
+        if file.path.as_os_str().is_empty() {
+            return;
+        }
+        let (path, format) = (file.path.clone(), file.format);
+        let repo = Git::global(cx).and_then(|g| {
+            let r = g.read(cx).repo_of(&path)?;
+            Some((r.root.clone(), r.relative(&path)?, r.status.branch.oid.clone()))
+        });
+        let oid = repo.as_ref().and_then(|(_, _, oid)| oid.clone());
+        self.repo_file = repo.map(|(root, rel, _)| (root, rel));
+        // Blame again only when HEAD moved: edits are followed by mapping.
+        if oid != self.blame_oid {
+            self.blame_oid = oid.clone();
+            self.read_blame(cx);
+        }
+        let Some((repo, rel)) = self.repo_file.clone() else {
+            if self.base.take().is_some() {
+                self.refresh(cx);
+            }
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let bytes = cx.background_executor().spawn(async move { core_git::index_bytes(&repo, &rel) }).await;
+            let base = bytes.and_then(|b| text_file::decode_as(&b, format).ok()).map(|(text, _)| text);
+            this.update(cx, |this, cx| {
+                if this.base != base {
+                    this.base = base;
+                    this.refresh(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn read_blame(&mut self, cx: &mut Context<Self>) {
+        let Some((repo, rel)) = self.repo_file.clone().filter(|_| self.blame_oid.is_some()) else {
+            self.blame = None;
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let blame = cx.background_executor().spawn(async move { core_git::blame(&repo, &rel).ok() }).await;
+            this.update(cx, |this, cx| {
+                this.blame = blame;
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Who last changed the line holding the caret: Some(None) when it
+    /// changed since HEAD; None without a blame.
+    pub fn caret_blame(&self, cx: &App) -> Option<Option<&core_git::Commit>> {
+        let blame = self.blame.as_ref()?;
+        let line = self.buffer.read(cx).buffer.line_of(self.edit.primary().head);
+        Some(self.line_blame.get(line).copied().flatten().map(|i| &blame.commits[i]))
+    }
+
+    /// Opens the git hunk marked on `line` inline (the index's lines, Revert,
+    /// Stage), or closes it if open.
+    fn toggle_peek(&mut self, line: usize, mark: Mark, cx: &mut Context<Self>) {
+        let hit = |h: &&core_git::Hunk| {
+            let r = &h.current_lines;
+            r.contains(&line)
+                || (r.is_empty() && (r.start == line || (mark == Mark::DeletedBelow && r.start > line)))
+        };
+        let start = self.git_hunks.iter().find(hit).map(|h| h.current_lines.start);
+        self.peek = if self.peek == start { None } else { start };
+        self.refresh(cx);
+    }
+
+    fn peeked(&self) -> Option<&core_git::Hunk> {
+        self.git_hunks.iter().find(|h| Some(h.current_lines.start) == self.peek)
+    }
+
+    /// Puts the index's lines back over the peeked hunk, as one user edit.
+    fn revert_git(&mut self, cx: &mut Context<Self>) {
+        let Some(h) = self.peeked().cloned() else { return };
+        let old = self.base_text[h.head.clone()].to_string();
+        self.peek = None;
+        self.buffer.update(cx, |f, cx| {
+            if let Err(e) = f.buffer.edit(Author::User, [yaat_core::buffer::Change::new(h.current.clone(), old)]) {
+                eprintln!("yaat: revert failed: {e}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// Stages the peeked hunk, off the UI thread; the repo model's refresh
+    /// then takes its marks away.
+    fn stage_git(&mut self, cx: &mut Context<Self>) {
+        let (Some(h), Some((repo, rel))) = (self.peeked().cloned(), self.repo_file.clone()) else { return };
+        let text = self.text(cx);
+        self.peek = None;
+        cx.spawn(async move |_, cx| {
+            let staged =
+                cx.background_executor().spawn(async move { core_git::stage_lines(&repo, &rel, &text, h.current_lines) }).await;
+            if let Err(e) = staged {
+                eprintln!("yaat: cannot stage: {e}");
+                return;
+            }
+            cx.update(|cx| {
+                if let Some(git) = Git::global(cx) {
+                    git.update(cx, |g, cx| g.refresh(cx));
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Lines a page moves: what fits in the view, less one for context.
@@ -1041,6 +1228,15 @@ impl Editor {
         self.blocks_seen = history.len();
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
+        // Git marks, but not on an agent's change in review: review shows it.
+        let in_review: Vec<_> = hunks.iter().map(|h| h.current_lines.clone()).collect();
+        self.base_text = self.base.clone().map(|b| core_git::as_checked_out(b, &text)).unwrap_or_default();
+        self.git_hunks = if self.base.is_some() { core_git::hunks(&self.base_text, &text) } else { Vec::new() };
+        self.git_marks = core_git::marks(&self.git_hunks, &text, &in_review);
+        if self.peeked().is_none() {
+            self.peek = None;
+        }
+        self.line_blame = self.blame.as_ref().map(|b| b.map(&text)).unwrap_or_default();
 
         // A fold over an agent's change opens: the change is to be seen.
         let blocks = &self.blocks;
@@ -1068,6 +1264,26 @@ impl Editor {
             next_line = next_line.max(end);
         }
         rows.extend((next_line..lines.len()).filter(shown).map(|ix| line(ix, false)));
+        // Each conflict's Accept bar, above its first marker.
+        self.conflicts = if self.mode == Mode::File && text.contains("<<<<<<<") {
+            core_git::conflicts(&text)
+        } else {
+            Vec::new()
+        };
+        for (k, c) in self.conflicts.iter().enumerate().rev() {
+            if let Some(at) = rows.iter().position(|r| matches!(r, Row::Line { ix, .. } if *ix == c.start)) {
+                rows.insert(at, Row::ConflictBar(k));
+            }
+        }
+        // The peeked git hunk: its bar, then the index's lines, above its own.
+        if let Some(h) = self.peeked() {
+            let at = rows
+                .iter()
+                .position(|r| matches!(r, Row::Line { ix, .. } if *ix >= h.current_lines.start))
+                .unwrap_or(rows.len());
+            let old = self.base_text[h.head.clone()].lines().map(|l| Row::Removed(l.to_string().into()));
+            rows.splice(at..at, std::iter::once(Row::GitBar).chain(old));
+        }
         self.hunks = hunks;
         // Measured again from what the next frame draws.
         self.remeasure = true;
@@ -1675,6 +1891,109 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// The bar over a peeked git hunk: Revert, Stage, and what it changes.
+    fn render_git_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(space::S8))
+                .h(px(HUNK_BUTTON_H))
+                .flex()
+                .items_center()
+                .rounded(px(t.style.small_radius))
+                .cursor_pointer()
+                .bg(t.card)
+                .hover(|d| d.bg(t.card_hover))
+                .text_color(t.text)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
+        };
+        let (added, removed) = self.peeked().map_or((0, 0), |h| (h.current_lines.len(), h.head_lines.len()));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S6))
+            .font_family(t.style.font_ui)
+            .text_size(px(fonts::CAPTION))
+            .child(div().w(px(space::S4)).h(px(metrics::ICON)).rounded_full().bg(t.ansi[4]))
+            .child(button("git-revert", "Revert").on_click(cx.listener(|this, _, _, cx| this.revert_git(cx))))
+            .child(button("git-stage", "Stage").on_click(cx.listener(|this, _, _, cx| this.stage_git(cx))))
+            .child(button("git-close", "Close").on_click(cx.listener(|this, _, _, cx| {
+                this.peek = None;
+                this.refresh(cx);
+            })))
+            .child(div().whitespace_nowrap().text_color(t.text_muted).child(format!("Unstaged change  +{added} −{removed}")))
+    }
+}
+
+impl Editor {
+    /// A line's tint in a conflict: ours green, theirs blue, as VS Code
+    /// shows them; the markers and the base shaded.
+    fn conflict_tint(&self, line: usize) -> Option<Hsla> {
+        let t = &self.theme;
+        let c = self.conflicts.iter().find(|c| (c.start..=c.end).contains(&line))?;
+        Some(if c.current().contains(&line) {
+            Hsla { a: CONFLICT_TINT, ..t.ansi[2] }
+        } else if c.incoming().contains(&line) {
+            Hsla { a: CONFLICT_TINT, ..t.ansi[4] }
+        } else {
+            t.hairline
+        })
+    }
+
+    /// Keeps one side of conflict `k` (or both), as one step to undo.
+    fn accept(&mut self, k: usize, take: core_git::Take, cx: &mut Context<Self>) {
+        let Some(c) = self.conflicts.get(k).copied() else { return };
+        self.buffer.update(cx, |f, cx| {
+            let (range, kept) = core_git::resolve(&f.buffer.text(), &c, take);
+            if let Err(e) = f.buffer.edit(Author::User, [yaat_core::buffer::Change::new(range, kept)]) {
+                eprintln!("yaat: cannot resolve the conflict: {e}");
+            }
+            cx.notify();
+        });
+    }
+
+    /// The bar over a conflict: which side to keep.
+    fn render_conflict_bar(&self, k: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id((id, k))
+                .px(px(space::S8))
+                .h(px(HUNK_BUTTON_H))
+                .flex()
+                .items_center()
+                .rounded(px(t.style.small_radius))
+                .cursor_pointer()
+                .bg(t.card)
+                .hover(|d| d.bg(t.card_hover))
+                .text_color(t.text)
+                .font_family(t.style.font_label)
+                .child(t.style.label(label).into_owned())
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S6))
+            .font_family(t.style.font_ui)
+            .text_size(px(fonts::CAPTION))
+            .child(div().w(px(space::S4)).h(px(metrics::ICON)).rounded_full().bg(t.ansi[5]))
+            .child(button("accept-current", "Accept Current").on_click(
+                cx.listener(move |this, _, _, cx| this.accept(k, core_git::Take::Current, cx)),
+            ))
+            .child(button("accept-incoming", "Accept Incoming").on_click(
+                cx.listener(move |this, _, _, cx| this.accept(k, core_git::Take::Incoming, cx)),
+            ))
+            .child(
+                button("accept-both", "Accept Both")
+                    .on_click(cx.listener(move |this, _, _, cx| this.accept(k, core_git::Take::Both, cx))),
+            )
+            .child(div().whitespace_nowrap().text_color(t.text_muted).child("Merge conflict"))
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
@@ -1803,6 +2122,12 @@ impl Render for Editor {
         } else {
             Default::default()
         };
+        // Who last changed the caret's line, faint after its text.
+        let blame_line = (self.mode == Mode::File).then(|| b.line_of(self.edit.primary().head));
+        let blame_text = self.caret_blame(cx).map(|c| match c {
+            Some(c) => format!("{}, {} • {}", c.author, core_git::ago(c.time, now_secs()), c.summary),
+            None => "Not committed yet".to_string(),
+        });
         let band = (self.mode == Mode::File).then_some(settings.line_highlight).filter(|h| *h != LineHighlight::None);
         let mut band_ys: Vec<(usize, f32)> = if !carets.is_empty() {
             carets.iter().map(|g| ((g[1].target / line_h).round() as usize, g[1].value)).collect()
@@ -1953,6 +2278,16 @@ impl Render for Editor {
                         let past_w = self.font_size * 0.3;
                         // A line with problems: its number in the worst one's colour, each underlined.
                         let line_problems = problems.get(ix).filter(|_| whole);
+                        let git_mark = self.git_marks.get(ix).filter(|_| whole).map(|&m| {
+                            let line = *ix;
+                            git_mark(&t, m, line_h).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_peek(line, m, cx);
+                                }),
+                            )
+                        });
                         let opens_block = self.mode == Mode::File && whole && self.blocks.binary_search_by_key(&line_ix, |k| k.line).is_ok();
                         let is_folded = opens_block && self.folds.contains(&line_ix);
                         // A folded line ends in a pill that opens it.
@@ -2005,9 +2340,11 @@ impl Render for Editor {
                                 .bg(severity_color(&t, *s))
                         });
                         row.when(*changed, |d| d.bg(changed_bg).border_l_2().border_color(t.origin.agent))
+                            .when_some(self.conflict_tint(line_ix), |d, c| d.bg(c))
                             .child(
                                 gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }, caret_lines.contains(ix))
                                     .when_some(line_problems, |d, (worst, _)| d.text_color(severity_color(&t, *worst)))
+                                    .children(git_mark)
                                     .when(opens_block, |d| d.child(chevron(line_ix, is_folded))),
                             )
                             .child(scrolled(
@@ -2031,6 +2368,14 @@ impl Render for Editor {
                                     .children(guide_divs)
                                     .children(pill)
                                     .children(underlines)
+                                    .children(blame_text.clone().filter(|_| whole && blame_line == Some(line_ix)).map(|text| {
+                                        div()
+                                            .absolute()
+                                            .left(px(x(full.len()) + space_w * BLAME_GAP))
+                                            .text_color(t.text_faint)
+                                            .whitespace_nowrap()
+                                            .child(text)
+                                    }))
                                     .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
                             ))
                     }
@@ -2042,6 +2387,8 @@ impl Render for Editor {
                             div().relative().h_full().flex().items_center().text_color(t.text_faint).line_through().whitespace_nowrap().child(text.clone()),
                         )),
                     Row::Bar(hi) => row.child(div().w(gutter_w).flex_none()).child(self.render_bar(*hi, cx)),
+                    Row::GitBar => row.child(div().w(gutter_w).flex_none()).child(self.render_git_bar(cx)),
+                    Row::ConflictBar(k) => row.child(div().w(gutter_w).flex_none()).child(self.render_conflict_bar(*k, cx)),
                 }
             })
             .collect();

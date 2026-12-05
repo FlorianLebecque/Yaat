@@ -3,6 +3,7 @@
 pub mod buffer;
 pub mod editing;
 pub mod fresh;
+pub mod git;
 pub mod markdown;
 pub mod project;
 pub mod projects;
