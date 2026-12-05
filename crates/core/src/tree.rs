@@ -26,11 +26,13 @@ pub struct FileTree {
     children: HashMap<PathBuf, (Option<SystemTime>, Vec<Entry>)>,
     rows: Vec<Row>,
     options: ListOptions,
+    /// Counts rebuilds, so a watcher knows when [`Self::folders`] may have changed.
+    generation: u64,
 }
 
 impl FileTree {
     pub fn new(root: PathBuf) -> Self {
-        let mut tree = Self { root, expanded: BTreeSet::new(), children: HashMap::new(), rows: Vec::new(), options: ListOptions::default() };
+        let mut tree = Self { root, expanded: BTreeSet::new(), children: HashMap::new(), rows: Vec::new(), options: ListOptions::default(), generation: 0 };
         tree.rebuild();
         tree
     }
@@ -98,6 +100,16 @@ impl FileTree {
         self.rebuild();
     }
 
+    /// The folders read: the ones whose changes show in the rows.
+    pub fn folders(&self) -> impl Iterator<Item = &Path> {
+        self.children.keys().map(PathBuf::as_path)
+    }
+
+    /// Changes whenever the rows are rebuilt.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Re-reads the folders whose modified time changed since they were
     /// read (something was created, renamed or deleted in them, by Yaat or
     /// anything else). Returns whether any did.
@@ -116,6 +128,7 @@ impl FileTree {
         let root = self.root.clone();
         self.push_children(&root, 0, &mut rows);
         self.rows = rows;
+        self.generation += 1;
     }
 
     fn push_children(&mut self, dir: &Path, depth: usize, rows: &mut Vec<Row>) {

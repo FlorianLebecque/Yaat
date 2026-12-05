@@ -3,7 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use gpui::{
@@ -60,9 +60,6 @@ use yaat_ui::{
 const INDENT: f32 = 14.;
 /// A row's file or folder icon.
 const ICON: f32 = 14.;
-/// How often the folders shown are checked for changes on disk.
-// ponytail: polls folder times, an inotify watcher if trees get huge.
-const POLL: Duration = Duration::from_secs(1);
 
 pub enum FileTreeEvent {
     Open(PathBuf),
@@ -105,6 +102,10 @@ pub struct FileTreeView {
     view_h: std::rc::Rc<std::cell::Cell<f32>>,
     theme: Theme,
     naming: Option<NameField>,
+    /// The folders read are watched for changes on disk; `watched` is the
+    /// tree's generation they were last handed to the watch at.
+    watch: crate::watch::Watch,
+    watched: u64,
 }
 
 impl EventEmitter<FileTreeEvent> for FileTreeView {}
@@ -113,6 +114,18 @@ impl FileTreeView {
     pub fn new(root: PathBuf, expanded: &[PathBuf], theme: Theme, cx: &mut Context<Self>) -> Self {
         let mut tree = FileTree::new(root);
         tree.set_expanded(expanded.iter().map(PathBuf::as_path));
+        // Files made, renamed or deleted outside Yaat (a terminal, an agent,
+        // git) show as the system reports them.
+        let watch = crate::watch::watch(
+            cx,
+            |this: &mut Self, _| this.tree.folders().map(Path::to_path_buf).collect(),
+            |this, cx| {
+                if this.tree.refresh_changed() {
+                    this.update_bounds();
+                    cx.notify();
+                }
+            },
+        );
         let mut view = Self {
             tree,
             selected: None,
@@ -120,25 +133,10 @@ impl FileTreeView {
             view_h: Default::default(),
             theme,
             naming: None,
+            watch,
+            watched: 0,
         };
         view.update_bounds();
-        // Files made, renamed or deleted outside Yaat (a terminal, an agent,
-        // git) show without a manual refresh.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let alive = this.update(cx, |this, cx| {
-                    if this.tree.refresh_changed() {
-                        this.update_bounds();
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
         view
     }
 
@@ -311,6 +309,10 @@ impl Render for FileTreeView {
         self.theme = *cx.global::<Theme>();
         let settings: FileTreeSettings = registry::settings(cx, None);
         self.tree.set_options(ListOptions { show_hidden: settings.show_hidden, exclude: settings.exclude });
+        if self.watched != self.tree.generation() {
+            self.watched = self.tree.generation();
+            self.watch.resync();
+        }
         self.update_bounds();
         if self.scroll.tick(Instant::now()) {
             if cx.reduce_motion() {
