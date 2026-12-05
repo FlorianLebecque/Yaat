@@ -241,6 +241,41 @@ pub fn hunks(head: &str, current: &str) -> Vec<Hunk> {
         .collect()
 }
 
+/// A line's mark in the gutter, against HEAD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Added,
+    Changed,
+    /// Lines were removed just above this one; `DeletedBelow`, below (the end).
+    DeletedAbove,
+    DeletedBelow,
+}
+
+/// Each marked line of `current` (0-based), against `head`. Lines in
+/// `skip` (an agent's changes still in review) get none: review shows them.
+pub fn marks(head: &str, current: &str, skip: &[Range<usize>]) -> std::collections::BTreeMap<usize, Mark> {
+    let mut out = std::collections::BTreeMap::new();
+    let skipped = |l: usize| skip.iter().any(|r| r.contains(&l));
+    let last = current.split('\n').count().saturating_sub(1);
+    for h in hunks(head, current) {
+        if h.current_lines.is_empty() {
+            let at = h.current_lines.start;
+            let (line, mark) = if at > last || (at == last && current.ends_with('\n')) {
+                (last.saturating_sub(current.ends_with('\n') as usize), Mark::DeletedBelow)
+            } else {
+                (at, Mark::DeletedAbove)
+            };
+            if !skipped(at) {
+                out.entry(line).or_insert(mark);
+            }
+            continue;
+        }
+        let mark = if h.head_lines.is_empty() { Mark::Added } else { Mark::Changed };
+        out.extend(h.current_lines.filter(|&l| !skipped(l)).map(|l| (l, mark)));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,7 +345,7 @@ mod tests {
 
         let s = status(&dir).unwrap();
         assert!(s.branch.oid.is_some());
-        assert_eq!(tracked_dirs(&dir), [dir.clone()]);
+        assert_eq!(tracked_dirs(&dir), std::slice::from_ref(&dir));
         assert_eq!(git_dir(&dir).unwrap().canonicalize().unwrap(), dir.join(".git").canonicalize().unwrap());
         assert_eq!(get(&s, "kept.txt").staged, Some(Change::Modified));
         assert_eq!(get(&s, "kept.txt").unstaged, Some(Change::Modified));
@@ -376,6 +411,23 @@ mod tests {
         assert_eq!(&head[h[0].head.clone()], "b\r\n");
         assert!(hunks(&head, &head).is_empty());
         assert_eq!(head_bytes(&dir, Path::new("missing.txt")), None);
+    }
+
+    #[test]
+    fn marks_say_added_changed_and_where_lines_went() {
+        use Mark::*;
+        let head = "a\nb\nc\nd\n";
+        let m = |current: &str, skip: &[Range<usize>]| marks(head, current, skip).into_iter().collect::<Vec<_>>();
+        assert_eq!(m(head, &[]), []);
+        // b changed, d replaced by x; a line added; lines removed.
+        assert_eq!(m("a\nB\nc\nx\n", &[]), [(1, Changed), (3, Changed)]);
+        assert_eq!(m("a\nb\nnew\nc\nd\n", &[]), [(2, Added)]);
+        assert_eq!(m("b\nc\nd\n", &[]), [(0, DeletedAbove)]);
+        assert_eq!(m("a\nd\n", &[]), [(1, DeletedAbove)]);
+        // The last lines gone: marked below the new last line.
+        assert_eq!(m("a\nb\n", &[]), [(1, DeletedBelow)]);
+        // An agent's change in review shows no git mark.
+        assert_eq!(m("a\nb\nnew\nc\nd\n", std::slice::from_ref(&(2..3))), []);
     }
 
     #[test]

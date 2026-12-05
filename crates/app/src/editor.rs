@@ -25,7 +25,9 @@ use yaat_core::{
     buffer::Author,
     editing::{Delete, EditState, Motion, Selection},
     fresh::Fresh,
+    git::{self as core_git, Mark},
     review::Hunk,
+    text_file,
     syntax::{self, Block, Kind, Language, LineSpans},
 };
 use yaat_ui::{
@@ -41,6 +43,7 @@ use yaat_lsp::{Encoding, Position, Severity};
 
 use crate::{
     buffers::FileBuffer,
+    git::Git,
     lsp::Lsp,
     markdown::{self as md_view, Markdown},
     registry::{self, Module, Registry, StatusSide},
@@ -56,6 +59,9 @@ const HOVER_GAP: f32 = 14.;
 /// A problem's underline: its thickness, and how far above the row's bottom.
 const UNDERLINE_H: f32 = 1.5;
 const UNDERLINE_INSET: f32 = 2.;
+/// A git mark's bar width, and the height of the notch where lines were removed.
+const GIT_MARK_W: f32 = 3.;
+const GIT_NOTCH_H: f32 = 3.;
 
 /// What the pointer rests on: the problems there and what the language
 /// server says of the word.
@@ -467,6 +473,19 @@ fn from_utf16(text: &str, units: usize) -> usize {
     text.len()
 }
 
+/// A line's git mark, at the gutter's left edge where review's bar sits:
+/// a bar for added (green) and changed (blue) lines, a red notch on the
+/// line's top or bottom edge where lines were removed.
+fn git_mark(t: &Theme, mark: Mark, line_h: f32) -> gpui::Div {
+    let bar = div().absolute().left(px(0.)).w(px(GIT_MARK_W));
+    match mark {
+        Mark::Added => bar.top(px(0.)).bottom(px(0.)).bg(t.ansi[2]),
+        Mark::Changed => bar.top(px(0.)).bottom(px(0.)).bg(t.ansi[4]),
+        Mark::DeletedAbove => bar.top(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.ansi[1]),
+        Mark::DeletedBelow => bar.bottom(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.ansi[1]),
+    }
+}
+
 /// One drawn row.
 enum Row {
     /// A line of the file, by index; `changed` when an agent hunk covers it.
@@ -512,6 +531,11 @@ pub struct Editor {
     font_family: SharedString,
     font_size: f32,
     hunks: Vec<Hunk>,
+    /// The file as HEAD has it, decoded as the buffer is; None outside a
+    /// repo or when HEAD has no such file.
+    head: Option<String>,
+    /// Gutter marks against `head`, by line.
+    git_marks: std::collections::BTreeMap<usize, Mark>,
     /// Colored spans per line; empty until the background parse lands.
     spans: Vec<LineSpans>,
     /// Blocks of code by opening line, from the same parse as `spans`.
@@ -638,6 +662,8 @@ impl Editor {
             font_family: defaults.font(&theme).into(),
             font_size: defaults.font_size,
             hunks: Vec::new(),
+            head: None,
+            git_marks: Default::default(),
             spans: Vec::new(),
             blocks: Vec::new(),
             block_anchors: Vec::new(),
@@ -663,10 +689,46 @@ impl Editor {
         if let Some(lsp) = Lsp::global(cx) {
             cx.observe(&lsp, |_, _, cx| cx.notify()).detach();
         }
+        // A commit, a checkout or a staging may change what HEAD holds.
+        if let Some(git) = Git::global(cx) {
+            cx.observe(&git, |this, _, cx| this.read_head(cx)).detach();
+        }
         editor.refresh(cx);
+        editor.read_head(cx);
         let me = cx.entity().downgrade();
         cx.default_global::<TextEdits>().0.push(me);
         editor
+    }
+
+    /// Reads the file as HEAD has it, off the UI thread; redraws its marks
+    /// if that changed. Nothing for a scratch buffer or outside a repo.
+    fn read_head(&mut self, cx: &mut Context<Self>) {
+        let file = self.buffer.read(cx);
+        if file.path.as_os_str().is_empty() {
+            return;
+        }
+        // Repos are named by their real path.
+        let path = file.path.canonicalize().unwrap_or_else(|_| file.path.clone());
+        let format = file.format;
+        let repo = Git::global(cx).and_then(|g| g.read(cx).repo_of(&path).map(|r| r.root.clone()));
+        let Some((repo, rel)) = repo.and_then(|r| Some((r.clone(), path.strip_prefix(&r).ok()?.to_path_buf()))) else {
+            if self.head.take().is_some() {
+                self.refresh(cx);
+            }
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let bytes = cx.background_executor().spawn(async move { core_git::head_bytes(&repo, &rel) }).await;
+            let head = bytes.and_then(|b| text_file::decode_as(&b, format).ok()).map(|(text, _)| text);
+            this.update(cx, |this, cx| {
+                if this.head != head {
+                    this.head = head;
+                    this.refresh(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Lines a page moves: what fits in the view, less one for context.
@@ -1036,6 +1098,12 @@ impl Editor {
         self.blocks_seen = history.len();
         let mut hunks: Vec<Hunk> = b.sessions_in_review().flat_map(|s| b.hunks(s)).collect();
         hunks.sort_by_key(|h| (h.current_lines.start, h.session.clone()));
+        // Git marks, but not on an agent's change in review: review shows it.
+        let in_review: Vec<_> = hunks.iter().map(|h| h.current_lines.clone()).collect();
+        self.git_marks = match &self.head {
+            Some(head) => core_git::marks(&core_git::as_checked_out(head.clone(), &text), &text, &in_review),
+            None => Default::default(),
+        };
 
         // A fold over an agent's change opens: the change is to be seen.
         let blocks = &self.blocks;
@@ -1948,6 +2016,7 @@ impl Render for Editor {
                         let past_w = self.font_size * 0.3;
                         // A line with problems: its number in the worst one's colour, each underlined.
                         let line_problems = problems.get(ix).filter(|_| whole);
+                        let git_mark = self.git_marks.get(ix).filter(|_| whole).map(|m| git_mark(&t, *m, line_h));
                         let opens_block = self.mode == Mode::File && whole && self.blocks.binary_search_by_key(&line_ix, |k| k.line).is_ok();
                         let is_folded = opens_block && self.folds.contains(&line_ix);
                         // A folded line ends in a pill that opens it.
@@ -2003,6 +2072,7 @@ impl Render for Editor {
                             .child(
                                 gutter(if self.mode == Mode::File { format!("{}", ix + 1) } else { String::new() }, caret_lines.contains(ix))
                                     .when_some(line_problems, |d, (worst, _)| d.text_color(severity_color(&t, *worst)))
+                                    .children(git_mark)
                                     .when(opens_block, |d| d.child(chevron(line_ix, is_folded))),
                             )
                             .child(scrolled(
