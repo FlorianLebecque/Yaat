@@ -46,6 +46,8 @@ use crate::{
 use yaat_core::text_select::Break;
 use yaat_core::markdown::{self as md, Doc};
 
+mod model_picker;
+
 /// `"agent"` settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -580,6 +582,7 @@ pub struct AgentView {
     /// The effort levels the model takes, lowest first (OpenCode's differ by
     /// model; empty until known).
     efforts: Vec<String>,
+    model_menu: Option<model_picker::ModelMenu>,
     session: Option<Arc<dyn AgentSession>>,
     session_id: Option<String>,
     /// A stored session this tab reopened: the next prompt resumes it.
@@ -721,6 +724,7 @@ impl AgentView {
             backend: Backend::Claude,
             start_model: None,
             efforts: EFFORTS.iter().map(|e| e.to_string()).collect(),
+            model_menu: None,
             session: None,
             session_id: None,
             resume: None,
@@ -790,7 +794,7 @@ impl AgentView {
         cx.emit(AgentViewEvent::Session(key.clone()));
         let (backend, id) = Backend::from_key(&key);
         let id = id.to_string();
-        self.set_backend(backend);
+        self.set_backend(backend, cx);
         self.resume = Some(id.clone());
         // ponytail: OpenCode sessions reopen with no transcript and start afresh; session/load when #51 gets there.
         if backend != Backend::Claude {
@@ -848,11 +852,12 @@ impl AgentView {
 
     /// Which agent the tab runs. Its mode and effort lists differ, so a
     /// choice made for the other one is dropped.
-    fn set_backend(&mut self, backend: Backend) {
+    fn set_backend(&mut self, backend: Backend, cx: &mut Context<Self>) {
         if backend == self.backend {
             return;
         }
         self.backend = backend;
+        self.prompt.update(cx, |p, cx| p.set_placeholder(format!("Ask {}", backend.name()), cx));
         self.mode = None;
         self.effort = None;
         self.model = None;
@@ -886,9 +891,19 @@ impl AgentView {
                 (Arc::new(s), events)
             }
         };
+        // A session the tab let go of (a model of another backend was picked)
+        // still reports its end: only the tab's own session is heard.
+        let mine = Arc::downgrade(&session);
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
-                if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
+                let heard = this.update(cx, |this, cx| {
+                    let current = this.session.as_ref().is_some_and(|s| std::ptr::addr_eq(Arc::as_ptr(s), mine.as_ptr()));
+                    if current {
+                        this.on_event(event, cx);
+                    }
+                    current
+                });
+                if !matches!(heard, Ok(true)) {
                     break;
                 }
             }
@@ -1590,6 +1605,7 @@ impl AgentView {
                 }
                 self.session_id = Some(info.session_id);
                 self.model = Some(info.model.into());
+                self.sync_efforts(cx);
                 if !info.permission_mode.is_empty() {
                     self.mode = Some(info.permission_mode);
                 }
@@ -1769,7 +1785,10 @@ impl AgentView {
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
             AgentEvent::PermissionMode(m) => self.mode = Some(m),
             AgentEvent::Effort(e) => self.effort = Some(e),
-            AgentEvent::Model(m) => self.model = Some(m.into()),
+            AgentEvent::Model(m) => {
+                self.model = Some(m.into());
+                self.sync_efforts(cx);
+            }
             AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
             AgentEvent::Exited { code } => {
                 self.busy = false;
@@ -1901,7 +1920,8 @@ impl AgentView {
         let agents = button("open-agent-graph", "Agents", false, Modal::Graph);
         let commands = self.tasks.iter().any(Task::is_command).then(|| button("open-commands", "Commands", true, Modal::Commands));
         // Warm: the next prompt reads the conversation from the cache; cold: it pays for all of it again.
-        let cache = self.last_usage.map(|u| {
+        // Claude's cache lifetimes; other backends' providers keep theirs unknown.
+        let cache = self.last_usage.filter(|_| self.backend == Backend::Claude).map(|u| {
             let (text, color) = match self.cache_left() {
                 Some(left) => (format!("warm {}m · {:.0}\u{202f}% hit", left.as_secs().div_ceil(60), u.hit_rate() * 100.), t.text_muted),
                 None => ("cold".to_string(), t.warning),
@@ -1935,10 +1955,27 @@ impl AgentView {
                     .items_center()
                     .gap(px(space::S6))
                     .child(div().size(px(metrics::DOT)).rounded_full().bg(if self.busy { t.accent } else { t.text_faint }))
-                    .child(div().text_color(t.text_muted).child(self.model.clone().unwrap_or_else(|| self.backend.name().into()))),
+                    .child(
+                        div()
+                            .id("model")
+                            .px(px(space::S6))
+                            .rounded(px(t.style.small_radius))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(t.card_hover))
+                            .text_color(t.text_muted)
+                            .child(format!(
+                                "{} · {}",
+                                self.backend.name(),
+                                self.model.clone().unwrap_or_else(|| "default model".into())
+                            ))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| this.open_model_menu(e.position, cx)),
+                            ),
+                    ),
             )
             .child(mode)
-            .child(effort)
+            .when(!self.efforts.is_empty(), |d| d.child(effort))
             .child(agents)
             .children(commands)
             .child(div().flex_1())
@@ -2796,6 +2833,7 @@ impl Render for AgentView {
             .children(self.render_tasks(cx))
             .child(self.render_input(window, cx))
             .children(self.render_modal(window, cx))
+            .children(self.render_model_menu(cx))
     }
 }
 

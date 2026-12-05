@@ -577,6 +577,11 @@ impl Editor {
         self
     }
 
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
+    }
+
     pub fn buffer(&self) -> &Entity<FileBuffer> {
         &self.buffer
     }
