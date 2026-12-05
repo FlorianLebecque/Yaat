@@ -88,6 +88,7 @@ impl Module for WorkspaceModule {
         });
         r.command("app.quit", "Quit Yaat", |_, _, cx| cx.quit()).key("ctrl-q");
         r.command("app.menu_bar", "Open the Menu Bar", |w, _, cx| w.open_menu_bar_from_keyboard(cx)).key("f10");
+        menus::register(r);
 
         // The application menu bar.
         r.menu_bar("app.file", "File", 0);
@@ -555,7 +556,7 @@ impl Workspace {
             last_frame: None,
             save_generation: 0,
             settings_problems: Vec::new(),
-            menus: menus::MenuState::default(),
+            menus: menus::MenuState::new(window, cx),
             focus,
             theme: Theme::dark(),
             system_dark: appearance::system_is_dark(window),
@@ -2717,6 +2718,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         appearance::step(window, cx);
         self.theme = *cx.global::<Theme>();
+        self.refresh_menu_keys(cx);
         let t = self.theme;
         // Status items read the file shown in the editor area.
         let active = match self.layout.panes.get(&self.layout.active_center).and_then(|p| p.active_tab()).and_then(|tab| self.items.get(&tab)) {
@@ -2825,15 +2827,6 @@ impl Render for Workspace {
         let dragging = self.dragged_tab(cx).is_some();
         div()
             .track_focus(&self.focus)
-            // An open menu takes the navigation keys before anything focused
-            // (an editor, an agent's input) can.
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let k = &event.keystroke;
-                let plain = !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform;
-                if plain && this.menu_key(&k.key, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             // Keybindings arrive as commands, run on the user's behalf.
             .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
                 if let Err(e) = registry::run(&action.id, Origin::User, this, window, cx) {
@@ -2882,7 +2875,7 @@ impl Render for Workspace {
                     .children(self.render_ghost()),
             ))
             .child(self.render_status_bar(cx))
-            .children(self.render_menus(cx))
+            .child(self.menus.stack.clone())
     }
 }
 

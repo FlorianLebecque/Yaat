@@ -582,7 +582,7 @@ pub struct AgentView {
     /// The effort levels the model takes, lowest first (OpenCode's differ by
     /// model; empty until known).
     efforts: Vec<String>,
-    model_menu: Option<model_picker::ModelMenu>,
+    picker: model_picker::ModelPicker,
     session: Option<Arc<dyn AgentSession>>,
     session_id: Option<String>,
     /// A stored session this tab reopened: the next prompt resumes it.
@@ -724,7 +724,7 @@ impl AgentView {
             backend: Backend::Claude,
             start_model: None,
             efforts: EFFORTS.iter().map(|e| e.to_string()).collect(),
-            model_menu: None,
+            picker: model_picker::ModelPicker::new(cx),
             session: None,
             session_id: None,
             resume: None,
@@ -2833,7 +2833,7 @@ impl Render for AgentView {
             .children(self.render_tasks(cx))
             .child(self.render_input(window, cx))
             .children(self.render_modal(window, cx))
-            .children(self.render_model_menu(cx))
+            .child(self.picker.menu.clone())
     }
 }
 

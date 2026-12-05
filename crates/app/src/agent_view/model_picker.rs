@@ -1,12 +1,13 @@
-//! The agent tab's model picker: every backend's models in one menu, grouped
-//! by backend. A model of the tab's backend switches the running session; one
-//! of another backend ends it, and the next prompt starts that backend.
+//! The agent tab's model picker: every backend's models in one menu (the
+//! shared `MenuStack`), grouped by backend. A model of the tab's backend
+//! switches the running session; one of another backend ends it, and the
+//! next prompt starts that backend.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
-use gpui::{App, AppContext as _, Context, ElementId, Pixels, Point, SharedString};
+use gpui::{App, AppContext as _, Context, Entity, Pixels, Point, Subscription};
 use yaat_agent::{ModelChoice, acp, claude};
-use yaat_ui::menu::{self, At, Menu, MenuRow, PanelBounds, RowBounds};
+use yaat_ui::menu::{At, MenuEvent, MenuRow, MenuStack};
 
 use super::{AgentView, Backend, EntryKind};
 
@@ -52,122 +53,96 @@ fn load(cx: &mut App) {
     .detach();
 }
 
-/// The open picker.
-pub(super) struct ModelMenu {
-    at: Point<Pixels>,
-    highlighted: Option<usize>,
-    rows: RowBounds,
-    panel: PanelBounds,
-}
-
 const BACKENDS: [Backend; 2] = [Backend::Claude, Backend::OpenCode];
 
-/// What each menu row picks, by row index: `None` for a heading or a note.
+/// What each row picks, by row index across the groups.
 type Picks = Vec<Option<(Backend, ModelChoice)>>;
+
+/// The tab's model as the picker marks it. Kept apart from the tab: menu
+/// keys arrive while the workspace is being updated.
+#[derive(Clone, Default)]
+pub(super) struct Current {
+    backend: Backend,
+    /// The session's name for its model, and the model chosen to start with.
+    names: Vec<String>,
+}
+
+impl Current {
+    fn is(&self, backend: Backend, m: &ModelChoice) -> bool {
+        backend == self.backend && self.names.iter().any(|x| *x == m.id || m.resolved.as_deref() == Some(x))
+    }
+}
+
+/// The picker's rows, one group per backend under its name, and what each
+/// row picks (`None` for a heading or a note).
+fn rows(current: &Current, cx: &App) -> (Vec<Vec<MenuRow>>, Picks) {
+    let lists = cx.try_global::<ModelLists>();
+    let (mut groups, mut picks) = (Vec::new(), Vec::new());
+    for backend in BACKENDS {
+        let mut group = vec![MenuRow::note(backend.name())];
+        picks.push(None);
+        match lists.and_then(|l| l.of(backend)) {
+            None => {
+                group.push(MenuRow::note("Loading…"));
+                picks.push(None);
+            }
+            Some(Err(e)) => {
+                group.push(MenuRow::note(format!("Unavailable: {}", e.lines().next().unwrap_or(""))));
+                picks.push(None);
+            }
+            Some(Ok(models)) => {
+                for m in models {
+                    group.push(MenuRow::new(m.name.clone()).keys(current.is(backend, m).then_some("✓")));
+                    picks.push(Some((backend, m.clone())));
+                }
+            }
+        }
+        groups.push(group);
+    }
+    (groups, picks)
+}
+
+/// The picker's menu and what its rows read.
+pub(super) struct ModelPicker {
+    pub(super) menu: Entity<MenuStack>,
+    current: Rc<RefCell<Current>>,
+    _events: Subscription,
+}
+
+impl ModelPicker {
+    pub(super) fn new(cx: &mut Context<AgentView>) -> Self {
+        let current = Rc::new(RefCell::new(Current::default()));
+        let shown = current.clone();
+        let menu = cx.new(|cx| MenuStack::new(move |_, cx| rows(&shown.borrow(), cx).0, cx));
+        let events = cx.subscribe(&menu, |this: &mut AgentView, _, event, cx| {
+            if let MenuEvent::Chosen { row, .. } = event {
+                let current = this.picker.current.borrow().clone();
+                if let Some((backend, model)) = rows(&current, cx).1.get(*row).cloned().flatten() {
+                    this.choose_model(backend, model, cx);
+                }
+            }
+        });
+        Self { menu, current, _events: events }
+    }
+}
 
 impl AgentView {
     pub(super) fn open_model_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         load(cx);
-        self.model_menu = match self.model_menu {
-            Some(_) => None,
-            None => Some(ModelMenu { at, highlighted: None, rows: Default::default(), panel: Default::default() }),
-        };
-        cx.notify();
-    }
-
-    /// The model in use, or chosen to start with: `model` is the session's
-    /// name for it, which can be what an alias resolves to.
-    fn is_current(&self, backend: Backend, m: &ModelChoice) -> bool {
-        backend == self.backend
-            && [self.model.as_deref(), self.start_model.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|x| x == m.id || m.resolved.as_deref() == Some(x))
-    }
-
-    /// The menu's rows, one group per backend, each under its name; and what
-    /// each row picks (`None` for a heading or a note).
-    fn model_rows(&self, cx: &App) -> (Vec<Vec<MenuRow>>, Picks) {
-        let lists = cx.try_global::<ModelLists>();
-        let row = |title: SharedString, keys: Option<SharedString>, enabled| MenuRow { title, keys, enabled, submenu: false };
-        let (mut groups, mut picks) = (Vec::new(), Vec::new());
-        for backend in BACKENDS {
-            let mut group = vec![row(backend.name().into(), None, false)];
-            picks.push(None);
-            match lists.and_then(|l| l.of(backend)) {
-                None => {
-                    group.push(row("Loading…".into(), None, false));
-                    picks.push(None);
-                }
-                Some(Err(e)) => {
-                    group.push(row(format!("Unavailable: {}", e.lines().next().unwrap_or("")).into(), None, false));
-                    picks.push(None);
-                }
-                Some(Ok(models)) => {
-                    for m in models {
-                        let current = self.is_current(backend, m);
-                        group.push(row(m.name.clone().into(), current.then(|| "✓".into()), true));
-                        picks.push(Some((backend, m.clone())));
-                    }
-                }
+        self.sync_picker();
+        self.picker.menu.update(cx, |m, cx| {
+            if m.is_open() {
+                m.close(cx);
+            } else {
+                m.open("models", At::Point(at), cx);
             }
-            groups.push(group);
-        }
-        (groups, picks)
+        });
     }
 
-    pub(super) fn render_model_menu(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let Some(open) = &self.model_menu else { return Vec::new() };
-        let (groups, picks) = self.model_rows(cx);
-        let picks = Rc::new(picks);
-        let this = cx.entity().downgrade();
-        let (hover, click, dismiss) = (this.clone(), this.clone(), this);
-        let panel = Menu {
-            id: ElementId::Name("model-menu".into()),
-            groups,
-            highlighted: open.highlighted,
-            chosen: None,
-            on_hover: Rc::new(move |row, _, _, cx| {
-                hover
-                    .update(cx, |this, cx| {
-                        if let Some(m) = &mut this.model_menu
-                            && m.highlighted != Some(row)
-                        {
-                            m.highlighted = Some(row);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-            }),
-            on_click: Rc::new(move |row, _, cx| {
-                let pick = picks.get(row).cloned().flatten();
-                click
-                    .update(cx, |this, cx| {
-                        this.model_menu = None;
-                        if let Some((backend, model)) = pick {
-                            this.choose_model(backend, model, cx);
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-            }),
-            row_bounds: open.rows.clone(),
-            panel_bounds: open.panel.clone(),
-        }
-        .render(&self.theme, At::Point(open.at), false);
-        // ponytail: closes at once, without the menu bar's fade out; reuse its closing list if it jars.
-        let backdrop = menu::backdrop(
-            Pixels::ZERO,
-            Rc::new(move |_, cx| {
-                dismiss
-                    .update(cx, |this, cx| {
-                        this.model_menu = None;
-                        cx.notify();
-                    })
-                    .ok();
-            }),
-        );
-        vec![backdrop, panel]
+    /// Tells the picker which model the tab is on.
+    pub(super) fn sync_picker(&self) {
+        let names = [self.model.as_ref().map(|m| m.to_string()), self.start_model.clone()].into_iter().flatten().collect();
+        *self.picker.current.borrow_mut() = Current { backend: self.backend, names };
     }
 
     fn choose_model(&mut self, backend: Backend, model: ModelChoice, cx: &mut Context<Self>) {
@@ -197,13 +172,16 @@ impl AgentView {
         if self.effort.as_ref().is_some_and(|e| !self.efforts.contains(e)) {
             self.effort = None;
         }
+        self.sync_picker();
         cx.notify();
     }
 
     /// The effort levels of the model in use, once the lists are in.
     pub(super) fn sync_efforts(&mut self, cx: &mut Context<Self>) {
+        self.sync_picker();
+        let current = self.picker.current.borrow().clone();
         let Some(Ok(models)) = cx.try_global::<ModelLists>().and_then(|l| l.of(self.backend)) else { return };
-        if let Some(m) = models.iter().find(|m| self.is_current(self.backend, m)) {
+        if let Some(m) = models.iter().find(|m| current.is(self.backend, m)) {
             self.efforts = m.efforts.clone();
             cx.notify();
         }

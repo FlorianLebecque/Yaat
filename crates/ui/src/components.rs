@@ -95,6 +95,25 @@ impl ScrollArea {
     }
 }
 
+impl ScrollArea {
+    /// The view, `height` tall: `content` stays in the layout (it sets the
+    /// view's width, as a menu's widest row does) and is drawn at the scroll
+    /// offset, clipped. Add the `on_scroll` listener that calls `wheel`.
+    pub fn render_in_flow(&self, id: impl Into<ElementId>, window: &Window, height: f32, content: impl IntoElement) -> Stateful<Div> {
+        let (view_h, content_h) = (self.view_h.clone(), self.content_h.clone());
+        view_h.set(height);
+        let scale = window.scale_factor();
+        let offset = (self.scroll.offset() * scale).round() / scale;
+        div().id(id).relative().overflow_hidden().h(px(height)).child(
+            div()
+                .relative()
+                .mt(px(-offset))
+                .child(content)
+                .child(canvas(move |b, _, _| content_h.set(b.size.height.as_f32()), |_, _, _, _| {}).absolute().size_full()),
+        )
+    }
+}
+
 /// Lucide `plus` (ISC).
 pub const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;
 
