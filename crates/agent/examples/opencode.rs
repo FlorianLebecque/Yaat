@@ -1,11 +1,12 @@
 //! Runs an OpenCode session over ACP from the terminal and prints its events.
 //!
-//!   cargo run -p yaat-agent --example opencode -- <project-dir> [--model <id>] <prompt>...
+//!   cargo run -p yaat-agent --example opencode -- <project-dir> [--model <id>] [--deny] <prompt>...
 //!
 //! Prompts are sent one per turn; the session ends after the last.
+//! Permission requests are allowed, or denied with --deny.
 
 use yaat_agent::{
-    AgentEvent, AgentSession,
+    AgentEvent, AgentSession, PermissionDecision,
     acp::{AcpConfig, AcpSession},
 };
 
@@ -15,8 +16,9 @@ fn main() -> anyhow::Result<()> {
         args.remove(i);
         args.remove(i)
     });
+    let deny = args.iter().position(|a| a == "--deny").map(|i| args.remove(i)).is_some();
     if args.len() < 2 {
-        anyhow::bail!("usage: opencode <project-dir> [--model <id>] <prompt>...");
+        anyhow::bail!("usage: opencode <project-dir> [--model <id>] [--deny] <prompt>...");
     }
     let mut config = AcpConfig::opencode(std::fs::canonicalize(args.remove(0))?);
     config.model = model;
@@ -48,6 +50,15 @@ fn main() -> anyhow::Result<()> {
                     if is_error { "ERROR " } else { "" },
                     output.lines().next().unwrap_or("")
                 );
+            }
+            AgentEvent::PermissionRequest(p) => {
+                println!("? {} {} → {}", p.tool_name, p.input, if deny { "denied" } else { "allowed" });
+                let d = if deny {
+                    PermissionDecision::Deny { message: String::new() }
+                } else {
+                    PermissionDecision::Allow { updated_input: None, always: false }
+                };
+                session.respond_permission(&p.request_id, d)?;
             }
             AgentEvent::FileEdited(f) => println!("✎ {}", f.path.display()),
             AgentEvent::TurnFinished(r) => {

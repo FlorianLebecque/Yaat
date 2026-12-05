@@ -68,6 +68,9 @@ struct State {
     /// The last `ContextUsage`, re-sent on `request_context_usage`.
     context: Option<AgentEvent>,
     config: Config,
+    /// Permission requests waiting for the user: the agent's request id and
+    /// the options to answer with.
+    permissions: HashMap<String, (Value, protocol::PermissionOptions)>,
 }
 
 struct Inner {
@@ -229,21 +232,26 @@ impl AcpSession {
     }
 
     /// A request from the agent.
-    fn on_request(&self, id: &Value, method: &str, _params: &Value) {
-        let reply = match method {
-            // ponytail: every permission prompt is cancelled until the tab answers them.
-            "session/request_permission" => {
-                json!({ "result": { "outcome": { "outcome": "cancelled" } } })
-            }
-            _ => {
-                json!({ "error": { "code": -32601, "message": format!("Yaat does not handle {method}") } })
-            }
-        };
-        let mut msg = json!({ "jsonrpc": "2.0", "id": id });
-        msg.as_object_mut()
-            .unwrap()
-            .extend(reply.as_object().unwrap().clone());
-        let _ = self.write(&msg);
+    fn on_request(&self, id: &Value, method: &str, params: &Value) {
+        if method == "session/request_permission" {
+            let request_id = id.to_string();
+            let (request, options) = protocol::permission(request_id.clone(), params);
+            self.inner.state.lock().unwrap().permissions.insert(request_id, (id.clone(), options));
+            self.emit(AgentEvent::PermissionRequest(request));
+        } else {
+            let _ = self.write(&json!({ "jsonrpc": "2.0", "id": id,
+                "error": { "code": -32601, "message": format!("Yaat does not handle {method}") } }));
+        }
+    }
+
+    /// Withdraws the permission requests still open, as ACP asks when a turn
+    /// is cancelled or ends.
+    fn cancel_permissions(&self) {
+        let open: Vec<_> = self.inner.state.lock().unwrap().permissions.drain().collect();
+        for (request_id, (id, _)) in open {
+            let _ = self.write(&json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } }));
+            self.emit(AgentEvent::PermissionCancelled { request_id });
+        }
     }
 
     fn on_response(&self, id: u64, m: &Value) {
@@ -253,6 +261,7 @@ impl AcpSession {
         let error = m.get("error");
         match kind {
             Pending::Prompt => {
+                self.cancel_permissions();
                 let events = self
                     .inner
                     .state
@@ -368,25 +377,42 @@ impl AgentSession for AcpSession {
         Ok(())
     }
 
-    fn respond_permission(
-        &self,
-        _request_id: &str,
-        _decision: PermissionDecision,
-    ) -> anyhow::Result<()> {
-        Ok(())
+    /// ACP answers with one of the request's options; edited input has no
+    /// place in it, so it is dropped.
+    fn respond_permission(&self, request_id: &str, decision: PermissionDecision) -> anyhow::Result<()> {
+        let (id, o) = self
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .permissions
+            .remove(request_id)
+            .ok_or_else(|| anyhow!("no open permission request {request_id}"))?;
+        let option = match decision {
+            PermissionDecision::Allow { always: true, .. } => o.allow_always.or(o.allow_once),
+            PermissionDecision::Allow { .. } => o.allow_once.or(o.allow_always),
+            PermissionDecision::Deny { .. } => o.reject,
+        };
+        let outcome = match option {
+            Some(id) => json!({ "outcome": "selected", "optionId": id }),
+            None => json!({ "outcome": "cancelled" }),
+        };
+        self.write(&json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }))
     }
 
-    fn set_permission_mode(&self, _mode: &str) -> anyhow::Result<()> {
-        Err(anyhow!("not supported yet"))
+    /// OpenCode's `build` and `plan`.
+    fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()> {
+        self.set_option("mode", mode)
     }
 
-    fn set_effort(&self, _level: &str) -> anyhow::Result<()> {
-        Err(anyhow!("not supported yet"))
+    fn set_effort(&self, level: &str) -> anyhow::Result<()> {
+        self.set_option("effort", level)
     }
 
     fn interrupt(&self) -> anyhow::Result<()> {
         let session_id = self.session_id()?;
         self.inner.state.lock().unwrap().queue.clear();
+        self.cancel_permissions();
         self.write(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session_id } }))
     }
 

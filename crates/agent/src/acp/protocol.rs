@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
 
-use crate::{AgentEvent, Attachment, AttachmentContent, SlashCommand, TokenUsage, TurnResult};
+use crate::{
+    AgentEvent, Attachment, AttachmentContent, PermissionRequest, SlashCommand, TokenUsage, TurnResult,
+};
 
 /// One option of a select config option (a model, a mode, an effort).
 #[derive(Debug, Clone, PartialEq)]
@@ -110,6 +112,66 @@ fn tool_name(acp: &str) -> String {
         other => other,
     }
     .to_string()
+}
+
+/// Claude Code's name for a tool of an ACP kind, for requests that name the
+/// call (`ls -la`) rather than its tool.
+fn kind_name(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "read" => "Read",
+        "edit" => "Edit",
+        "delete" | "move" => "Bash",
+        "execute" => "Bash",
+        "search" => "Grep",
+        "fetch" => "WebFetch",
+        _ => return None,
+    })
+}
+
+/// The option ids of a permission request, by what they do.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PermissionOptions {
+    pub allow_once: Option<String>,
+    pub allow_always: Option<String>,
+    pub reject: Option<String>,
+}
+
+/// A `session/request_permission` as the tab shows it, and its options.
+pub(crate) fn permission(request_id: String, p: &Value) -> (PermissionRequest, PermissionOptions) {
+    let call = &p["toolCall"];
+    let mut options = PermissionOptions::default();
+    for o in p["options"].as_array().into_iter().flatten() {
+        let id = Some(s(&o["optionId"]));
+        match o["kind"].as_str().unwrap_or("") {
+            "allow_once" => options.allow_once = id,
+            "allow_always" => options.allow_always = id,
+            "reject_once" => options.reject = id,
+            "reject_always" if options.reject.is_none() => options.reject = id,
+            _ => {}
+        }
+    }
+    let tool_name = kind_name(call["kind"].as_str().unwrap_or(""))
+        .map(str::to_string)
+        .unwrap_or_else(|| tool_name(call["title"].as_str().unwrap_or("tool")));
+    let mut input = snake_keys(&call["rawInput"]);
+    // OpenCode's edit requests name the file `filepath`, beside the diff.
+    if let Some(o) = input.as_object_mut()
+        && let Some(path) = o.remove("filepath")
+    {
+        o.insert("file_path".into(), path);
+    }
+    let request = PermissionRequest {
+        request_id,
+        always: options.allow_always.iter().map(|_| tool_name.clone()).collect(),
+        tool_name,
+        input,
+        tool_use_id: call["toolCallId"].as_str().map(str::to_string),
+        agent_id: None,
+        title: call["title"].as_str().map(str::to_string),
+        description: None,
+        reason: None,
+    };
+    (request, options)
 }
 
 /// `filePath` → `file_path`, on the input's own keys.
@@ -401,6 +463,15 @@ mod tests {
         assert!(
             matches!(events.last(), Some(AgentEvent::TurnFinished(r)) if r.subtype == "success")
         );
+    }
+
+    #[test]
+    fn permission_requests() {
+        let line = r#"{"sessionId":"s","toolCall":{"toolCallId":"call_7b","title":"ls -la /p","kind":"execute","status":"pending","locations":[],"rawInput":{"command":"ls -la /p"}},"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}"#;
+        let (r, o) = permission("0".into(), &serde_json::from_str(line).unwrap());
+        assert_eq!((r.tool_name.as_str(), &r.input, &r.always[..]), ("Bash", &json!({ "command": "ls -la /p" }), &["Bash".to_string()][..]));
+        assert_eq!(r.tool_use_id.as_deref(), Some("call_7b"));
+        assert_eq!(o, PermissionOptions { allow_once: Some("once".into()), allow_always: Some("always".into()), reject: Some("reject".into()) });
     }
 
     #[test]
