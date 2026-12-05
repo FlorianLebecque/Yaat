@@ -106,11 +106,14 @@ impl ClaudeConfig {
 /// The models Claude Code offers, from an `initialize` with no session
 /// behind it (nothing is saved). Takes about a second.
 pub fn models(program: &std::path::Path) -> anyhow::Result<Vec<ModelChoice>> {
-    // Outside any project: a project's settings can declare hooks, and only
-    // starting an agent there should run them.
+    // Outside any project, with the user's settings only: a project's
+    // settings can declare hooks, and only starting an agent there should
+    // run them.
+    let dir = crate::private_dir().ok_or_else(|| anyhow!("no private directory to ask Claude Code from"))?;
     let mut child = Command::new(program)
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
-        .current_dir(std::env::temp_dir())
+        .args(["--setting-sources", "user"])
+        .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -3,8 +3,9 @@
 //! each session of the project, titled by its first prompt (OpenCode leaves
 //! ACP sessions as "New session - <date>").
 //!
-//! Listing must run nothing of the project's: `opencode` runs outside it
-//! (where it reads no project config) and `--pure` (no plugins). That rules
+//! Listing must run nothing of the project's: `opencode` runs outside it, in
+//! a private empty directory (where it reads no project config), and
+//! `--pure` (no plugins). That rules
 //! out `opencode session list`, which lists only the project of its working
 //! directory; the query reads OpenCode's own schema (`session`, `message`,
 //! `part`), and lists nothing should that change.
@@ -19,9 +20,10 @@ use serde_json::Value;
 
 use crate::StoredSession;
 
-/// Runs `opencode` outside any project, without plugins.
+/// Runs `opencode` outside any project (in a directory only this user can
+/// write), without plugins.
 pub(crate) fn opencode(args: &[&str]) -> Option<String> {
-    let out = Command::new("opencode").arg("--pure").args(args).current_dir(std::env::temp_dir()).output().ok()?;
+    let out = Command::new("opencode").arg("--pure").args(args).current_dir(crate::private_dir()?).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

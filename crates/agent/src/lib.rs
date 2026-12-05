@@ -11,6 +11,21 @@ mod events;
 
 pub use events::*;
 
+/// An empty directory only this user can write, to run an agent's CLI in
+/// when nothing of a project may load (listing models or sessions): not the
+/// shared temp directory, where another user could leave settings with
+/// hooks or plugins. `$XDG_CACHE_HOME/yaat/empty`, made 0700.
+pub(crate) fn private_dir() -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
+    let dir = cache.join("yaat").join("empty");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+    Some(dir)
+}
+
 /// A past session, to list and reopen.
 #[derive(Debug, Clone)]
 pub struct StoredSession {
