@@ -663,6 +663,48 @@ pub fn commit_files(repo: &Path, sha: &str) -> Vec<(Change, PathBuf)> {
     files
 }
 
+/// A working tree of the repo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    /// The branch checked out there; None when detached.
+    pub branch: Option<String>,
+    /// The repo's own folder, not a linked one.
+    pub main: bool,
+}
+
+/// The repo's working trees, its own first.
+pub fn worktrees(repo: &Path) -> Vec<Worktree> {
+    let out = run(repo, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+    let mut all: Vec<Worktree> = Vec::new();
+    for line in String::from_utf8_lossy(&out).lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            all.push(Worktree { path: PathBuf::from(path), branch: None, main: all.is_empty() });
+        } else if let (Some(w), Some(b)) = (all.last_mut(), line.strip_prefix("branch refs/heads/")) {
+            w.branch = Some(b.to_string());
+        }
+    }
+    all
+}
+
+/// Where a new working tree for `branch` goes: beside the repo, named
+/// `<repo>-<branch>` (slashes as dashes).
+pub fn worktree_path(repo: &Path, branch: &str) -> PathBuf {
+    let name = repo.file_name().map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
+    repo.with_file_name(format!("{name}-{}", branch.replace('/', "-")))
+}
+
+/// Makes a working tree at `path` on a new branch `branch` from HEAD.
+pub fn add_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), String> {
+    run(repo, &["worktree", "add", "-q", "-b", branch, &path.to_string_lossy()]).map(drop)
+}
+
+/// Removes a linked working tree; one with changes is refused with git's
+/// words.
+pub fn remove_worktree(repo: &Path, path: &Path) -> Result<(), String> {
+    run(repo, &["worktree", "remove", &path.to_string_lossy()]).map(drop)
+}
+
 /// Pulls the branch's upstream into it, then pushes it there, as the
 /// user's config says (merge or rebase, hooks, credentials). The first
 /// error stops it.
@@ -1348,6 +1390,32 @@ mod tests {
         stash(&dir, "").unwrap();
         stash_op(&dir, "stash@{0}", StashOp::Drop).unwrap();
         assert!(stashes(&dir).is_empty() && status(&dir).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn worktrees_are_listed_added_and_removed() {
+        let dir = scratch("worktrees");
+        let r = dir.join("proj");
+        std::fs::create_dir_all(&r).unwrap();
+        git(&r, &["init", "-q", "-b", "main"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")] {
+            git(&r, &["config", k, v]);
+        }
+        write(&r, "f.txt", "a\n");
+        commit(&r, "base", false).unwrap();
+        let at = worktree_path(&r, "feat/x");
+        assert_eq!(at, dir.join("proj-feat-x"));
+        add_worktree(&r, &at, "feat/x").unwrap();
+        let all = worktrees(&r);
+        assert_eq!(all.len(), 2);
+        assert!(all[0].main && all[0].branch.as_deref() == Some("main"));
+        assert_eq!((all[1].branch.as_deref(), all[1].main), (Some("feat/x"), false));
+        // Changes there: refused; clean: gone.
+        write(&at, "f.txt", "changed\n");
+        assert!(remove_worktree(&r, &at).is_err());
+        discard(&at, None).unwrap();
+        remove_worktree(&r, &at).unwrap();
+        assert_eq!(worktrees(&r).len(), 1);
     }
 
     #[test]

@@ -95,6 +95,10 @@ pub struct ScmView {
     /// those files once read.
     stashes_open: std::collections::HashSet<PathBuf>,
     stash_files: std::collections::HashMap<String, Vec<(Change, PathBuf)>>,
+    /// Repos whose working trees are shown, and each one's field for a new
+    /// working tree's branch.
+    worktrees_open: std::collections::HashSet<PathBuf>,
+    worktree_fields: std::collections::HashMap<PathBuf, Entity<Editor>>,
     branch_fields: std::collections::HashMap<PathBuf, Entity<Editor>>,
     naming: std::collections::HashMap<PathBuf, Naming>,
     /// A destructive button clicked once, and when: a second click soon
@@ -115,6 +119,8 @@ impl ScmView {
             branches_open: Default::default(),
             stashes_open: Default::default(),
             stash_files: Default::default(),
+            worktrees_open: Default::default(),
+            worktree_fields: Default::default(),
             branch_fields: Default::default(),
             naming: Default::default(),
             armed: None,
@@ -217,6 +223,43 @@ impl ScmView {
         })
         .detach();
         self.branch_fields.insert(repo.to_path_buf(), field.clone());
+        field
+    }
+
+    /// The field of `repo` naming a new working tree's branch; Enter makes
+    /// it beside the repo.
+    fn worktree_field(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<Editor> {
+        if let Some(f) = self.worktree_fields.get(repo) {
+            return f.clone();
+        }
+        let theme = self.theme;
+        let field = cx.new(|cx| Editor::new_field(theme, cx).with_placeholder("A new branch, for a new working tree"));
+        let at = repo.to_path_buf();
+        cx.subscribe(&field, move |_, field, event, cx| {
+            if let EditorEvent::Submit = event {
+                let branch = field.read(cx).text(cx).trim().to_string();
+                if branch.is_empty() {
+                    return;
+                }
+                let done = field.clone();
+                let Some(git) = Git::global(cx) else { return };
+                git.update(cx, |git, cx| {
+                    git.act_then(
+                        &at,
+                        "Making a working tree",
+                        move |r| core_git::add_worktree(r, &core_git::worktree_path(r, &branch), &branch),
+                        move |cx, worked| {
+                            if worked {
+                                done.update(cx, |f, cx| f.clear(cx));
+                            }
+                        },
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
+        self.worktree_fields.insert(repo.to_path_buf(), field.clone());
         field
     }
 
@@ -394,6 +437,8 @@ impl Render for ScmView {
             roots.iter().map(|r| (r.clone(), self.message(r, cx))).collect();
         let branch_fields: std::collections::HashMap<PathBuf, Entity<Editor>> =
             roots.iter().map(|r| (r.clone(), self.branch_field(r, cx))).collect();
+        let worktree_fields: std::collections::HashMap<PathBuf, Entity<Editor>> =
+            roots.iter().map(|r| (r.clone(), self.worktree_field(r, cx))).collect();
         // The status bar's branch was clicked: its repo's branches, the field focused.
         if let Some(repo) = cx.try_global::<RevealBranches>().and_then(|r| r.0.clone()) {
             cx.set_global(RevealBranches(None));
@@ -914,6 +959,120 @@ impl Render for ScmView {
                                 .into_any_element(),
                         );
                     }
+                }
+            }
+            // Working trees: folded until asked for.
+            let open = self.worktrees_open.contains(&repo.root);
+            let toggle = repo.root.clone();
+            rows.push(
+                caption(format!("{} Working trees {}", if open { "▾" } else { "▸" }, repo.worktrees.len()))
+                    .id(("scm-worktrees", n))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.worktrees_open.remove(&toggle) {
+                            this.worktrees_open.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            if open {
+                rows.push(
+                    div()
+                        .mx(px(metrics::GAP))
+                        .px(px(space::S8))
+                        .py(px(space::S4))
+                        .rounded(px(t.style.small_radius))
+                        .border(px(t.style.border_width))
+                        .border_color(t.hairline)
+                        .bg(t.editor)
+                        .child(worktree_fields[&repo.root].clone())
+                        .into_any_element(),
+                );
+                let home = std::env::var("HOME").unwrap_or_default();
+                for w in &repo.worktrees {
+                    n += 1;
+                    let hover: SharedString = format!("scm-worktree-{n}").into();
+                    let shown = w.path.display().to_string();
+                    let shown = match shown.strip_prefix(&home) {
+                        Some(rest) if !home.is_empty() => format!("~{rest}"),
+                        _ => shown,
+                    };
+                    let here = w.path == repo.root;
+                    let remove_key = format!("remove-worktree {}", w.path.display());
+                    let armed = self.armed(&remove_key);
+                    let (root, path) = (repo.root.clone(), w.path.clone());
+                    let window_path = w.path.clone();
+                    let buttons = div()
+                        .absolute()
+                        .right(px(space::S4))
+                        .flex()
+                        .bg(t.card_hover)
+                        .rounded(px(t.style.small_radius))
+                        .opacity(0.)
+                        .group_hover(hover.clone(), |d| d.opacity(1.))
+                        .when(armed, |d| d.opacity(1.))
+                        .when(!here, |d| {
+                            d.child(row_button(&t, ("scm-worktree-open", n), &hover, "Open").on_click(
+                                move |_, window, cx| {
+                                    git::open(Open::Window(window_path.clone()), window, cx);
+                                },
+                            ))
+                        })
+                        .when(!w.main && !here, |d| {
+                            d.child(
+                                row_button(
+                                    &t,
+                                    ("scm-worktree-remove", n),
+                                    &hover,
+                                    if armed { "Remove? Click again" } else { "Remove" },
+                                )
+                                .when(armed, |d| d.opacity(1.).text_color(t.ansi[1]))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.confirm(remove_key.clone(), cx) {
+                                        let path = path.clone();
+                                        act(
+                                            &root,
+                                            "Removing a working tree",
+                                            move |r| core_git::remove_worktree(r, &path),
+                                            cx,
+                                        );
+                                    }
+                                })),
+                            )
+                        });
+                    rows.push(
+                        div()
+                            .id(("scm-worktree", n))
+                            .group(hover.clone())
+                            .relative()
+                            .h(px(row_h))
+                            .mx(px(t.style.row_inset))
+                            .px(px(metrics::GAP - t.style.row_inset))
+                            .rounded(px(t.style.row_radius))
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S6))
+                            .hover(|d| d.bg(t.card_hover))
+                            .child(div().w(px(space::S8)).flex_none().text_color(t.accent).child(if here {
+                                "●"
+                            } else {
+                                ""
+                            }))
+                            .child(
+                                line(SharedString::from(w.branch.clone().unwrap_or_else(|| "detached".into())))
+                                    .text_color(t.text),
+                            )
+                            .child(
+                                line(SharedString::from(shown))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(fonts::CAPTION))
+                                    .text_color(t.text_faint),
+                            )
+                            .child(buttons)
+                            .into_any_element(),
+                    );
                 }
             }
             if let Some(e) = git.and_then(|g| g.errors.get(&repo.root)) {

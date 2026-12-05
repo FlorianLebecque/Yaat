@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use gpui::{App, AppContext, Context, Entity, Global, Window, div, prelude::*, px};
-use yaat_core::git::{self, BranchRef, Change, Stash, State, Status};
+use yaat_core::git::{self, BranchRef, Change, Stash, State, Status, Worktree};
 use yaat_ui::theme::space;
 
 use crate::{
@@ -34,6 +34,8 @@ pub enum Open {
     Tab(TabKind),
     /// A file, absolute, in its usual tab.
     File(PathBuf),
+    /// A folder as a project, in a new window.
+    Window(PathBuf),
 }
 
 #[derive(Default)]
@@ -88,6 +90,7 @@ impl Module for GitModule {
                 match what {
                     Open::Tab(kind) => w.open_kind(kind, cx),
                     Open::File(path) => w.open_file(&path, cx),
+                    Open::Window(path) => crate::project_switcher::open_in_new_window(&path),
                 }
             }
         });
@@ -214,6 +217,7 @@ pub struct Repo {
     pub branches: Vec<BranchRef>,
     pub state: Option<State>,
     pub stashes: Vec<Stash>,
+    pub worktrees: Vec<Worktree>,
     /// Watched for changes: its git folder and the folders of its files.
     folders: Vec<PathBuf>,
     /// Tints of the files and folders it lists, by path as the project names
@@ -457,8 +461,9 @@ fn read(project: &Path) -> Vec<Repo> {
                 Err(_) => root.clone(),
             };
             let tints = tints(&shown, &status);
-            let (branches, state, stashes) = (git::branches(&root), git::state(&root), git::stashes(&root));
-            Some(Repo { root, shown, sync: Sync::Idle, status, branches, state, stashes, folders, tints })
+            let (branches, state) = (git::branches(&root), git::state(&root));
+            let (stashes, worktrees) = (git::stashes(&root), git::worktrees(&root));
+            Some(Repo { root, shown, sync: Sync::Idle, status, branches, state, stashes, worktrees, folders, tints })
         })
         .collect()
 }
