@@ -36,7 +36,7 @@ use yaat_ui::{
     Theme,
     motion::{self, Glide},
     scroll::SmoothScroll,
-    scrollbar::ScrollBar,
+    scrollbar::{BarMark, ScrollBar},
     theme::{Syntax, fonts, metrics, space},
 };
 
@@ -2388,10 +2388,15 @@ impl Render for Editor {
         }
 
         let view_h = self.area.get().size.height.as_f32();
-        let minimap = self.render_minimap(&t, view_h, cx);
+        let marks = self.row_marks(&t, &problems);
+        let minimap = self.render_minimap(&t, view_h, &marks, cx);
         let minimap_w = if minimap.is_some() { minimap::WIDTH } else { 0. };
         // The text's own height: the file scrolls past its end, the bar does not.
-        let vbar = self.vbar.render("editor-vbar", &t, self.scroll.offset(), view_h, self.rows.len() as f32 * line_h + 2. * pad);
+        let bar_marks: Vec<_> = marks
+            .iter()
+            .map(|&(a, z, color)| BarMark { start: pad + a as f32 * line_h, end: pad + z as f32 * line_h, color })
+            .collect();
+        let vbar = self.vbar.render_marked("editor-vbar", &t, self.scroll.offset(), view_h, self.rows.len() as f32 * line_h + 2. * pad, &bar_marks);
         let text_w = self.text_w();
         let hbar = (self.mode == Mode::File && text_w > 0.)
             .then(|| self.hbar.render("editor-hbar", &t, self.hscroll.offset(), text_w, text_w + self.hscroll.max()))

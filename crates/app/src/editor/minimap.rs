@@ -12,7 +12,10 @@ use gpui::{
 };
 use yaat_ui::Theme;
 
-use super::{Editor, Mode, Row, highlight_style};
+use yaat_core::git::Mark;
+use yaat_lsp::Severity;
+
+use super::{Editor, LineProblems, Mode, Row, highlight_style, severity_color};
 
 /// The minimap's width, taken from the text's.
 pub(super) const WIDTH: f32 = 96.;
@@ -36,7 +39,42 @@ pub(super) struct Minimap {
 /// One painted run: its row, first column, length in columns and colour.
 type Run = (usize, usize, usize, Hsla);
 
+/// Something to find in the file, by rows `start..end`: a git change, an
+/// agent's edit waiting for review, an error or a warning.
+pub(super) type RowMark = (usize, usize, Hsla);
+
+/// The marks strip along the minimap's left edge.
+const MARK_W: f32 = 3.;
+
 impl Editor {
+    /// What there is to find in the file, by rows: git changes (added green,
+    /// changed blue, removed red, as in the gutter), agent edits in the
+    /// agent's hue, errors and warnings in theirs.
+    pub(super) fn row_marks(&self, t: &Theme, problems: &LineProblems) -> Vec<RowMark> {
+        let row = |line: usize| self.line_rows.get(line).copied();
+        let mut out = Vec::new();
+        for (&line, mark) in &self.git_marks {
+            let color = match mark {
+                Mark::Added => t.ansi[2],
+                Mark::Changed => t.ansi[4],
+                Mark::DeletedAbove | Mark::DeletedBelow => t.ansi[1],
+            };
+            out.extend(row(line).map(|r| (r, r + 1, color)));
+        }
+        for h in &self.hunks {
+            let (a, z) = (h.current_lines.start, h.current_lines.end.max(h.current_lines.start + 1));
+            if let (Some(ra), Some(rz)) = (row(a), row(z - 1)) {
+                out.push((ra, rz + 1, t.origin.agent));
+            }
+        }
+        for (&line, (worst, _)) in problems {
+            if matches!(worst, Severity::Error | Severity::Warning) {
+                out.extend(row(line).map(|r| (r, r + 1, severity_color(t, *worst))));
+            }
+        }
+        out
+    }
+
     pub(super) fn minimap_shown(&self) -> bool {
         self.mode == Mode::File && self.minimap_on
     }
@@ -106,7 +144,7 @@ impl Editor {
     }
 
     /// The minimap, over the right edge of the lines area.
-    pub(super) fn render_minimap(&self, t: &Theme, view_h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_minimap(&self, t: &Theme, view_h: f32, marks: &[RowMark], cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.minimap_shown() || view_h <= 0. {
             return None;
         }
@@ -115,6 +153,7 @@ impl Editor {
         let first = (mm_offset / ROW_H).floor() as usize;
         let count = (view_h / ROW_H).ceil() as usize + 1;
         let runs = self.minimap_runs(t, first, count);
+        let marks: Vec<RowMark> = marks.iter().copied().filter(|&(a, z, _)| z > first && a < first + count).collect();
         let band_y = self.band_y(offset, view_h);
         let band_h = (view_h / self.line_h * ROW_H).max(ROW_H * 4.);
         let shift = mm_offset - first as f32 * ROW_H;
@@ -124,6 +163,11 @@ impl Editor {
         let paint = canvas(
             move |b, _, _| bounds.set(Some(b)),
             move |b, _, window, _| {
+                let top = |row: usize| b.origin.y + px(row as f32 * ROW_H - first as f32 * ROW_H - shift);
+                for &(a, z, color) in &marks {
+                    let h = ((z - a) as f32 * ROW_H).max(ROW_H);
+                    window.paint_quad(fill(Bounds::new(point(b.origin.x + px(1.), top(a)), size(px(MARK_W), px(h))), color));
+                }
                 for &(row, col, len, color) in &runs {
                     let x = b.origin.x + px(LEFT + col as f32 * COL_W);
                     let y = b.origin.y + px((row - first) as f32 * ROW_H - shift);

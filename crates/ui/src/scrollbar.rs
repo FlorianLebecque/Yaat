@@ -10,9 +10,21 @@
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    AnyElement, App, Bounds, ElementId, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Window, canvas, div, prelude::*, px,
 };
+
+/// Something to find along the content (a change, a problem), marked on the
+/// track where it lies: `start..end` in content units, like the offset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarMark {
+    pub start: f32,
+    pub end: f32,
+    pub color: Hsla,
+}
+
+/// A mark's shortest length on the track.
+const MARK_MIN: f32 = 2.;
 
 use crate::{Theme, scroll::SmoothScroll};
 
@@ -114,9 +126,33 @@ impl ScrollBar {
     /// child of a `relative` view: `offset`, `view` and `content` along the
     /// axis. Nothing when the content fits.
     pub fn render(&self, id: impl Into<ElementId>, theme: &Theme, offset: f32, view: f32, content: f32) -> Option<AnyElement> {
+        self.render_marked(id, theme, offset, view, content, &[])
+    }
+
+    /// `render`, with `marks` drawn along the track under the thumb: where
+    /// they lie in the whole content, so the bar is also its overview.
+    pub fn render_marked(
+        &self,
+        id: impl Into<ElementId>,
+        theme: &Theme,
+        offset: f32,
+        view: f32,
+        content: f32,
+        marks: &[BarMark],
+    ) -> Option<AnyElement> {
         if content <= view + 0.5 || view <= 0. {
             return None;
         }
+        let axis_marks = marks.iter().map(|m| {
+            let at = m.start / content * view;
+            let len = ((m.end - m.start) / content * view).max(MARK_MIN);
+            let d = div().absolute().bg(m.color.opacity(0.85));
+            match self.axis {
+                Axis::Vertical => d.top(px(at)).h(px(len)).right(px(INSET)).w(px(WIDE)),
+                Axis::Horizontal => d.left(px(at)).w(px(len)).bottom(px(INSET)).h(px(WIDE)),
+            }
+        });
+        let axis_marks: Vec<_> = axis_marks.collect();
         let t = theme;
         let (start, len) = thumb(offset, view, content);
         let dragging = self.dragging();
@@ -194,7 +230,7 @@ impl ScrollBar {
             Axis::Vertical => band.top_0().bottom_0().right_0().w(px(HIT)),
             Axis::Horizontal => band.left_0().right_0().bottom_0().h(px(HIT)),
         };
-        Some(band.child(listen).child(thumb_el).on_mouse_down(MouseButton::Left, down).into_any_element())
+        Some(band.child(listen).children(axis_marks).child(thumb_el).on_mouse_down(MouseButton::Left, down).into_any_element())
     }
 }
 
