@@ -1,13 +1,15 @@
 //! A diff tab (Stele: project/scroll/architecture/git-integration): one
 //! file's changes, not staged (the index against the open text), staged
 //! (HEAD against the index) or a commit's (its parent against it). Lines are
-//! compared whole, trailing whitespace counted. It reads again whenever the
-//! repo model or the open text changes. Long diffs draw only the rows in view.
+//! compared whole, trailing whitespace counted. Side by side when the pane
+//! fits two columns of code, inline otherwise, switching as it resizes. It
+//! reads again whenever the repo model or the open text changes. Long diffs
+//! draw only the rows in view.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
-use gpui::{App, Context, Entity, Hsla, ScrollEvent, SharedString, Subscription, Window, div, prelude::*, px};
-use yaat_core::git::{self as core_git, DiffRow};
+use gpui::{App, Context, Div, Entity, Hsla, ScrollEvent, SharedString, Subscription, Window, div, prelude::*, px};
+use yaat_core::git::{self as core_git, DiffRow, SplitRow};
 use yaat_ui::{
     Theme,
     components::ScrollArea,
@@ -23,6 +25,9 @@ pub type BufferFor = Rc<dyn Fn(&mut App) -> Option<Entity<FileBuffer>>>;
 const TINT: f32 = 0.14;
 /// A line number's column, in characters.
 const NUMBER_CHARS: f32 = 5.;
+/// Side by side from this width, inline below (VS Code's
+/// `diffEditor.renderSideBySideInlineBreakpoint`).
+const SPLIT_MIN_W: f32 = 900.;
 
 pub struct DiffView {
     path: PathBuf,
@@ -32,7 +37,11 @@ pub struct DiffView {
     old: Vec<SharedString>,
     new: Vec<SharedString>,
     rows: Vec<DiffRow>,
-    /// Why there is nothing to show (outside a repo, unreadable).
+    /// The same rows side by side.
+    split: Vec<SplitRow>,
+    /// The view's width at the last paint: it picks the layout.
+    width: Rc<Cell<f32>>,
+    /// Why there is nothing to show (outside a repo).
     note: Option<SharedString>,
     scroll: ScrollArea,
     theme: Theme,
@@ -58,6 +67,8 @@ impl DiffView {
             old: Vec::new(),
             new: Vec::new(),
             rows: Vec::new(),
+            split: Vec::new(),
+            width: Rc::default(),
             note: None,
             scroll: ScrollArea::new(20.),
             theme,
@@ -76,11 +87,16 @@ impl DiffView {
         self.reload(cx);
     }
 
+    /// The repo holding the file, and the file from its top folder.
+    pub fn repo_file(&self, cx: &App) -> Option<(PathBuf, PathBuf)> {
+        let git = Git::global(cx)?;
+        let repo = git.read(cx).repo_of(&self.path)?;
+        Some((repo.root.clone(), repo.relative(&self.path)?))
+    }
+
     /// Reads both sides off the UI thread and diffs them.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let Some((repo, rel)) = Git::global(cx)
-            .and_then(|g| g.read(cx).repo_of(&self.path).and_then(|r| Some((r.root.clone(), r.relative(&self.path)?))))
-        else {
+        let Some((repo, rel)) = self.repo_file(cx) else {
             self.note = Some("Not in a git repository.".into());
             cx.notify();
             return;
@@ -110,6 +126,7 @@ impl DiffView {
                 .await;
             this.update(cx, |this, cx| {
                 this.rows = core_git::diff_rows(&old, &new);
+                this.split = core_git::split_rows(&this.rows);
                 let lines = |t: &str| t.lines().map(|l| SharedString::from(l.to_string())).collect();
                 (this.old, this.new) = (lines(&old), lines(&new));
                 this.note = None;
@@ -137,44 +154,23 @@ impl Render for DiffView {
         let line_h = settings.line_height;
         self.scroll.tick(window, cx.reduce_motion());
         let changed = self.rows.iter().any(|r| !matches!(r, DiffRow::Same { .. }));
-        let number_w = settings.font_size * 0.6 * NUMBER_CHARS;
+        let char_w = settings.font_size * 0.6;
+        let number_w = char_w * NUMBER_CHARS;
+        let split = self.width.get() >= SPLIT_MIN_W;
+        let (removed_bg, added_bg) = (Hsla { a: TINT, ..t.ansi[1] }, Hsla { a: TINT, ..t.ansi[2] });
 
-        // Only the rows in view, placed at their height in the whole.
-        let first = (self.scroll.scroll.offset() / line_h).floor().max(0.) as usize;
-        let shown = (self.scroll.view_height() / line_h).ceil() as usize + 2;
-        let rows = self.rows.iter().enumerate().skip(first).take(shown).map(|(i, row)| {
-            let (old, new, text, tint): (Option<usize>, Option<usize>, SharedString, Option<Hsla>) = match *row {
-                DiffRow::Same { old, new } => {
-                    (Some(old), Some(new), self.new.get(new).cloned().unwrap_or_default(), None)
-                }
-                DiffRow::Removed { old } => (
-                    Some(old),
-                    None,
-                    self.old.get(old).cloned().unwrap_or_default(),
-                    Some(Hsla { a: TINT, ..t.ansi[1] }),
-                ),
-                DiffRow::Added { new } => (
-                    None,
-                    Some(new),
-                    self.new.get(new).cloned().unwrap_or_default(),
-                    Some(Hsla { a: TINT, ..t.ansi[2] }),
-                ),
-            };
-            let number = |n: Option<usize>| {
-                div()
-                    .w(px(number_w))
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .pr(px(space::S8))
-                    .text_color(t.text_faint)
-                    .child(n.map(|n| (n + 1).to_string()).unwrap_or_default())
-            };
-            let sign = match (old, new) {
-                (Some(_), None) => "−",
-                (None, Some(_)) => "+",
-                _ => "",
-            };
+        let number = |n: Option<usize>| {
+            div()
+                .w(px(number_w))
+                .flex_none()
+                .flex()
+                .justify_end()
+                .pr(px(space::S8))
+                .text_color(t.text_faint)
+                .child(n.map(|n| (n + 1).to_string()).unwrap_or_default())
+        };
+        let sign = |s: &'static str| div().w(px(space::S16)).flex_none().text_color(t.text_muted).child(s);
+        let row_at = |i: usize| -> Div {
             div()
                 .absolute()
                 .top(px(i as f32 * line_h))
@@ -185,16 +181,54 @@ impl Render for DiffView {
                 .items_center()
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .when_some(tint, |d, c| d.bg(c))
-                .child(number(old))
-                .child(number(new))
-                .child(div().w(px(space::S16)).flex_none().text_color(t.text_muted).child(sign))
-                .child(text)
-        });
+        };
+        let line = |lines: &[SharedString], n: Option<usize>| n.and_then(|n| lines.get(n).cloned());
+
+        // Only the rows in view, placed at their height in the whole.
+        let first = (self.scroll.scroll.offset() / line_h).floor().max(0.) as usize;
+        let shown = (self.scroll.view_height() / line_h).ceil() as usize + 2;
+        let (count, rows): (usize, Vec<Div>) = if split {
+            let half = |n: Option<usize>, lines: &[SharedString], tint: Hsla, changed: bool| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    // In a change: the side with a line tinted, the other shaded.
+                    .when(changed, |d| d.bg(if n.is_some() { tint } else { t.hairline }))
+                    .child(number(n))
+                    .child(sign(""))
+                    .children(line(lines, n))
+            };
+            let rows = self.split.iter().enumerate().skip(first).take(shown).map(|(i, r)| {
+                row_at(i)
+                    .child(half(r.old, &self.old, removed_bg, r.changed))
+                    .child(div().w(px(1.)).h_full().flex_none().bg(t.hairline))
+                    .child(half(r.new, &self.new, added_bg, r.changed))
+            });
+            (self.split.len(), rows.collect())
+        } else {
+            let rows = self.rows.iter().enumerate().skip(first).take(shown).map(|(i, row)| {
+                let (old, new, text, mark, tint) = match *row {
+                    DiffRow::Same { old, new } => (Some(old), Some(new), line(&self.new, Some(new)), "", None),
+                    DiffRow::Removed { old } => (Some(old), None, line(&self.old, Some(old)), "−", Some(removed_bg)),
+                    DiffRow::Added { new } => (None, Some(new), line(&self.new, Some(new)), "+", Some(added_bg)),
+                };
+                row_at(i)
+                    .when_some(tint, |d, c| d.bg(c))
+                    .child(number(old))
+                    .child(number(new))
+                    .child(sign(mark))
+                    .children(text)
+            });
+            (self.rows.len(), rows.collect())
+        };
         let body = div()
             .relative()
             .w_full()
-            .h(px(self.rows.len() as f32 * line_h))
+            .h(px(count as f32 * line_h))
             .font_family(SharedString::from(settings.font(&t)))
             .text_size(px(settings.font_size))
             .children(rows);
@@ -211,14 +245,26 @@ impl Render for DiffView {
                 (None, false) => format!("{} — no changes", self.what()),
                 (None, true) => self.what(),
             });
-        div().size_full().flex().flex_col().bg(t.editor).text_color(t.text).child(header).child(
-            self.scroll
-                .render("git-diff", window, body)
-                .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                    this.scroll.wheel(e);
-                    cx.notify();
-                }))
-                .flex_1(),
-        )
+        let width = self.width.clone();
+        let measure =
+            gpui::canvas(move |b, _, _| width.set(b.size.width.as_f32()), |_, _, _, _| {}).absolute().size_full();
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(t.editor)
+            .text_color(t.text)
+            .child(measure)
+            .child(header)
+            .child(
+                self.scroll
+                    .render("git-diff", window, body)
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                        this.scroll.wheel(e);
+                        cx.notify();
+                    }))
+                    .flex_1(),
+            )
     }
 }

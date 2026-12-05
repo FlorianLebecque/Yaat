@@ -450,14 +450,23 @@ pub fn diff_rows(old: &str, new: &str) -> Vec<DiffRow> {
     rows
 }
 
-/// The rows side by side: the old line left, the new right; in a change,
-/// removed and added lines pair up in order, the shorter side padded.
-pub fn split_rows(rows: &[DiffRow]) -> Vec<(Option<usize>, Option<usize>)> {
+/// A row side by side: the old line left, the new right, either missing
+/// where the other side has more lines; `changed` in a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplitRow {
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub changed: bool,
+}
+
+/// The rows side by side: in a change, removed and added lines pair up in
+/// order, the shorter side padded.
+pub fn split_rows(rows: &[DiffRow]) -> Vec<SplitRow> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < rows.len() {
         if let DiffRow::Same { old, new } = rows[i] {
-            out.push((Some(old), Some(new)));
+            out.push(SplitRow { old: Some(old), new: Some(new), changed: false });
             i += 1;
             continue;
         }
@@ -468,7 +477,7 @@ pub fn split_rows(rows: &[DiffRow]) -> Vec<(Option<usize>, Option<usize>)> {
             rows[i..].iter().map_while(|r| if let DiffRow::Added { new } = r { Some(*new) } else { None }).collect();
         i += added.len();
         for k in 0..removed.len().max(added.len()) {
-            out.push((removed.get(k).copied(), added.get(k).copied()));
+            out.push(SplitRow { old: removed.get(k).copied(), new: added.get(k).copied(), changed: true });
         }
     }
     out
@@ -777,11 +786,22 @@ mod tests {
                 Added { new: 4 }
             ]
         );
+        let pairs =
+            |rows: &[DiffRow]| split_rows(rows).into_iter().map(|r| (r.old, r.new, r.changed)).collect::<Vec<_>>();
         assert_eq!(
-            split_rows(&rows),
-            [(Some(0), Some(0)), (Some(1), Some(1)), (Some(2), Some(2)), (Some(3), Some(3)), (None, Some(4))]
+            pairs(&rows),
+            [
+                (Some(0), Some(0), false),
+                (Some(1), Some(1), true),
+                (Some(2), Some(2), true),
+                (Some(3), Some(3), false),
+                (None, Some(4), true)
+            ]
         );
-        assert_eq!(split_rows(&diff_rows("a\nb\nc\n", "a\n")), [(Some(0), Some(0)), (Some(1), None), (Some(2), None)]);
+        assert_eq!(
+            pairs(&diff_rows("a\nb\nc\n", "a\n")),
+            [(Some(0), Some(0), false), (Some(1), None, true), (Some(2), None, true)]
+        );
     }
 
     #[test]
