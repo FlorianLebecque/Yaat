@@ -62,6 +62,16 @@ pub fn files(repo: &Repo, group: Group) -> Vec<(&FileStatus, Change)> {
 /// The open buffers of the files under a path (a file, or a repo's folder).
 pub type OpenBuffers = Rc<dyn Fn(&Path, &mut App) -> Vec<Entity<FileBuffer>>>;
 
+/// How a commit is made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    Commit,
+    /// Replaces the last commit (keeping its message when the field is empty).
+    Amend,
+    /// Commits, then pushes.
+    AndPush,
+}
+
 /// How long a destructive button waits for its second click.
 const CONFIRM: Duration = Duration::from_secs(3);
 
@@ -94,7 +104,7 @@ impl ScmView {
         let at = repo.to_path_buf();
         cx.subscribe(&field, move |this, _, event, cx| {
             if let EditorEvent::Submit = event {
-                this.commit(at.clone(), false, cx);
+                this.commit(at.clone(), How::Commit, cx);
             }
         })
         .detach();
@@ -104,18 +114,55 @@ impl ScmView {
 
     /// Commits in `repo` with its field's message (a smart commit when
     /// nothing is staged); the field empties once it worked.
-    fn commit(&mut self, repo: PathBuf, amend: bool, cx: &mut Context<Self>) {
+    /// `how`: a plain commit, an amend, or a commit then a push.
+    fn commit(&mut self, repo: PathBuf, how: How, cx: &mut Context<Self>) {
         let field = self.message(&repo, cx);
         let message = field.read(cx).text(cx);
         let Some(git) = Git::global(cx) else { return };
+        let doing = match how {
+            How::Commit => "Committing",
+            How::Amend => "Amending",
+            How::AndPush => "Committing and pushing",
+        };
         git.update(cx, |git, cx| {
             git.act_then(
                 &repo,
-                if amend { "Amending" } else { "Committing" },
-                move |r| core_git::commit(r, &message, amend),
+                doing,
+                move |r| {
+                    core_git::commit(r, &message, how == How::Amend)?;
+                    if how == How::AndPush { core_git::push(r) } else { Ok(()) }
+                },
                 move |cx, worked| {
                     if worked {
                         field.update(cx, |f, cx| f.clear(cx));
+                    }
+                },
+                cx,
+            )
+        });
+    }
+
+    /// Undoes the last commit, its changes staged and its message back in
+    /// the field to commit again.
+    fn undo_commit(&mut self, repo: PathBuf, cx: &mut Context<Self>) {
+        let field = self.message(&repo, cx);
+        let Some(git) = Git::global(cx) else { return };
+        let message = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let got = message.clone();
+        git.update(cx, |git, cx| {
+            git.act_then(
+                &repo,
+                "Undoing the last commit",
+                move |r| {
+                    *got.lock().unwrap() = Some(core_git::undo_commit(r)?);
+                    Ok(())
+                },
+                move |cx, _| {
+                    if let Some(m) = message.lock().unwrap().take() {
+                        field.update(cx, |f, cx| {
+                            f.clear(cx);
+                            f.insert(&m, cx);
+                        });
                     }
                 },
                 cx,
@@ -306,8 +353,41 @@ impl Render for ScmView {
                             .hover(|d| d.bg(t.accent_fill_strong))
                             .cursor_pointer()
                             .child(if staged { "Commit" } else { "Commit All" })
-                            .on_click(cx.listener(move |this, _, _, cx| this.commit(r.clone(), false, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.commit(r.clone(), How::Commit, cx))),
                     )
+                    .child({
+                        let small = |id: &'static str, label: &'static str| {
+                            div()
+                                .id((id, n))
+                                .px(px(space::S6))
+                                .rounded(px(t.style.small_radius))
+                                .text_size(px(fonts::CAPTION))
+                                .text_color(t.text_muted)
+                                .cursor_pointer()
+                                .hover(|d| d.bg(t.card_hover).text_color(t.text))
+                                .child(label)
+                        };
+                        let (r1, r2, r3) = (repo.root.clone(), repo.root.clone(), repo.root.clone());
+                        let has_commit = repo.status.branch.oid.is_some();
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(space::S4))
+                            .child(
+                                small("scm-commit-push", "Commit & Push").on_click(
+                                    cx.listener(move |this, _, _, cx| this.commit(r1.clone(), How::AndPush, cx)),
+                                ),
+                            )
+                            .when(has_commit, |d| {
+                                d.child(small("scm-amend", "Amend").on_click(
+                                    cx.listener(move |this, _, _, cx| this.commit(r2.clone(), How::Amend, cx)),
+                                ))
+                                .child(
+                                    small("scm-undo", "Undo Last Commit")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.undo_commit(r3.clone(), cx))),
+                                )
+                            })
+                    })
                     .into_any_element(),
             );
             if let Some(e) = git.and_then(|g| g.errors.get(&repo.root)) {
