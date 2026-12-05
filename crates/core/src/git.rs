@@ -190,12 +190,19 @@ fn changes(xy: &str) -> (Option<Change>, Option<Change>) {
     (c.next().and_then(one), c.next().and_then(one))
 }
 
-/// `path` (from the repo's top folder) as HEAD has it, filtered as a
-/// checkout writes it (line endings, LFS); None when HEAD has no such file
-/// (new, untracked, no commit yet) or git cannot tell.
+/// `path` (from the repo's top folder) as HEAD stores it; None when HEAD has
+/// no such file (new, untracked, no commit yet) or git cannot tell. Not
+/// filtered as a checkout would be (`--filters`): that runs the smudge
+/// programs a repo's own config names, so LFS files read as their pointer.
 pub fn head_bytes(repo: &Path, path: &Path) -> Option<Vec<u8>> {
     let spec = format!("HEAD:{}", path.to_string_lossy().replace('\\', "/"));
-    run(repo, &["cat-file", "--filters", &spec]).ok()
+    run(repo, &["cat-file", "blob", &spec]).ok()
+}
+
+/// HEAD's text with the line endings the working text uses, as `autocrlf`
+/// or `eol=crlf` check it out, so only real changes differ.
+pub fn as_checked_out(head: String, current: &str) -> String {
+    if current.contains("\r\n") && !head.contains("\r\n") { head.replace('\n', "\r\n") } else { head }
 }
 
 /// A block of lines that differs between HEAD and the working text.
@@ -326,12 +333,16 @@ mod tests {
         git(&dir, &["init", "-q"]);
         // Stored with LF, checked out with CRLF: HEAD reads as checked out.
         git(&dir, &["config", "core.autocrlf", "true"]);
-        write(&dir, "f.txt", "a\r\nb\r\nc\r\n");
+        let working = "a\r\nb\r\nc\r\n";
+        write(&dir, "f.txt", working);
         assert_eq!(head_bytes(&dir, Path::new("f.txt")), None);
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-qm", "one"]);
-        let head = String::from_utf8(head_bytes(&dir, Path::new("f.txt")).unwrap()).unwrap();
-        assert_eq!(head, "a\r\nb\r\nc\r\n");
+        let stored = String::from_utf8(head_bytes(&dir, Path::new("f.txt")).unwrap()).unwrap();
+        assert_eq!(stored, "a\nb\nc\n");
+        let head = as_checked_out(stored, working);
+        assert_eq!(head, working);
+        assert_eq!(as_checked_out("a\n".into(), "a\n"), "a\n");
 
         // b changed, d added after c.
         let h = hunks(&head, "a\r\nB\r\nc\r\nd\r\n");
