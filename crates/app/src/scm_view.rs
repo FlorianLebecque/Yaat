@@ -182,9 +182,9 @@ impl ScmView {
                 }
                 let naming = this.naming.remove(&at).unwrap_or(Naming::New { from: None });
                 let done = field.clone();
-                let op: Box<dyn FnOnce(&Path) -> Result<(), String> + Send> = match naming {
-                    Naming::New { from } => Box::new(move |r| core_git::create_branch(r, &name, from.as_deref())),
-                    Naming::Rename(old) => Box::new(move |r| core_git::rename_branch(r, &old, &name)),
+                let op = move |r: &Path| match &naming {
+                    Naming::New { from } => core_git::create_branch(r, &name, from.as_deref()),
+                    Naming::Rename(old) => core_git::rename_branch(r, old, &name),
                 };
                 if let Some(git) = Git::global(cx) {
                     git.update(cx, |git, cx| {
