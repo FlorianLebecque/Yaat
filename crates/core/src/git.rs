@@ -23,11 +23,20 @@ fn command(dir: &Path) -> Command {
     // status faster. Reading status must not take the index lock a
     // terminal's git wants either.
     git.args(["-c", "core.fsmonitor=false"]).current_dir(dir).env("GIT_OPTIONAL_LOCKS", "0");
+    // No terminal to answer in: a credential prompt fails at once, with
+    // git's message, instead of waiting unseen.
+    git.env("GIT_TERMINAL_PROMPT", "0");
     git
 }
 
+/// The output of a run that succeeded; else what git said, on either
+/// stream (a merge reports its conflicts on its output).
 fn finish(out: std::process::Output) -> Result<Vec<u8>, String> {
-    if out.status.success() { Ok(out.stdout) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let said = [&out.stderr, &out.stdout].map(|s| String::from_utf8_lossy(s).trim().to_string());
+    Err(said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n"))
 }
 
 /// Runs `git args` in `dir`; its output, or its error message.
@@ -298,6 +307,15 @@ pub fn stage_lines(repo: &Path, path: &Path, current: &str, lines: Range<usize>)
     Ok(())
 }
 
+/// Pulls the branch's upstream into it, then pushes it there, as the
+/// user's config says (merge or rebase, hooks, credentials). The first
+/// error stops it.
+pub fn sync(repo: &Path) -> Result<(), String> {
+    run(repo, &["pull"])?;
+    run(repo, &["push"])?;
+    Ok(())
+}
+
 /// A line's mark in the gutter, against HEAD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -517,6 +535,46 @@ mod tests {
         stage_lines(&dir, Path::new("f.txt"), working, 3..3).unwrap();
         assert_eq!(index(&dir), "a\nB\nc\nnew\ne\n");
         assert!(stage_lines(&dir, Path::new("absent.txt"), "", 0..1).is_err());
+    }
+
+    #[test]
+    fn sync_pulls_then_pushes_and_stops_at_a_conflict() {
+        let dir = scratch("sync");
+        git(&dir, &["init", "-q", "--bare", "-b", "main", "up.git"]);
+        git(&dir, &["clone", "-q", "up.git", "a"]);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        write(&a, "f.txt", "base\n");
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-qm", "base"]);
+        git(&a, &["push", "-q", "-u", "origin", "main"]);
+        git(&dir, &["clone", "-q", "up.git", "b"]);
+        for (k, v) in [("pull.rebase", "false"), ("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")]
+        {
+            git(&b, &["config", k, v]);
+        }
+
+        // Theirs and ours touch different files: both end up on both sides.
+        write(&a, "f.txt", "theirs\n");
+        git(&a, &["commit", "-qam", "theirs"]);
+        git(&a, &["push", "-q"]);
+        write(&b, "g.txt", "ours\n");
+        git(&b, &["add", "."]);
+        git(&b, &["commit", "-qm", "ours"]);
+        sync(&b).unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("f.txt")).unwrap(), "theirs\n");
+        let s = status(&b).unwrap().branch;
+        assert_eq!((s.ahead, s.behind), (0, 0));
+
+        // The same lines changed on both sides: git's message, the file conflicted.
+        git(&a, &["pull", "-q"]);
+        write(&a, "f.txt", "x\n");
+        git(&a, &["commit", "-qam", "x"]);
+        git(&a, &["push", "-q"]);
+        write(&b, "f.txt", "y\n");
+        git(&b, &["commit", "-qam", "y"]);
+        let err = sync(&b).unwrap_err();
+        assert!(err.to_lowercase().contains("conflict"), "{err}");
+        assert_eq!(get(&status(&b).unwrap(), "f.txt").unstaged, Some(Change::Conflicted));
     }
 
     #[test]

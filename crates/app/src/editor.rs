@@ -725,11 +725,9 @@ impl Editor {
         if file.path.as_os_str().is_empty() {
             return;
         }
-        // Repos are named by their real path.
-        let path = file.path.canonicalize().unwrap_or_else(|_| file.path.clone());
-        let format = file.format;
-        let repo = Git::global(cx).and_then(|g| g.read(cx).repo_of(&path).map(|r| r.root.clone()));
-        self.repo_file = repo.and_then(|r| Some((r.clone(), path.strip_prefix(&r).ok()?.to_path_buf())));
+        let (path, format) = (file.path.clone(), file.format);
+        self.repo_file = Git::global(cx)
+            .and_then(|g| g.read(cx).repo_of(&path).and_then(|r| Some((r.root.clone(), r.relative(&path)?))));
         let Some((repo, rel)) = self.repo_file.clone() else {
             if self.base.take().is_some() {
                 self.refresh(cx);

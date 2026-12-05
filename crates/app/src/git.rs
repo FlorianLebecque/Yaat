@@ -26,15 +26,15 @@ impl Module for GitModule {
             let git = Git::install(root.to_path_buf(), cx);
             cx.observe(&git, |_, _, cx| cx.notify()).detach();
         });
+        r.command("git.sync", "Git: Sync (Pull, then Push)", |_, _, cx| {
+            if let Some(git) = Git::global(cx) {
+                git.update(cx, |git, cx| git.sync(cx));
+            }
+        });
         r.status_item("git.branch", StatusSide::Left, |s, cx| {
             let git = Git::global(cx)?;
             let git = git.read(cx);
-            if git.root != s.root {
-                return None;
-            }
-            // The repo of the file shown, else the project's.
-            let shown = crate::editor::active(cx).map(|e| e.read(cx).buffer().read(cx).path.clone());
-            let repo = shown.and_then(|p| git.repo_of(&p)).or(git.repos.first())?;
+            let repo = git.shown_repo(s.root, cx)?;
             let b = &repo.status.branch;
             let name = match (&b.name, &b.oid) {
                 (Some(name), _) => name.clone(),
@@ -52,6 +52,47 @@ impl Module for GitModule {
             )
         })
         .order(0);
+        // How the branch stands with its upstream; a click syncs.
+        r.status_item("git.sync", StatusSide::Left, |s, cx| {
+            let git = Git::global(cx)?;
+            let git = git.read(cx);
+            let repo = git.shown_repo(s.root, cx)?;
+            let b = &repo.status.branch;
+            let t = s.theme;
+            let (text, color) = match (&repo.sync, &b.upstream) {
+                (Sync::Running, _) => ("syncing…".to_string(), t.text_faint),
+                (Sync::Failed(e), _) => (format!("sync failed: {}", verdict(e)), t.ansi[1]),
+                (Sync::Idle, Some(_)) => (format!("↓{} ↑{}", b.behind, b.ahead), t.text_muted),
+                (Sync::Idle, None) => return None,
+            };
+            Some(div().text_color(color).child(text).into_any_element())
+        })
+        .order(1)
+        .command("git.sync");
+    }
+}
+
+/// What git concluded: its last line before any hints ("Automatic merge
+/// failed; …", "error: failed to push …", "fatal: …").
+fn verdict(said: &str) -> &str {
+    said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("hint:")).unwrap_or(said)
+}
+
+/// The last sync of a repo, while it shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Sync {
+    #[default]
+    Idle,
+    Running,
+    /// What git said; cleared by the next sync.
+    Failed(String),
+}
+
+impl Repo {
+    /// `path` from the repo's top folder, whether named by its real path or
+    /// as the project names it; None outside the repo.
+    pub fn relative(&self, path: &Path) -> Option<PathBuf> {
+        path.strip_prefix(&self.root).or_else(|_| path.strip_prefix(&self.shown)).ok().map(Path::to_path_buf)
     }
 }
 
@@ -69,8 +110,11 @@ pub enum Tint {
 
 /// One repo of the project, as last read.
 pub struct Repo {
-    /// Its top folder.
+    /// Its top folder, its real path; `shown`, as the project names it
+    /// (symlinks kept).
     pub root: PathBuf,
+    pub shown: PathBuf,
+    pub sync: Sync,
     pub status: Status,
     /// Watched for changes: its git folder and the folders of its files.
     folders: Vec<PathBuf>,
@@ -119,7 +163,44 @@ impl Git {
 
     /// The repo holding `path`: the innermost, when repos nest.
     pub fn repo_of(&self, path: &Path) -> Option<&Repo> {
-        self.repos.iter().filter(|r| path.starts_with(&r.root)).max_by_key(|r| r.root.components().count())
+        self.repos.iter().filter(|r| r.relative(path).is_some()).max_by_key(|r| r.root.components().count())
+    }
+
+    /// The repo of the file shown, else the project's; None for another
+    /// project's window or outside a repo.
+    pub fn shown_repo(&self, root: &Path, cx: &App) -> Option<&Repo> {
+        if self.root != root {
+            return None;
+        }
+        let shown = crate::editor::active(cx).map(|e| e.read(cx).buffer().read(cx).path.clone());
+        shown.and_then(|p| self.repo_of(&p)).or(self.repos.first())
+    }
+
+    /// Pulls then pushes the repo shown, off the UI thread; its status item
+    /// says how it goes.
+    pub fn sync(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let Some(repo) = self.shown_repo(&root, cx).filter(|r| r.sync != Sync::Running).map(|r| r.root.clone()) else {
+            return;
+        };
+        self.set_sync(&repo, Sync::Running, cx);
+        cx.spawn(async move |this, cx| {
+            let at = repo.clone();
+            let done = cx.background_executor().spawn(async move { git::sync(&at) }).await;
+            this.update(cx, |git, cx| {
+                git.set_sync(&repo, done.err().map_or(Sync::Idle, Sync::Failed), cx);
+                git.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_sync(&mut self, repo: &Path, sync: Sync, cx: &mut Context<Self>) {
+        if let Some(r) = self.repos.iter_mut().find(|r| r.root == repo) {
+            r.sync = sync;
+            cx.notify();
+        }
     }
 
     /// How `path` (as the project names it) shows: its own tint, else that of
@@ -143,6 +224,13 @@ impl Git {
         cx.spawn(async move |this, cx| {
             let repos = cx.background_executor().spawn(async move { read(&root) }).await;
             this.update(cx, |git, cx| {
+                // A sync under way or failed stays shown across reads.
+                let mut repos = repos;
+                for r in &mut repos {
+                    if let Some(old) = git.repos.iter().find(|o| o.root == r.root) {
+                        r.sync = old.sync.clone();
+                    }
+                }
                 git.repos = repos;
                 git.reading = false;
                 // The folders may have changed: watch them.
@@ -176,7 +264,7 @@ fn read(project: &Path) -> Vec<Repo> {
                 Err(_) => root.clone(),
             };
             let tints = tints(&shown, &status);
-            Some(Repo { root, status, folders, tints })
+            Some(Repo { root, shown, sync: Sync::Idle, status, folders, tints })
         })
         .collect()
 }
@@ -229,4 +317,12 @@ fn files_and_the_folders_above_them_are_tinted() {
     assert_eq!(at("/p/build"), Some(Tint::Ignored));
     assert_eq!(at("/p/gone.rs"), Some(Tint::Modified));
     assert_eq!(at("/p"), None);
+}
+
+#[test]
+fn the_verdict_is_the_last_line_before_hints() {
+    let said = "From /up\n   a..b  main -> origin/main\nAuto-merging f.txt\nCONFLICT (content): Merge conflict in f.txt\nAutomatic merge failed; fix conflicts and then commit the result.";
+    assert_eq!(verdict(said), "Automatic merge failed; fix conflicts and then commit the result.");
+    let push = "To /up\n ! [rejected]  main -> main (fetch first)\nerror: failed to push some refs to '/up'\nhint: Updates were rejected\nhint: ";
+    assert_eq!(verdict(push), "error: failed to push some refs to '/up'");
 }
