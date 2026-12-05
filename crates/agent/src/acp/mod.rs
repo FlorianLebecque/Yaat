@@ -81,7 +81,8 @@ enum Pending {
     NewSession,
     Prompt,
     /// `session/set_config_option`, answered with every option's new value.
-    Config,
+    /// `start`: an option asked for at the session's start, which prompts wait for.
+    Config { id: String, start: bool },
 }
 
 #[derive(Default)]
@@ -92,6 +93,9 @@ struct State {
     /// A `session/prompt` is waiting for its result.
     busy: bool,
     shutdown_requested: bool,
+    /// Start options not yet acknowledged: prompts wait for them, so none
+    /// runs in a mode other than the one chosen.
+    starting: usize,
     mapper: protocol::Mapper,
     /// The last `ContextUsage`, re-sent on `request_context_usage`.
     context: Option<AgentEvent>,
@@ -239,10 +243,10 @@ impl AcpSession {
             .ok_or_else(|| anyhow!("the agent session is not open yet"))
     }
 
-    fn set_option(&self, id: &str, value: &str) -> anyhow::Result<()> {
+    fn set_option(&self, id: &str, value: &str, start: bool) -> anyhow::Result<()> {
         let session_id = self.session_id()?;
         self.request(
-            Pending::Config,
+            Pending::Config { id: id.to_string(), start },
             "session/set_config_option",
             json!({ "sessionId": session_id, "configId": id, "value": value }),
         )
@@ -350,9 +354,12 @@ impl AcpSession {
                 let what = match kind {
                     Pending::Init => "initialize",
                     Pending::NewSession => "session/new",
-                    Pending::Config => "session/set_config_option",
+                    Pending::Config { .. } => "session/set_config_option",
                     Pending::Prompt => unreachable!(),
                 };
+                if let Pending::Config { id, start } = &kind {
+                    self.option_failed(id, *start);
+                }
                 self.emit(AgentEvent::Log(format!(
                     "{what} failed: {}",
                     error.unwrap()
@@ -370,19 +377,62 @@ impl AcpSession {
             }
             Pending::NewSession => {
                 let r = &m["result"];
-                self.inner.state.lock().unwrap().session_id =
-                    r["sessionId"].as_str().map(str::to_string);
+                {
+                    let mut s = self.inner.state.lock().unwrap();
+                    s.session_id = r["sessionId"].as_str().map(str::to_string);
+                    s.starting = self.inner.start.len();
+                }
                 // Reported once the options are set; sent before any prompt.
                 if self.inner.start.is_empty() {
                     self.configured(&r["configOptions"]);
                 }
                 for (id, value) in &self.inner.start {
-                    let _ = self.set_option(id, value);
+                    if self.set_option(id, value, true).is_err() {
+                        self.option_failed(id, true);
+                    }
                 }
                 self.pump();
             }
-            Pending::Config => self.configured(&m["result"]["configOptions"]),
+            Pending::Config { start, .. } => {
+                if start {
+                    self.inner.state.lock().unwrap().starting -= 1;
+                }
+                self.configured(&m["result"]["configOptions"]);
+                self.pump();
+            }
         }
+    }
+
+    /// An option was not set. The mode decides what the agent may do: when
+    /// the starting one fails, the prompts waiting for it are dropped rather
+    /// than run in another; later, the mode in force is reported back.
+    fn option_failed(&self, id: &str, start: bool) {
+        let mode = {
+            let mut s = self.inner.state.lock().unwrap();
+            if start {
+                s.starting = s.starting.saturating_sub(1);
+            }
+            s.config.mode.clone()
+        };
+        if id != "mode" {
+            self.pump();
+            return;
+        }
+        if start {
+            let dropped = std::mem::take(&mut self.inner.state.lock().unwrap().queue);
+            if !dropped.is_empty() {
+                self.emit(AgentEvent::TurnFinished(crate::TurnResult {
+                    subtype: "error_mode".into(),
+                    is_error: true,
+                    text: Some("The agent could not switch to the chosen mode; the prompt was not sent.".into()),
+                    ..Default::default()
+                }));
+            }
+        }
+        if let Some(mode) = mode {
+            self.emit(AgentEvent::PermissionMode(mode));
+        }
+        self.pump();
     }
 
     /// Takes the agent's config options and reports the session with them.
@@ -411,7 +461,7 @@ impl AcpSession {
     /// ends the process when shutting down with nothing left.
     fn pump(&self) {
         let mut s = self.inner.state.lock().unwrap();
-        if s.busy {
+        if s.busy || s.starting > 0 {
             return;
         }
         let Some(session_id) = s.session_id.clone() else {
@@ -476,15 +526,15 @@ impl AgentSession for AcpSession {
 
     /// OpenCode's `build` and `plan`.
     fn set_permission_mode(&self, mode: &str) -> anyhow::Result<()> {
-        self.set_option("mode", mode)
+        self.set_option("mode", mode, false)
     }
 
     fn set_effort(&self, level: &str) -> anyhow::Result<()> {
-        self.set_option("effort", level)
+        self.set_option("effort", level, false)
     }
 
     fn set_model(&self, model: &str) -> anyhow::Result<()> {
-        self.set_option("model", model)
+        self.set_option("model", model, false)
     }
 
     fn interrupt(&self) -> anyhow::Result<()> {

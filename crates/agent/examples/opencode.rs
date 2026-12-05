@@ -1,6 +1,6 @@
 //! Runs an OpenCode session over ACP from the terminal and prints its events.
 //!
-//!   cargo run -p yaat-agent --example opencode -- <project-dir> [--model <id>] [--deny] <prompt>...
+//!   cargo run -p yaat-agent --example opencode -- <project-dir> [--model <id>] [--mode <mode>] [--deny] <prompt>...
 //!
 //! Prompts are sent one per turn; the session ends after the last.
 //! Permission requests are allowed, or denied with --deny.
@@ -16,12 +16,17 @@ fn main() -> anyhow::Result<()> {
         args.remove(i);
         args.remove(i)
     });
+    let mode = args.iter().position(|a| a == "--mode").map(|i| {
+        args.remove(i);
+        args.remove(i)
+    });
     let deny = args.iter().position(|a| a == "--deny").map(|i| args.remove(i)).is_some();
     if args.len() < 2 {
-        anyhow::bail!("usage: opencode <project-dir> [--model <id>] [--deny] <prompt>...");
+        anyhow::bail!("usage: opencode <project-dir> [--model <id>] [--mode <mode>] [--deny] <prompt>...");
     }
     let mut config = AcpConfig::opencode(std::fs::canonicalize(args.remove(0))?);
     config.model = model;
+    config.mode = mode;
     let (session, events) = AcpSession::spawn(config)?;
     let turns = args.len();
     for p in &args {
