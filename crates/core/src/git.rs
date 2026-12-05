@@ -15,20 +15,24 @@ const SKIPPED: &[&str] = &["node_modules", "target", "vendor"];
 // ponytail: a fixed depth, as VS Code's `git.repositoryScanMaxDepth`; a setting if a project nests deeper.
 const SCAN_DEPTH: usize = 3;
 
+/// `git` in `dir`, as every run here starts it.
+fn command(dir: &Path) -> Command {
+    let mut git = Command::new("git");
+    // A repo's own config can name a program for fsmonitor, run by every
+    // status: a folder that is merely opened must not run it. It only makes
+    // status faster. Reading status must not take the index lock a
+    // terminal's git wants either.
+    git.args(["-c", "core.fsmonitor=false"]).current_dir(dir).env("GIT_OPTIONAL_LOCKS", "0");
+    git
+}
+
+fn finish(out: std::process::Output) -> Result<Vec<u8>, String> {
+    if out.status.success() { Ok(out.stdout) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
 /// Runs `git args` in `dir`; its output, or its error message.
 pub fn run(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("git")
-        // A repo's own config can name a program for fsmonitor, run by every
-        // status: a folder that is merely opened must not run it. It only
-        // makes status faster.
-        .args(["-c", "core.fsmonitor=false"])
-        .args(args)
-        .current_dir(dir)
-        // Reading status must not take the index lock a terminal's git wants.
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
-    if out.status.success() { Ok(out.stdout) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    finish(command(dir).args(args).output().map_err(|e| format!("cannot run git: {e}"))?)
 }
 
 /// The repos a project at `root` shows: the one `root` is in, if any, then
@@ -241,6 +245,50 @@ pub fn hunks(head: &str, current: &str) -> Vec<Hunk> {
         .collect()
 }
 
+/// Runs `git args` in `dir` with `input` on its standard input.
+fn run_with_input(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    use std::{io::Write, process::Stdio};
+    let mut child = command(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    child.stdin.take().expect("piped").write_all(input).map_err(|e| e.to_string())?;
+    finish(child.wait_with_output().map_err(|e| e.to_string())?)
+}
+
+/// Stages the lines `lines` of `current` (the working text of `path`, from
+/// the repo's top folder): the hunks of the index's text against it that
+/// touch them go into the index, nothing else. The index's text is changed
+/// as text and stored as a blob, so no patch has to apply and no filter a
+/// repo's config names runs; its line endings stay the index's.
+pub fn stage_lines(repo: &Path, path: &Path, current: &str, lines: Range<usize>) -> Result<(), String> {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let entry = String::from_utf8_lossy(&run(repo, &["ls-files", "-s", "--", &path])?).to_string();
+    // `mode sha stage\tpath`
+    let mode =
+        entry.split(' ').next().filter(|m| !m.is_empty()).ok_or_else(|| format!("{path} is not in the index"))?;
+    let stored = String::from_utf8(run(repo, &["cat-file", "blob", &format!(":{path}")])?)
+        .map_err(|_| format!("{path} is not UTF-8 in the index"))?;
+    let lf = !stored.contains("\r\n");
+    let index = as_checked_out(stored, current);
+    let touches = |r: &Range<usize>| r.start < lines.end.max(lines.start + 1) && lines.start < r.end.max(r.start + 1);
+    let mut staged = index.clone();
+    // From the end, so earlier byte ranges stay put.
+    for h in hunks(&index, current).iter().rev().filter(|h| touches(&h.current_lines)) {
+        staged.replace_range(h.head.clone(), &current[h.current.clone()]);
+    }
+    if lf {
+        staged = staged.replace("\r\n", "\n");
+    }
+    let sha = run_with_input(repo, &["hash-object", "-w", "--no-filters", "--stdin"], staged.as_bytes())?;
+    let sha = String::from_utf8_lossy(&sha).trim().to_string();
+    run(repo, &["update-index", "--cacheinfo", &format!("{mode},{sha},{path}")])?;
+    Ok(())
+}
+
 /// A line's mark in the gutter, against HEAD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -428,6 +476,35 @@ mod tests {
         assert_eq!(m("a\nb\n", &[]), [(1, DeletedBelow)]);
         // An agent's change in review shows no git mark.
         assert_eq!(m("a\nb\nnew\nc\nd\n", std::slice::from_ref(&(2..3))), []);
+    }
+
+    #[test]
+    fn one_hunk_is_staged_and_the_others_are_not() {
+        let dir = scratch("stage");
+        git(&dir, &["init", "-q"]);
+        write(&dir, "f.txt", "a\nb\nc\nd\ne\n");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        // b changed, a line added after d.
+        let working = "a\nB\nc\nd\nnew\ne\n";
+        write(&dir, "f.txt", working);
+        stage_lines(&dir, Path::new("f.txt"), working, 4..5).unwrap();
+        let index = |d: &Path| String::from_utf8(run(d, &["cat-file", "blob", ":f.txt"]).unwrap()).unwrap();
+        assert_eq!(index(&dir), "a\nb\nc\nd\nnew\ne\n");
+        // The other one, from a line in it; then nothing is left to stage.
+        stage_lines(&dir, Path::new("f.txt"), working, 1..2).unwrap();
+        assert_eq!(index(&dir), working);
+        let f = get(&status(&dir).unwrap(), "f.txt").clone();
+        assert_eq!((f.staged, f.unstaged), (Some(Change::Modified), None));
+
+        // A removal, staged from the line where it was; CRLF working text
+        // over an LF index keeps the index LF.
+        git(&dir, &["config", "core.autocrlf", "true"]);
+        let working = "a\r\nB\r\nc\r\nnew\r\ne\r\n";
+        write(&dir, "f.txt", working);
+        stage_lines(&dir, Path::new("f.txt"), working, 3..3).unwrap();
+        assert_eq!(index(&dir), "a\nB\nc\nnew\ne\n");
+        assert!(stage_lines(&dir, Path::new("absent.txt"), "", 0..1).is_err());
     }
 
     #[test]
