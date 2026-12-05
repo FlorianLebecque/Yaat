@@ -178,7 +178,13 @@ impl Module for WorkspaceModule {
         r.submenu("editor", registry::OPEN_WITH, "Open With").group("0_open");
         r.menu_command("file_tree.entry", "file.reveal_in_file_manager").group("2_reveal");
         r.command("file.move_to_trash", "Move to Trash", |w, _, cx| w.move_target_to_trash(cx)).when("resource.path");
-        r.menu_command("file_tree.entry", "file.move_to_trash").group("4_trash");
+        r.menu_command("file_tree.entry", "file.move_to_trash").group("4_trash").order(1);
+        r.command("file.new_file", "New File…", |w, window, cx| w.new_in_tree(false, window, cx));
+        r.command("file.new_folder", "New Folder…", |w, window, cx| w.new_in_tree(true, window, cx));
+        r.command("file.rename", "Rename…", |w, window, cx| w.rename_in_tree(window, cx)).when("resource.path").key("f2");
+        r.menu_command("file_tree.entry", "file.new_file").group("0_new").order(0);
+        r.menu_command("file_tree.entry", "file.new_folder").group("0_new").order(1);
+        r.menu_command("file_tree.entry", "file.rename").group("4_trash").order(0);
         r.menu_command("file_tree.entry", "file.copy_path").group("3_path").order(0);
         r.menu_command("file_tree.entry", "file.copy_relative_path").group("3_path").order(1);
 
@@ -801,7 +807,7 @@ impl Workspace {
         let item = match kind {
             TabKind::FileTree => {
                 let (root, expanded) = (self.root.clone(), self.layout.expanded.clone());
-                let view = cx.new(|_| FileTreeView::new(root, &expanded, theme));
+                let view = cx.new(|cx| FileTreeView::new(root, &expanded, theme, cx));
                 let sub = cx.subscribe(&view, |this, view, event, cx| match event {
                     FileTreeEvent::Open(path) => {
                         this.origin = Origin::User;
@@ -815,6 +821,12 @@ impl Workspace {
                         let target = menus::MenuTarget::Entry { path: path.clone(), is_dir: *is_dir };
                         this.open_context_menu(target, *position, cx);
                     }
+                    FileTreeEvent::Created { path, is_dir: false } => {
+                        this.origin = Origin::User;
+                        this.open_file(path, cx)
+                    }
+                    FileTreeEvent::Created { .. } => {}
+                    FileTreeEvent::Renamed { from, to } => this.moved(from, to, cx),
                 });
                 self.subscriptions.insert(tab, sub);
                 Item::Tree(view)
@@ -1289,14 +1301,81 @@ impl Workspace {
     /// its row into view.
     fn reveal_in_tree(&mut self, cx: &mut Context<Self>) {
         let Some((path, _)) = self.target_path() else { return };
+        if let Some(tree) = self.show_tree(cx) {
+            tree.update(cx, |tree, cx| tree.reveal(&path, cx));
+        }
+    }
+
+    /// Brings the file tree up, making one if there is none.
+    fn show_tree(&mut self, cx: &mut Context<Self>) -> Option<Entity<FileTreeView>> {
         let tree_tab = match self.layout.find_tab(&TabKind::FileTree) {
             Some(tab) => tab,
             None => self.layout.add_tab(TabKind::FileTree, self.layout.dock_pane(DockSide::Left)),
         };
         self.layout.activate(tree_tab);
         self.ensure_item(tree_tab, &TabKind::FileTree, cx);
-        if let Some(Item::Tree(tree)) = self.items.get(&tree_tab) {
-            tree.update(cx, |tree, cx| tree.reveal(&path, cx));
+        self.changed(cx);
+        match self.items.get(&tree_tab) {
+            Some(Item::Tree(tree)) => Some(tree.clone()),
+            _ => None,
+        }
+    }
+
+    /// New File / New Folder: a name field in the tree, in the target folder
+    /// (the target file's folder; the project's when there is none).
+    fn new_in_tree(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = match self.target_path() {
+            Some((path, true)) => path,
+            Some((path, false)) => path.parent().map_or_else(|| self.root.clone(), Path::to_path_buf),
+            None => self.root.clone(),
+        };
+        if let Some(tree) = self.show_tree(cx) {
+            tree.update(cx, |tree, cx| tree.start_new(&dir, is_dir, window, cx));
+        }
+    }
+
+    /// Rename: the target's row in the tree becomes a name field.
+    fn rename_in_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.target_path() else { return };
+        if path == self.root {
+            return;
+        }
+        if let Some(tree) = self.show_tree(cx) {
+            tree.update(cx, |tree, cx| tree.start_rename(&path, window, cx));
+        }
+    }
+
+    /// `from` was renamed to `to`: the open files under it follow, unsaved
+    /// changes and all; their tabs re-open on the new path.
+    fn moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let follow = |path: &Path| path.strip_prefix(from).ok().map(|rest| to.join(rest));
+        let moved: Vec<(PathBuf, PathBuf)> =
+            self.buffers.keys().filter_map(|old| Some((old.clone(), follow(old)?))).collect();
+        for (old, new) in moved {
+            let Some(buffer) = self.buffers.remove(&old) else { continue };
+            self.buffer_subscriptions.remove(&old);
+            self.unsaved.remove(&old);
+            if let Some(lsp) = Lsp::global(cx) {
+                lsp.update(cx, |lsp, cx| lsp.close(&old, cx));
+            }
+            buffer.update(cx, |b, _| b.path = new.clone());
+            self.buffers.insert(new.clone(), buffer.clone());
+            sync_lsp(&new, &buffer, false, cx);
+            self.watch_unsaved(new, &buffer, cx);
+        }
+        let tabs: Vec<(TabId, TabKind)> = self.layout.tabs.iter().map(|(t, k)| (*t, k.clone())).collect();
+        for (tab, kind) in tabs {
+            let Some(new) = kind.file().and_then(|rel| follow(&self.root.join(rel))) else { continue };
+            let Ok(rel) = new.strip_prefix(&self.root).map(Path::to_path_buf) else { continue };
+            let kind = match kind {
+                TabKind::Viewer { viewer, .. } => TabKind::Viewer { viewer, path: rel },
+                _ => TabKind::File(rel),
+            };
+            self.layout.tabs.insert(tab, kind);
+            // Made again on the next frame, over the same buffer.
+            self.items.remove(&tab);
+            self.tab_titles.remove(&tab);
+            self.subscriptions.remove(&tab);
         }
         self.changed(cx);
     }

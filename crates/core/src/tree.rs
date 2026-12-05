@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use crate::project::{Entry, ListOptions, list_dir};
@@ -20,7 +21,9 @@ pub struct Row {
 pub struct FileTree {
     root: PathBuf,
     expanded: BTreeSet<PathBuf>,
-    children: HashMap<PathBuf, Vec<Entry>>,
+    /// Each folder read, with its modified time when read: a folder's time
+    /// changes when entries are added, removed or renamed in it.
+    children: HashMap<PathBuf, (Option<SystemTime>, Vec<Entry>)>,
     rows: Vec<Row>,
     options: ListOptions,
 }
@@ -95,6 +98,19 @@ impl FileTree {
         self.rebuild();
     }
 
+    /// Re-reads the folders whose modified time changed since they were
+    /// read (something was created, renamed or deleted in them, by Yaat or
+    /// anything else). Returns whether any did.
+    pub fn refresh_changed(&mut self) -> bool {
+        let before = self.children.len();
+        self.children.retain(|dir, (seen, _)| modified(dir) == *seen);
+        let changed = self.children.len() != before;
+        if changed {
+            self.rebuild();
+        }
+        changed
+    }
+
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
         let root = self.root.clone();
@@ -106,7 +122,8 @@ impl FileTree {
         let entries = self
             .children
             .entry(dir.to_path_buf())
-            .or_insert_with(|| list_dir(dir, &self.options))
+            .or_insert_with(|| (modified(dir), list_dir(dir, &self.options)))
+            .1
             .clone();
         for entry in entries {
             let expanded = entry.is_dir && self.expanded.contains(&entry.path);
@@ -117,6 +134,10 @@ impl FileTree {
             }
         }
     }
+}
+
+fn modified(dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(dir).and_then(|m| m.modified()).ok()
 }
 
 #[cfg(test)]
@@ -172,6 +193,16 @@ mod tests {
         let mut restored = FileTree::new(root.clone());
         restored.set_expanded([Path::new("src"), Path::new("src/inner"), Path::new("gone")]);
         assert_eq!(restored.rows().len(), 5);
+
+        // Changes on disk show once polled; nothing changed, nothing re-read.
+        assert!(!restored.refresh_changed());
+        std::fs::write(root.join("src/inner/new.rs"), "").unwrap();
+        std::fs::remove_file(root.join("src/lib.rs")).unwrap();
+        assert!(restored.refresh_changed());
+        assert_eq!(
+            names(&restored),
+            [(0, "src".into()), (1, "inner".into()), (2, "deep.rs".into()), (2, "new.rs".into()), (0, "Cargo.toml".into())]
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
