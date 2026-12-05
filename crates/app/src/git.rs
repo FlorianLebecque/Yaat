@@ -7,7 +7,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+use serde::{Deserialize, Serialize};
 
 use gpui::{App, AppContext, Context, Entity, Global, Window, div, prelude::*, px};
 use yaat_core::git::{self, Change, Status};
@@ -15,7 +18,7 @@ use yaat_ui::theme::space;
 
 use crate::{
     layout::{DiffOf, TabKind},
-    registry::{Module, Registry, RunCommand, StatusSide},
+    registry::{self, Module, Registry, RunCommand, StatusSide},
     watch::Watch,
 };
 
@@ -43,10 +46,32 @@ pub fn diff_tab(root: &Path, path: &Path, of: DiffOf) -> TabKind {
     TabKind::GitDiff { path: path.strip_prefix(root).unwrap_or(path).to_path_buf(), of }
 }
 
+/// `"git"` settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitSettings {
+    /// Minutes between fetches from every remote; 0: never.
+    pub auto_fetch: u32,
+}
+
+impl yaat_core::settings::Settings for GitSettings {
+    const NAMESPACE: &'static str = "git";
+    const FIELDS: &'static [yaat_core::settings::Field] = {
+        use yaat_core::settings::{Field, Kind};
+        &[Field {
+            key: "auto_fetch",
+            title: "Fetch every",
+            help: "Minutes between fetches from every remote, so behind counts stay true; 0 never fetches.",
+            kind: Kind::Number { min: 0., max: 120., step: 1., from: 0. },
+        }]
+    };
+}
+
 pub struct GitModule;
 
 impl Module for GitModule {
     fn register(&self, r: &mut Registry) {
+        r.settings::<GitSettings>();
         r.on_project_open(|root, cx| {
             let git = Git::install(root.to_path_buf(), cx);
             cx.observe(&git, |_, _, cx| cx.notify()).detach();
@@ -219,6 +244,7 @@ impl Git {
             );
             git.watch = Some(watch);
             git.refresh(cx);
+            git.auto_fetch(cx);
             git
         });
         cx.set_global(GitGlobal(git.clone()));
@@ -327,6 +353,40 @@ impl Git {
             let ignored = |p: &Path| self.repos.iter().any(|r| r.tints.get(p) == Some(&Tint::Ignored));
             path.ancestors().skip(1).any(ignored).then_some(Tint::Ignored)
         })
+    }
+
+    /// Fetches every repo every `git.auto_fetch` minutes, quietly: a fetch
+    /// that fails (offline) is tried again next time. The setting is read
+    /// each round, so a change applies from the next.
+    fn auto_fetch(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(minutes) = this.update(cx, |_, cx| registry::settings::<GitSettings>(cx, None).auto_fetch)
+                else {
+                    return;
+                };
+                // Off: look at the setting again in a minute.
+                cx.background_executor().timer(Duration::from_secs(60 * u64::from(minutes.max(1)))).await;
+                if minutes == 0 {
+                    continue;
+                }
+                let Ok(repos) = this.update(cx, |git, _| git.repos.iter().map(|r| r.root.clone()).collect::<Vec<_>>())
+                else {
+                    return;
+                };
+                cx.background_executor()
+                    .spawn(async move {
+                        for r in repos {
+                            let _ = git::fetch(&r);
+                        }
+                    })
+                    .await;
+                if this.update(cx, |git, cx| git.refresh(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Reads the repos and their status again, off the UI thread.
