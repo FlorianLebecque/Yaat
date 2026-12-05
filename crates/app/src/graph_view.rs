@@ -25,6 +25,8 @@ const LIMIT: usize = 500;
 const LANE_W: f32 = 14.;
 const LINE_W: f32 = 2.;
 const DOT: f32 = 8.;
+/// The age column ("3 months ago"), so summaries line up.
+const AGE_W: f32 = 110.;
 
 pub struct GraphView {
     /// The repo's top folder, as the project names it.
@@ -218,7 +220,7 @@ impl Render for GraphView {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(110.))
+                            .w(px(AGE_W))
                             .text_size(px(fonts::CAPTION))
                             .text_color(t.text_faint)
                             .child(core_git::ago(c.commit.time, now)),
