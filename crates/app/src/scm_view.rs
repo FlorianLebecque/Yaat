@@ -9,7 +9,7 @@ use std::{
 };
 
 use gpui::{App, Context, Div, Entity, Hsla, ScrollEvent, SharedString, Stateful, Window, div, prelude::*, px};
-use yaat_core::git::{self as core_git, Change, FileStatus};
+use yaat_core::git::{self as core_git, Change, FileStatus, State};
 use yaat_ui::{
     Theme,
     components::{ScrollArea, line},
@@ -19,7 +19,7 @@ use yaat_ui::{
 use crate::{
     buffers::FileBuffer,
     editor::{Editor, EditorEvent},
-    git::{self, Git, Open, Repo},
+    git::{self, Git, Open, Repo, RevealBranches},
     layout::DiffOf,
 };
 
@@ -62,6 +62,15 @@ pub fn files(repo: &Repo, group: Group) -> Vec<(&FileStatus, Change)> {
 /// The open buffers of the files under a path (a file, or a repo's folder).
 pub type OpenBuffers = Rc<dyn Fn(&Path, &mut App) -> Vec<Entity<FileBuffer>>>;
 
+/// What Enter in a repo's branch field does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Naming {
+    /// Makes a branch, from HEAD or from another one.
+    New { from: Option<String> },
+    /// Renames this branch.
+    Rename(String),
+}
+
 /// How a commit is made.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum How {
@@ -79,6 +88,11 @@ pub struct ScmView {
     open_buffers: OpenBuffers,
     /// Each repo's commit message field, by its top folder.
     messages: std::collections::HashMap<PathBuf, Entity<Editor>>,
+    /// Repos whose branches are shown, each one's branch field (a filter,
+    /// or a name), and what Enter there does.
+    branches_open: std::collections::HashSet<PathBuf>,
+    branch_fields: std::collections::HashMap<PathBuf, Entity<Editor>>,
+    naming: std::collections::HashMap<PathBuf, Naming>,
     /// A destructive button clicked once, and when: a second click soon
     /// after does it.
     armed: Option<(String, Instant)>,
@@ -91,7 +105,16 @@ impl ScmView {
         if let Some(git) = Git::global(cx) {
             cx.observe(&git, |_, _, cx| cx.notify()).detach();
         }
-        Self { open_buffers, messages: Default::default(), armed: None, scroll: ScrollArea::new(22.), theme }
+        Self {
+            open_buffers,
+            messages: Default::default(),
+            branches_open: Default::default(),
+            branch_fields: Default::default(),
+            naming: Default::default(),
+            armed: None,
+            scroll: ScrollArea::new(22.),
+            theme,
+        }
     }
 
     /// The commit message field of `repo`, made on first use; Enter commits.
@@ -140,6 +163,55 @@ impl ScmView {
                 cx,
             )
         });
+    }
+
+    /// The branch field of `repo`, made on first use: it filters the list as
+    /// you type; Enter makes (or renames to) the name typed.
+    fn branch_field(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<Editor> {
+        if let Some(f) = self.branch_fields.get(repo) {
+            return f.clone();
+        }
+        let theme = self.theme;
+        let field = cx.new(|cx| Editor::new_field(theme, cx).with_placeholder("Filter, or a new branch's name"));
+        let at = repo.to_path_buf();
+        cx.subscribe(&field, move |this, field, event, cx| match event {
+            EditorEvent::Submit => {
+                let name = field.read(cx).text(cx).trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                let naming = this.naming.remove(&at).unwrap_or(Naming::New { from: None });
+                let done = field.clone();
+                let op: Box<dyn FnOnce(&Path) -> Result<(), String> + Send> = match naming {
+                    Naming::New { from } => Box::new(move |r| core_git::create_branch(r, &name, from.as_deref())),
+                    Naming::Rename(old) => Box::new(move |r| core_git::rename_branch(r, &old, &name)),
+                };
+                if let Some(git) = Git::global(cx) {
+                    git.update(cx, |git, cx| {
+                        git.act_then(
+                            &at,
+                            "Branching",
+                            op,
+                            move |cx, worked| {
+                                if worked {
+                                    done.update(cx, |f, cx| f.clear(cx));
+                                }
+                            },
+                            cx,
+                        )
+                    });
+                }
+            }
+            EditorEvent::Cancel => {
+                this.naming.remove(&at);
+                field.update(cx, |f, cx| f.clear(cx));
+                cx.notify();
+            }
+            _ => cx.notify(),
+        })
+        .detach();
+        self.branch_fields.insert(repo.to_path_buf(), field.clone());
+        field
     }
 
     /// Undoes the last commit, its changes staged and its message back in
@@ -275,7 +347,17 @@ impl Render for ScmView {
         let roots: Vec<PathBuf> =
             Git::global(cx).map(|g| g.read(cx).repos.iter().map(|r| r.root.clone()).collect()).unwrap_or_default();
         let fields: std::collections::HashMap<PathBuf, Entity<Editor>> =
-            roots.into_iter().map(|r| (r.clone(), self.message(&r, cx))).collect();
+            roots.iter().map(|r| (r.clone(), self.message(r, cx))).collect();
+        let branch_fields: std::collections::HashMap<PathBuf, Entity<Editor>> =
+            roots.iter().map(|r| (r.clone(), self.branch_field(r, cx))).collect();
+        // The status bar's branch was clicked: its repo's branches, the field focused.
+        if let Some(repo) = cx.try_global::<RevealBranches>().and_then(|r| r.0.clone()) {
+            cx.set_global(RevealBranches(None));
+            if let Some(field) = branch_fields.get(&repo) {
+                self.branches_open.insert(repo.clone());
+                window.focus(&field.read(cx).focus_handle(), cx);
+            }
+        }
         let git = Git::global(cx);
         let git = git.as_ref().map(|g| g.read(cx));
         let project = git.map(|g| g.root().to_path_buf()).unwrap_or_default();
@@ -417,6 +499,240 @@ impl Render for ScmView {
                     })
                     .into_any_element(),
             );
+            // Midway through a merge or a rebase: how to get out.
+            if let Some(state) = repo.state {
+                let (what, how) = match state {
+                    State::Merging => ("Merging", "Resolve the conflicts, stage them, then Commit."),
+                    State::Rebasing => ("Rebasing", "Resolve the conflicts, stage them, then Continue."),
+                    State::CherryPicking => ("Cherry-picking", "Resolve the conflicts, stage them, then Continue."),
+                    State::Reverting => ("Reverting", "Resolve the conflicts, stage them, then Continue."),
+                };
+                let small = |id: &'static str, label: &'static str| {
+                    div()
+                        .id((id, n))
+                        .px(px(space::S6))
+                        .rounded(px(t.style.small_radius))
+                        .bg(t.card)
+                        .hover(|d| d.bg(t.card_hover))
+                        .cursor_pointer()
+                        .child(label)
+                };
+                let (r1, r2) = (repo.root.clone(), repo.root.clone());
+                rows.push(
+                    div()
+                        .mx(px(metrics::GAP))
+                        .mt(px(space::S6))
+                        .p(px(space::S8))
+                        .rounded(px(t.style.small_radius))
+                        .bg(Hsla { a: 0.14, ..t.ansi[5] })
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S4))
+                        .text_size(px(fonts::CAPTION))
+                        .child(div().text_color(t.text).child(what))
+                        .child(div().text_color(t.text_muted).child(how))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(space::S4))
+                                .child(small("scm-abort", "Abort").on_click(move |_, _, cx| {
+                                    act(&r1, "Aborting", move |r| core_git::abort(r, state), cx)
+                                }))
+                                .when(state != State::Merging, |d| {
+                                    d.child(small("scm-continue", "Continue").on_click(move |_, _, cx| {
+                                        act(&r2, "Continuing", move |r| core_git::continue_(r, state), cx)
+                                    }))
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            }
+            // Branches: folded until asked for.
+            let open = self.branches_open.contains(&repo.root);
+            let toggle = repo.root.clone();
+            rows.push(
+                caption(format!("{} Branches {}", if open { "▾" } else { "▸" }, repo.branches.len()))
+                    .id(("scm-branches", n))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.branches_open.remove(&toggle) {
+                            this.branches_open.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            if open {
+                let field = branch_fields[&repo.root].clone();
+                let naming = self.naming.get(&repo.root).cloned();
+                let filter = match naming {
+                    Some(Naming::Rename(_)) => String::new(),
+                    _ => field.read(cx).text(cx).to_lowercase(),
+                };
+                let hint = match &naming {
+                    Some(Naming::New { from: Some(from) }) => Some(format!("Enter makes a branch from {from}")),
+                    Some(Naming::Rename(old)) => Some(format!("Enter renames {old}")),
+                    _ => None,
+                };
+                rows.push(
+                    div()
+                        .mx(px(metrics::GAP))
+                        .px(px(space::S8))
+                        .py(px(space::S4))
+                        .rounded(px(t.style.small_radius))
+                        .border(px(t.style.border_width))
+                        .border_color(t.hairline)
+                        .bg(t.editor)
+                        .child(field)
+                        .into_any_element(),
+                );
+                if let Some(hint) = hint {
+                    rows.push(
+                        div()
+                            .mx(px(metrics::GAP))
+                            .text_size(px(fonts::CAPTION))
+                            .text_color(t.text_faint)
+                            .child(format!("{hint}; Escape cancels."))
+                            .into_any_element(),
+                    );
+                }
+                let now = crate::editor::now_secs();
+                for b in repo.branches.iter().filter(|b| b.name.to_lowercase().contains(&filter)) {
+                    n += 1;
+                    let hover: SharedString = format!("scm-branch-{n}").into();
+                    let (root, name, remote) = (repo.root.clone(), b.name.clone(), b.remote);
+                    let button = |id: &'static str, label: &'static str| row_button(&t, (id, n), &hover, label);
+                    let delete_key = format!("delete-branch {} {}", repo.root.display(), b.name);
+                    let armed = self.armed(&delete_key);
+                    let mut buttons: Vec<gpui::AnyElement> = Vec::new();
+                    {
+                        let (root, name) = (root.clone(), name.clone());
+                        buttons.push(
+                            button("scm-branch-from", "New")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.naming.insert(root.clone(), Naming::New { from: Some(name.clone()) });
+                                    if let Some(f) = this.branch_fields.get(&root) {
+                                        window.focus(&f.read(cx).focus_handle(), cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    if !b.current {
+                        for (id, label, doing, rebase) in
+                            [("scm-merge", "Merge", "Merging", false), ("scm-rebase", "Rebase", "Rebasing", true)]
+                        {
+                            let (root, name) = (root.clone(), name.clone());
+                            buttons.push(
+                                button(id, label)
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let name = name.clone();
+                                        act(
+                                            &root,
+                                            doing,
+                                            move |r| {
+                                                if rebase {
+                                                    core_git::rebase(r, &name)
+                                                } else {
+                                                    core_git::merge(r, &name)
+                                                }
+                                            },
+                                            cx,
+                                        );
+                                    })
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    if !remote {
+                        let (root, name) = (root.clone(), name.clone());
+                        buttons.push(
+                            button("scm-rename", "Rename")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.naming.insert(root.clone(), Naming::Rename(name.clone()));
+                                    if let Some(f) = this.branch_fields.get(&root) {
+                                        f.update(cx, |f, cx| {
+                                            f.clear(cx);
+                                            f.insert(&name, cx);
+                                        });
+                                        window.focus(&f.read(cx).focus_handle(), cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    if !remote && !b.current {
+                        let (root, name) = (root.clone(), name.clone());
+                        buttons.push(
+                            button("scm-delete", if armed { "Delete? Click again" } else { "Delete" })
+                                .when(armed, |d| d.opacity(1.).text_color(t.ansi[1]))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if this.confirm(delete_key.clone(), cx) {
+                                        let name = name.clone();
+                                        act(&root, "Deleting", move |r| core_git::delete_branch(r, &name, false), cx);
+                                    }
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    let (sw_root, sw_name) = (root.clone(), name.clone());
+                    rows.push(
+                        div()
+                            .id(("scm-branch", n))
+                            .group(hover.clone())
+                            .relative()
+                            .h(px(row_h))
+                            .mx(px(t.style.row_inset))
+                            .px(px(metrics::GAP - t.style.row_inset))
+                            .rounded(px(t.style.row_radius))
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S6))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(t.card_hover))
+                            .child(div().w(px(space::S8)).flex_none().text_color(t.accent).child(if b.current {
+                                "●"
+                            } else {
+                                ""
+                            }))
+                            .child(line(SharedString::from(b.name.clone())).text_color(if remote {
+                                t.text_muted
+                            } else {
+                                t.text
+                            }))
+                            .child(
+                                line(SharedString::from(core_git::ago(b.time, now)))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(fonts::CAPTION))
+                                    .text_color(t.text_faint),
+                            )
+                            // Over the row's end, on its hover colour: the name keeps its room.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right(px(space::S4))
+                                    .flex()
+                                    .bg(t.card_hover)
+                                    .rounded(px(t.style.small_radius))
+                                    .opacity(0.)
+                                    .group_hover(hover.clone(), |d| d.opacity(1.))
+                                    .children(buttons),
+                            )
+                            .on_click(move |_, _, cx| {
+                                let name = sw_name.clone();
+                                act(&sw_root, "Switching", move |r| core_git::switch(r, &name, remote), cx);
+                            })
+                            .into_any_element(),
+                    );
+                }
+            }
             if let Some(e) = git.and_then(|g| g.errors.get(&repo.root)) {
                 rows.push(
                     div()

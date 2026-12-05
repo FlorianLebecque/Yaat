@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use gpui::{App, AppContext, Context, Entity, Global, Window, div, prelude::*, px};
-use yaat_core::git::{self, Change, Status};
+use yaat_core::git::{self, BranchRef, Change, State, Status};
 use yaat_ui::theme::space;
 
 use crate::{
@@ -21,6 +21,13 @@ use crate::{
     registry::{self, Module, Registry, RunCommand, StatusSide},
     watch::Watch,
 };
+
+/// A repo whose branches the Source Control tab is to open, its field
+/// focused (the status bar's branch was clicked).
+#[derive(Default)]
+pub struct RevealBranches(pub Option<PathBuf>);
+
+impl Global for RevealBranches {}
 
 /// What a git view asks the workspace to open.
 pub enum Open {
@@ -122,7 +129,13 @@ impl Module for GitModule {
                     .into_any_element(),
             )
         })
-        .order(0);
+        .order(0)
+        .command("git.branches");
+        r.command("git.branches", "Git: Branches", |w, _, cx| {
+            let repo = Git::global(cx).and_then(|g| g.read(cx).shown_repo(w.root(), cx).map(|r| r.root.clone()));
+            cx.set_global(RevealBranches(repo));
+            w.reveal_view(TabKind::SourceControl, cx);
+        });
         // Who last changed the caret's line, and when.
         r.status_item("git.blame", StatusSide::Left, |s, cx| {
             let editor = crate::editor::active(cx)?;
@@ -197,6 +210,9 @@ pub struct Repo {
     pub shown: PathBuf,
     pub sync: Sync,
     pub status: Status,
+    /// Its branches, local first; what it is midway through, if anything.
+    pub branches: Vec<BranchRef>,
+    pub state: Option<State>,
     /// Watched for changes: its git folder and the folders of its files.
     folders: Vec<PathBuf>,
     /// Tints of the files and folders it lists, by path as the project names
@@ -377,7 +393,7 @@ impl Git {
                 cx.background_executor()
                     .spawn(async move {
                         for r in repos {
-                            let _ = git::fetch(&r);
+                            let _ = git::fetch_unasked(&r);
                         }
                     })
                     .await;
@@ -440,7 +456,8 @@ fn read(project: &Path) -> Vec<Repo> {
                 Err(_) => root.clone(),
             };
             let tints = tints(&shown, &status);
-            Some(Repo { root, shown, sync: Sync::Idle, status, folders, tints })
+            let (branches, state) = (git::branches(&root), git::state(&root));
+            Some(Repo { root, shown, sync: Sync::Idle, status, branches, state, folders, tints })
         })
         .collect()
 }

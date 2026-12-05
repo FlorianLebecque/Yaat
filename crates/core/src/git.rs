@@ -380,6 +380,10 @@ pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<(), String> {
     if amend && message.is_empty() {
         return run(repo, &["commit", "--amend", "--no-edit"]).map(drop);
     }
+    // A merge brings its own message.
+    if message.is_empty() && state(repo) == Some(State::Merging) {
+        return run(repo, &["commit", "--no-edit"]).map(drop);
+    }
     if message.is_empty() {
         return Err("Write a commit message first.".into());
     }
@@ -419,9 +423,162 @@ pub fn pull(repo: &Path) -> Result<(), String> {
     run(repo, &["pull"]).map(drop)
 }
 
+/// Repo-local config keys that make a fetch start a program (or pull in
+/// config that might): an automatic fetch skips a repo that sets any.
+const FETCH_PROGRAMS: &str = r"^(core\.sshcommand|core\.gitproxy|credential\..*|remote\..*\.(uploadpack|receivepack|vcs)|include\..*|includeif\..*|protocol\..*)$";
+
+/// A fetch nobody asked for (auto-fetch): as [`fetch`], with hooks off,
+/// and refused for a repo whose own config names a program to run.
+pub fn fetch_unasked(repo: &Path) -> Result<(), String> {
+    if let Ok(keys) = run(repo, &["config", "--local", "--name-only", "--get-regexp", FETCH_PROGRAMS]) {
+        let keys = String::from_utf8_lossy(&keys).trim().replace('\n', ", ");
+        return Err(format!("not fetched by itself: its config sets {keys}"));
+    }
+    run(repo, &["-c", "core.hooksPath=/dev/null", "fetch", "--all", "--prune"]).map(drop)
+}
+
 /// Fetches from every remote, pruning branches gone there.
 pub fn fetch(repo: &Path) -> Result<(), String> {
     run(repo, &["fetch", "--all", "--prune"]).map(drop)
+}
+
+/// A branch, local or a remote's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchRef {
+    /// `main`, or `origin/main` for a remote's.
+    pub name: String,
+    pub remote: bool,
+    /// Checked out here.
+    pub current: bool,
+    /// Its last commit's time, seconds since the epoch.
+    pub time: i64,
+}
+
+/// The repo's branches, local first, each most recent first.
+pub fn branches(repo: &Path) -> Vec<BranchRef> {
+    let out = run(
+        repo,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)%00%(HEAD)%00%(committerdate:unix)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .unwrap_or_default();
+    let mut all: Vec<BranchRef> = String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\0');
+            let (full, head, time) = (f.next()?, f.next()?, f.next()?);
+            let (name, remote) = match full.strip_prefix("refs/heads/") {
+                Some(n) => (n, false),
+                None => (full.strip_prefix("refs/remotes/")?, true),
+            };
+            // `origin/HEAD` only points at another branch.
+            (!name.ends_with("/HEAD")).then(|| BranchRef {
+                name: name.to_string(),
+                remote,
+                current: head == "*",
+                time: time.parse().unwrap_or(0),
+            })
+        })
+        .collect();
+    all.sort_by_key(|b| b.remote);
+    all
+}
+
+/// Checks out branch `name`; a remote's (`origin/x`) becomes a local `x`
+/// tracking it, or `x` itself when it exists.
+pub fn switch(repo: &Path, name: &str, remote: bool) -> Result<(), String> {
+    if remote {
+        let local = name.split_once('/').map_or(name, |(_, b)| b);
+        if run(repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{local}")]).is_ok() {
+            return run(repo, &["switch", "-q", local]).map(drop);
+        }
+        return run(repo, &["switch", "-q", "--track", name]).map(drop);
+    }
+    run(repo, &["switch", "-q", name]).map(drop)
+}
+
+/// Makes branch `name` from `from` (HEAD when None) and checks it out.
+pub fn create_branch(repo: &Path, name: &str, from: Option<&str>) -> Result<(), String> {
+    let mut args = vec!["switch", "-q", "-c", name];
+    args.extend(from);
+    run(repo, &args).map(drop)
+}
+
+pub fn rename_branch(repo: &Path, old: &str, new: &str) -> Result<(), String> {
+    run(repo, &["branch", "-m", old, new]).map(drop)
+}
+
+/// Deletes a local branch; one not merged anywhere is refused with git's
+/// words unless `force`.
+pub fn delete_branch(repo: &Path, name: &str, force: bool) -> Result<(), String> {
+    run(repo, &["branch", if force { "-D" } else { "-d" }, name]).map(drop)
+}
+
+/// Merges `name` into the branch checked out; conflicts leave the repo
+/// merging (see [`state`]).
+pub fn merge(repo: &Path, name: &str) -> Result<(), String> {
+    run(repo, &["merge", "--no-edit", name]).map(drop)
+}
+
+/// Rebases the branch checked out onto `name`; conflicts stop it midway.
+pub fn rebase(repo: &Path, name: &str) -> Result<(), String> {
+    run(repo, &["rebase", name]).map(drop)
+}
+
+/// What a repo is in the middle of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Merging,
+    Rebasing,
+    CherryPicking,
+    Reverting,
+}
+
+/// Whether the repo at `repo` is midway through a merge, a rebase, a
+/// cherry-pick or a revert.
+pub fn state(repo: &Path) -> Option<State> {
+    let dir = git_dir(repo)?;
+    let has = |p: &str| dir.join(p).exists();
+    if has("rebase-merge") || has("rebase-apply") {
+        Some(State::Rebasing)
+    } else if has("MERGE_HEAD") {
+        Some(State::Merging)
+    } else if has("CHERRY_PICK_HEAD") {
+        Some(State::CherryPicking)
+    } else if has("REVERT_HEAD") {
+        Some(State::Reverting)
+    } else {
+        None
+    }
+}
+
+/// Gives up the merge, rebase, cherry-pick or revert under way.
+pub fn abort(repo: &Path, state: State) -> Result<(), String> {
+    let what = match state {
+        State::Merging => "merge",
+        State::Rebasing => "rebase",
+        State::CherryPicking => "cherry-pick",
+        State::Reverting => "revert",
+    };
+    run(repo, &[what, "--abort"]).map(drop)
+}
+
+/// Goes on with the rebase (or cherry-pick, revert) once conflicts are
+/// staged, keeping each commit's message; a merge is finished by
+/// committing.
+pub fn continue_(repo: &Path, state: State) -> Result<(), String> {
+    let what = match state {
+        State::Rebasing => "rebase",
+        State::CherryPicking => "cherry-pick",
+        State::Reverting => "revert",
+        State::Merging => return run(repo, &["commit", "--no-edit"]).map(drop),
+    };
+    run(repo, &["-c", "core.editor=true", what, "--continue"]).map(drop)
 }
 
 /// Pulls the branch's upstream into it, then pushes it there, as the
@@ -1006,6 +1163,11 @@ mod tests {
         assert_eq!(undo_commit(&r).unwrap(), "second\n\nwith a body");
         assert_eq!(get(&status(&r).unwrap(), "b.txt").staged, Some(Change::Added));
         fetch(&r).unwrap();
+        fetch_unasked(&r).unwrap();
+        // A repo whose config names a program is not fetched unasked.
+        git(&r, &["config", "core.sshCommand", "touch pwned; ssh"]);
+        assert!(fetch_unasked(&r).unwrap_err().contains("core.sshcommand"));
+        git(&r, &["config", "--unset", "core.sshCommand"]);
         // The first commit undone leaves none.
         let solo = scratch("commit-solo");
         git(&solo, &["init", "-q"]);
@@ -1016,6 +1178,65 @@ mod tests {
         commit(&solo, "only", false).unwrap();
         assert_eq!(undo_commit(&solo).unwrap(), "only");
         assert_eq!(status(&solo).unwrap().branch.oid, None);
+    }
+
+    #[test]
+    fn branches_are_listed_switched_made_renamed_merged_and_deleted() {
+        let dir = scratch("branches");
+        git(&dir, &["init", "-q", "--bare", "-b", "main", "up.git"]);
+        git(&dir, &["clone", "-q", "up.git", "r"]);
+        let r = dir.join("r");
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")] {
+            git(&r, &["config", k, v]);
+        }
+        write(&r, "f.txt", "a\n");
+        commit(&r, "base", false).unwrap();
+        push(&r).unwrap();
+        create_branch(&r, "topic", None).unwrap();
+        write(&r, "f.txt", "topic\n");
+        commit(&r, "on topic", false).unwrap();
+        git(&r, &["push", "-q", "origin", "topic"]);
+        let names = |r: &Path| branches(r).into_iter().map(|b| (b.name, b.remote, b.current)).collect::<Vec<_>>();
+        let all = names(&r);
+        assert!(all.contains(&("topic".into(), false, true)) && all.contains(&("origin/topic".into(), true, false)));
+        assert_eq!(all.iter().position(|b| b.1), Some(2), "local first: {all:?}");
+
+        switch(&r, "main", false).unwrap();
+        rename_branch(&r, "topic", "feature").unwrap();
+        // A remote's branch with its local one gone comes back tracking it.
+        switch(&r, "origin/topic", true).unwrap();
+        assert_eq!(status(&r).unwrap().branch.upstream.as_deref(), Some("origin/topic"));
+        switch(&r, "main", false).unwrap();
+        // Not merged: refused; merged, then deleted.
+        assert!(delete_branch(&r, "feature", false).is_err());
+        merge(&r, "feature").unwrap();
+        delete_branch(&r, "feature", false).unwrap();
+
+        // A conflicting merge leaves the repo merging, until aborted.
+        create_branch(&r, "other", Some("HEAD~1")).unwrap();
+        write(&r, "f.txt", "other\n");
+        commit(&r, "on other", false).unwrap();
+        switch(&r, "main", false).unwrap();
+        assert!(merge(&r, "other").is_err());
+        assert_eq!(state(&r), Some(State::Merging));
+        abort(&r, State::Merging).unwrap();
+        assert_eq!(state(&r), None);
+        // Resolved and finished with an empty message: the merge's own.
+        assert!(merge(&r, "other").is_err());
+        write(&r, "f.txt", "both\n");
+        stage(&r, None).unwrap();
+        commit(&r, "", false).unwrap();
+        assert_eq!(state(&r), None);
+        // A rebase that conflicts stops midway.
+        create_branch(&r, "side", Some("HEAD~2")).unwrap();
+        write(&r, "f.txt", "side\n");
+        commit(&r, "on side", false).unwrap();
+        assert!(rebase(&r, "main").is_err());
+        assert_eq!(state(&r), Some(State::Rebasing));
+        write(&r, "f.txt", "resolved\n");
+        stage(&r, None).unwrap();
+        continue_(&r, State::Rebasing).unwrap();
+        assert_eq!(state(&r), None);
     }
 
     #[test]

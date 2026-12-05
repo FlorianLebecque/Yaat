@@ -1133,6 +1133,12 @@ impl Workspace {
     /// An activity bar icon: shows its view's tab wherever it is; with none,
     /// adds it to the left dock, split below what the dock holds so both
     /// show. On the tab the left dock already shows, hides the dock.
+    /// Shows `kind`'s view, never hiding it (unlike its activity icon).
+    pub(crate) fn reveal_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
+        self.place_view(kind);
+        self.changed(cx);
+    }
+
     pub(crate) fn show_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
         match self.layout.find_tab(&kind) {
             Some(tab) if self.shown_in_left_dock(tab) => self.layout.left.open = false,
