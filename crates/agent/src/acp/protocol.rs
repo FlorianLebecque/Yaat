@@ -11,21 +11,13 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AgentEvent, Attachment, AttachmentContent, PermissionRequest, SlashCommand, TokenUsage, TurnResult,
+    AgentEvent, Attachment, AttachmentContent, ModelChoice, PermissionRequest, SlashCommand, TokenUsage, TurnResult,
 };
-
-/// One option of a select config option (a model, a mode, an effort).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConfigChoice {
-    pub value: String,
-    pub name: String,
-}
 
 /// The session's config options as the agent reports them.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Config {
+pub(crate) struct Config {
     pub model: Option<String>,
-    pub models: Vec<ConfigChoice>,
     pub mode: Option<String>,
     pub effort: Option<String>,
 }
@@ -38,18 +30,7 @@ impl Config {
         for o in options.as_array().into_iter().flatten() {
             let current = o["currentValue"].as_str().map(str::to_string);
             match o["category"].as_str().or(o["id"].as_str()).unwrap_or("") {
-                "model" => {
-                    c.model = current;
-                    c.models = o["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|x| ConfigChoice {
-                            value: s(&x["value"]),
-                            name: s(&x["name"]),
-                        })
-                        .collect();
-                }
+                "model" => c.model = current,
                 "mode" => c.mode = current,
                 "thought_level" => c.effort = current,
                 _ => {}
@@ -72,6 +53,40 @@ impl Config {
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
+}
+
+/// The models `opencode models --verbose` lists: each id on its own line,
+/// then its details as JSON.
+pub(crate) fn opencode_models(text: &str) -> Vec<ModelChoice> {
+    let mut models: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let is_id = !line.is_empty() && !line.starts_with([' ', '{', '}', '"', ']']) && line.contains('/');
+        match models.last_mut() {
+            Some((_, json)) if !is_id => {
+                json.push_str(line);
+                json.push('\n');
+            }
+            _ if is_id => models.push((line.trim().to_string(), String::new())),
+            _ => {}
+        }
+    }
+    models
+        .into_iter()
+        .map(|(id, json)| {
+            let d: Value = serde_json::from_str(&json).unwrap_or_default();
+            // JSON objects come back sorted by name; levels go low to high.
+            let mut efforts: Vec<String> = d["variants"].as_object().map(|v| v.keys().cloned().collect()).unwrap_or_default();
+            let rank = |e: &String| ["none", "minimal", "low", "medium", "high", "xhigh", "max"].iter().position(|x| x == e).unwrap_or(9);
+            efforts.sort_by_key(rank);
+            ModelChoice {
+                name: d["name"].as_str().map(str::to_string).unwrap_or_else(|| id.clone()),
+                description: d["providerID"].as_str().unwrap_or_default().to_string(),
+                efforts,
+                resolved: None,
+                id,
+            }
+        })
+        .collect()
 }
 
 /// A prompt as ACP content blocks: the files, then the text.
@@ -424,11 +439,6 @@ mod tests {
     fn config_options() {
         let (c, _) = recorded();
         assert_eq!(c.model.as_deref(), Some("thor/local-coder"));
-        assert!(
-            c.models
-                .iter()
-                .any(|m| m.value == "opencode/big-pickle" && m.name == "OpenCode/Big Pickle")
-        );
         assert_eq!(
             c.events(),
             [
@@ -495,6 +505,15 @@ mod tests {
         assert!(
             matches!(events.last(), Some(AgentEvent::TurnFinished(r)) if r.subtype == "success")
         );
+    }
+
+    #[test]
+    fn opencode_lists_its_models() {
+        let text = "opencode/big-pickle\n{\n  \"name\": \"Big Pickle\",\n  \"providerID\": \"opencode\",\n  \"variants\": {}\n}\nthor/local-coder\n{\n  \"name\": \"Qwen\",\n  \"variants\": { \"low\": {}, \"high\": {} }\n}\n";
+        let m = opencode_models(text);
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].id.as_str(), m[0].name.as_str(), m[0].efforts.len()), ("opencode/big-pickle", "Big Pickle", 0));
+        assert_eq!(m[1].efforts, ["low", "high"]);
     }
 
     #[test]

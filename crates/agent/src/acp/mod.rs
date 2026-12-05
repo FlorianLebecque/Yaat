@@ -6,7 +6,7 @@
 
 mod protocol;
 
-pub use protocol::{Config, ConfigChoice};
+use protocol::Config;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -23,7 +23,7 @@ use anyhow::{Context as _, anyhow};
 use async_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 
-use crate::{AgentEvent, AgentSession, Attachment, FileEdit, PermissionDecision, SessionInfo};
+use crate::{AgentEvent, AgentSession, Attachment, FileEdit, ModelChoice, PermissionDecision, SessionInfo};
 
 /// How to start an ACP agent session.
 #[derive(Debug, Clone)]
@@ -45,6 +45,14 @@ impl AcpConfig {
             model: None,
         }
     }
+}
+
+/// The models OpenCode offers (every provider it is set up with), without
+/// opening a session. Takes about a second.
+pub fn opencode_models() -> anyhow::Result<Vec<ModelChoice>> {
+    let out = Command::new("opencode").args(["models", "--verbose"]).output().context("cannot run opencode")?;
+    anyhow::ensure!(out.status.success(), "opencode models: {}", String::from_utf8_lossy(&out.stderr));
+    Ok(protocol::opencode_models(&String::from_utf8_lossy(&out.stdout)))
 }
 
 /// What a request we sent is waiting for.
@@ -175,11 +183,6 @@ impl AcpSession {
             })?;
 
         Ok((session, rx))
-    }
-
-    /// The agent's config options as last reported (models, mode, effort).
-    pub fn config(&self) -> Config {
-        self.inner.state.lock().unwrap().config.clone()
     }
 
     fn emit(&self, e: AgentEvent) {
@@ -360,17 +363,20 @@ impl AcpSession {
     /// Takes the agent's config options and reports the session with them.
     fn configured(&self, options: &Value) {
         let config = Config::read(options);
-        let session_id = {
+        let (session_id, before) = {
             let mut s = self.inner.state.lock().unwrap();
-            s.config = config.clone();
-            s.session_id.clone().unwrap_or_default()
+            (s.session_id.clone().unwrap_or_default(), std::mem::replace(&mut s.config, config.clone()))
         };
-        self.emit(AgentEvent::SessionInfo(SessionInfo {
-            session_id,
-            model: config.model.clone().unwrap_or_default(),
-            permission_mode: config.mode.clone().unwrap_or_default(),
-            ..Default::default()
-        }));
+        if before == Config::default() {
+            self.emit(AgentEvent::SessionInfo(SessionInfo {
+                session_id,
+                model: config.model.clone().unwrap_or_default(),
+                permission_mode: config.mode.clone().unwrap_or_default(),
+                ..Default::default()
+            }));
+        } else if let Some(model) = config.model.clone().filter(|m| before.model.as_ref() != Some(m)) {
+            self.emit(AgentEvent::Model(model));
+        }
         for e in config.events() {
             self.emit(e);
         }
@@ -450,6 +456,10 @@ impl AgentSession for AcpSession {
 
     fn set_effort(&self, level: &str) -> anyhow::Result<()> {
         self.set_option("effort", level)
+    }
+
+    fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        self.set_option("model", model)
     }
 
     fn interrupt(&self) -> anyhow::Result<()> {

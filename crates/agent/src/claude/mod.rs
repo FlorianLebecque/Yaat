@@ -24,7 +24,7 @@ use anyhow::{Context as _, anyhow};
 use async_channel::{Receiver, Sender};
 use serde_json::{Value, json};
 
-use crate::{AgentEvent, AgentSession, Attachment, PermissionDecision, PermissionRequest};
+use crate::{AgentEvent, AgentSession, Attachment, ModelChoice, PermissionDecision, PermissionRequest};
 
 /// How to start a Claude Code session.
 #[derive(Debug, Clone)]
@@ -103,6 +103,30 @@ impl ClaudeConfig {
     }
 }
 
+/// The models Claude Code offers, from an `initialize` with no session
+/// behind it (nothing is saved). Takes about a second.
+pub fn models(program: &std::path::Path) -> anyhow::Result<Vec<ModelChoice>> {
+    let mut child = Command::new(program)
+        .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("cannot start {}", program.display()))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    writeln!(stdin, "{}", json!({ "type": "control_request", "request_id": "models", "request": { "subtype": "initialize" } }))?;
+    let reply = BufReader::new(child.stdout.take().expect("piped stdout"))
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+        .find(|m| m["type"] == "control_response");
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    let reply = reply.ok_or_else(|| anyhow!("{} gave no models", program.display()))?;
+    Ok(protocol::models(&reply["response"]["response"]))
+}
+
 /// What a control request we sent is waiting for.
 enum Pending {
     Init,
@@ -111,6 +135,7 @@ enum Pending {
     Mode,
     /// `get_settings`, read for the effort in use.
     Settings,
+    Model(String),
     Ack(&'static str),
 }
 
@@ -310,6 +335,7 @@ impl ClaudeSession {
                 Pending::Context => "get_context_usage",
                 Pending::Mode => "set_permission_mode",
                 Pending::Settings => "get_settings",
+                Pending::Model(_) => "set_model",
                 Pending::Ack(name) => name,
             };
             self.emit(AgentEvent::Log(format!("{what} failed: {}", r["error"])));
@@ -329,6 +355,11 @@ impl ClaudeSession {
                 }
             }
             Pending::Init => self.emit(AgentEvent::Commands(protocol::commands(&r["response"]))),
+            // Answered with the model the alias stands for, as sessions name it.
+            Pending::Model(model) => {
+                let model = r["response"]["model"].as_str().map(str::to_string).unwrap_or(model);
+                self.emit(AgentEvent::Model(model));
+            }
             Pending::Ack(_) => {}
         }
     }
@@ -385,6 +416,10 @@ impl AgentSession for ClaudeSession {
             json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": level } }),
         )?;
         self.request(Pending::Settings, json!({ "subtype": "get_settings" }))
+    }
+
+    fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        self.request(Pending::Model(model.into()), json!({ "subtype": "set_model", "model": model }))
     }
 
     fn interrupt(&self) -> anyhow::Result<()> {

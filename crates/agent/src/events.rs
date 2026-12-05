@@ -29,6 +29,8 @@ pub enum AgentEvent {
     /// The effort level in use (`low` … `max`): reported once the session
     /// starts, and again after `AgentSession::set_effort`.
     Effort(String),
+    /// The model in use changed, after `AgentSession::set_model`.
+    Model(String),
     /// The agent wrote a file through Yaat's tools; it is already on disk.
     FileEdited(FileEdit),
     /// A turn ended. Background work can start further turns on its own.
@@ -76,6 +78,19 @@ pub enum AttachmentContent {
     Image { media_type: String, data: Vec<u8> },
     Pdf(Vec<u8>),
     Text(String),
+}
+
+/// A model an agent backend offers.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ModelChoice {
+    /// What `set_model` takes: an alias (`opus`) or an id (`opencode/big-pickle`).
+    pub id: String,
+    /// The model an alias stands for (`claude-opus-5-5`), as sessions report it.
+    pub resolved: Option<String>,
+    pub name: String,
+    pub description: String,
+    /// The effort levels it takes; empty when it takes none.
+    pub efforts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

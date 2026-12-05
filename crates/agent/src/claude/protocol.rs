@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
 
 use crate::{
-    AgentEvent, Attachment, AttachmentContent, LimitWindow, PlanLimit, PlanUsage, RateLimits,
+    AgentEvent, Attachment, AttachmentContent, LimitWindow, ModelChoice, PlanLimit, PlanUsage, RateLimits,
     SessionInfo, SlashCommand, TaskFinished, TaskInfo, TaskProgress, TaskStarted, TokenUsage, TurnResult,
 };
 
@@ -167,6 +167,23 @@ pub(crate) fn commands(r: &Value) -> Vec<SlashCommand> {
         .collect()
 }
 
+/// The `initialize` response's models: aliases with what they stand for.
+pub(crate) fn models(r: &Value) -> Vec<ModelChoice> {
+    r["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| ModelChoice {
+            id: s(&m["value"]),
+            resolved: opt_s(&m["resolvedModel"]),
+            name: s(&m["displayName"]),
+            description: s(&m["description"]),
+            efforts: strings(&m["supportedEffortLevels"]),
+        })
+        .filter(|m| !m.id.is_empty())
+        .collect()
+}
+
 /// An assistant message's `usage`, if it has one.
 fn usage(u: &Value) -> Option<TokenUsage> {
     let n = |v: &Value| v.as_u64().unwrap_or(0);
@@ -274,6 +291,15 @@ mod tests {
         ] {
             assert_eq!(to_events(&m), [AgentEvent::Compacted { trigger: "auto".into(), pre_tokens: 500 }]);
         }
+    }
+
+    #[test]
+    fn models_from_initialize() {
+        let r = json!({ "models": [{ "value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+            "description": "For complex work", "supportedEffortLevels": ["low", "max"] }] });
+        let m = &models(&r)[0];
+        assert_eq!((m.id.as_str(), m.resolved.as_deref(), m.name.as_str()), ("opus", Some("claude-opus-5-5"), "Opus 5.5"));
+        assert_eq!(m.efforts, ["low", "max"]);
     }
 
     #[test]

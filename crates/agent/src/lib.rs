@@ -21,6 +21,9 @@ pub trait AgentSession: Send + Sync {
     /// Switch the thinking effort (`low`, `medium`, `high`, `xhigh`, `max`)
     /// for the rest of the session; confirmed by `AgentEvent::Effort`.
     fn set_effort(&self, level: &str) -> anyhow::Result<()>;
+    /// Switch the model (a `ModelChoice::id` of this backend); confirmed by
+    /// `AgentEvent::Model`.
+    fn set_model(&self, model: &str) -> anyhow::Result<()>;
     /// Stop the current turn.
     fn interrupt(&self) -> anyhow::Result<()>;
     /// Stop one background task (subagent, background command).

@@ -1665,6 +1665,7 @@ impl AgentView {
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
             AgentEvent::PermissionMode(m) => self.mode = Some(m),
             AgentEvent::Effort(e) => self.effort = Some(e),
+            AgentEvent::Model(m) => self.model = Some(m.into()),
             AgentEvent::Status(_) | AgentEvent::Log(_) | AgentEvent::Other(_) => {}
             AgentEvent::Exited { code } => {
                 self.busy = false;
