@@ -234,7 +234,8 @@ pub fn index_bytes(repo: &Path, path: &Path) -> Option<Vec<u8>> {
     blob(repo, "", path)
 }
 
-fn blob(repo: &Path, rev: &str, path: &Path) -> Option<Vec<u8>> {
+/// `path` as `rev` has it (`""`: the index), read as [`head_bytes`] is.
+pub fn blob(repo: &Path, rev: &str, path: &Path) -> Option<Vec<u8>> {
     let spec = format!("{rev}:{}", path.to_string_lossy().replace('\\', "/"));
     run(repo, &["cat-file", "blob", &spec]).ok()
 }
@@ -414,6 +415,63 @@ pub fn ago(then: i64, now: i64) -> String {
         _ => (s / 31536000, "year"),
     };
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// One row of a diff, by 0-based line in the old text and the new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffRow {
+    Same { old: usize, new: usize },
+    Removed { old: usize },
+    Added { new: usize },
+}
+
+/// `old` against `new`, line by line, whitespace counted: unchanged lines
+/// once, then within each change the lines removed before those added.
+pub fn diff_rows(old: &str, new: &str) -> Vec<DiffRow> {
+    use similar::DiffOp::*;
+    let mut rows = Vec::new();
+    for op in similar::TextDiff::from_lines(old, new).ops() {
+        match *op {
+            Equal { old_index, new_index, len } => {
+                rows.extend((0..len).map(|i| DiffRow::Same { old: old_index + i, new: new_index + i }))
+            }
+            Delete { old_index, old_len, .. } => {
+                rows.extend((old_index..old_index + old_len).map(|old| DiffRow::Removed { old }))
+            }
+            Insert { new_index, new_len, .. } => {
+                rows.extend((new_index..new_index + new_len).map(|new| DiffRow::Added { new }))
+            }
+            Replace { old_index, old_len, new_index, new_len } => {
+                rows.extend((old_index..old_index + old_len).map(|old| DiffRow::Removed { old }));
+                rows.extend((new_index..new_index + new_len).map(|new| DiffRow::Added { new }));
+            }
+        }
+    }
+    rows
+}
+
+/// The rows side by side: the old line left, the new right; in a change,
+/// removed and added lines pair up in order, the shorter side padded.
+pub fn split_rows(rows: &[DiffRow]) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if let DiffRow::Same { old, new } = rows[i] {
+            out.push((Some(old), Some(new)));
+            i += 1;
+            continue;
+        }
+        let removed: Vec<usize> =
+            rows[i..].iter().map_while(|r| if let DiffRow::Removed { old } = r { Some(*old) } else { None }).collect();
+        i += removed.len();
+        let added: Vec<usize> =
+            rows[i..].iter().map_while(|r| if let DiffRow::Added { new } = r { Some(*new) } else { None }).collect();
+        i += added.len();
+        for k in 0..removed.len().max(added.len()) {
+            out.push((removed.get(k).copied(), added.get(k).copied()));
+        }
+    }
+    out
 }
 
 /// A line's mark in the gutter, against HEAD.
@@ -700,6 +758,30 @@ mod tests {
         assert_eq!(ago(100, 100), "just now");
         assert_eq!(ago(0, 3 * 86400), "3 days ago");
         assert_eq!(ago(0, 3600), "1 hour ago");
+    }
+
+    #[test]
+    fn diffs_lay_out_inline_and_side_by_side() {
+        use DiffRow::*;
+        // b changed, trailing space on c counted, e added.
+        let rows = diff_rows("a\nb\nc\nd\n", "a\nB\nc \nd\ne\n");
+        assert_eq!(
+            rows,
+            [
+                Same { old: 0, new: 0 },
+                Removed { old: 1 },
+                Removed { old: 2 },
+                Added { new: 1 },
+                Added { new: 2 },
+                Same { old: 3, new: 3 },
+                Added { new: 4 }
+            ]
+        );
+        assert_eq!(
+            split_rows(&rows),
+            [(Some(0), Some(0)), (Some(1), Some(1)), (Some(2), Some(2)), (Some(3), Some(3)), (None, Some(4))]
+        );
+        assert_eq!(split_rows(&diff_rows("a\nb\nc\n", "a\n")), [(Some(0), Some(0)), (Some(1), None), (Some(2), None)]);
     }
 
     #[test]

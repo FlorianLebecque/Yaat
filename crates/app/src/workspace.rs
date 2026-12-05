@@ -608,6 +608,7 @@ impl Workspace {
                 TabKind::Terminals => "terminals",
                 TabKind::Projects => "projects",
                 TabKind::Viewer { .. } => "viewer",
+                TabKind::GitDiff { .. } => "git_diff",
             };
             keys.set("tab.kind", kind);
             if let TabKind::Viewer { viewer, .. } = &l.tabs[&tab] {
@@ -932,6 +933,14 @@ impl Workspace {
                 self.subscriptions.insert(tab, sub);
                 Item::Terminals(view)
             }
+            TabKind::GitDiff { path, of } => {
+                let workspace = cx.entity().downgrade();
+                let full = self.root.join(path);
+                let buffer: crate::diff_view::BufferFor =
+                    Rc::new(move |cx| workspace.update(cx, |this, cx| this.buffer_for(full.clone(), cx)).ok());
+                let path = self.root.join(path);
+                Item::Viewer(cx.new(|cx| crate::diff_view::DiffView::new(path, of.clone(), buffer, theme, cx)).into())
+            }
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
                 let (weak, full) = (workspace.clone(), self.root.join(path));
@@ -960,6 +969,19 @@ impl Workspace {
             }
         };
         self.items.insert(tab, item);
+    }
+
+    /// The project's folder.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Opens a tab of `kind`, or brings up the one there is, and focuses it.
+    pub(crate) fn open_kind(&mut self, kind: TabKind, cx: &mut Context<Self>) {
+        self.origin = Origin::User;
+        let tab = self.layout.open(kind);
+        self.focus_tab = Some(tab);
+        self.changed(cx);
     }
 
     /// Opens a file in its default viewer, else the text editor.
@@ -1405,7 +1427,7 @@ impl Workspace {
 
     /// The file or folder a command acts on, and whether it is a folder: the
     /// right-clicked tree entry, else the target tab's file.
-    fn target_path(&self) -> Option<(PathBuf, bool)> {
+    pub(crate) fn target_path(&self) -> Option<(PathBuf, bool)> {
         match &self.menus.target {
             Some(menus::MenuTarget::Entry { path, is_dir }) => return Some((path.clone(), *is_dir)),
             Some(menus::MenuTarget::Project { path, .. }) => return Some((path.clone(), true)),
@@ -1451,6 +1473,15 @@ impl Workspace {
             TabKind::Terminal => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Terminal".into()),
             TabKind::Terminals => "Terminals".into(),
             TabKind::Projects => "Projects".into(),
+            TabKind::GitDiff { path, of } => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match of {
+                    crate::layout::DiffOf::Unstaged => format!("{name} (changes)"),
+                    crate::layout::DiffOf::Staged => format!("{name} (staged)"),
+                    crate::layout::DiffOf::Commit(sha) => format!("{name} ({})", &sha[..sha.len().min(7)]),
+                }
+                .into()
+            }
             // A viewer names its tab; until then, the file name.
             TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
                 path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()

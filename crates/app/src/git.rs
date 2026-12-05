@@ -14,9 +14,15 @@ use yaat_core::git::{self, Change, Status};
 use yaat_ui::theme::space;
 
 use crate::{
+    layout::{DiffOf, TabKind},
     registry::{Module, Registry, StatusSide},
     watch::Watch,
 };
+
+/// The diff tab of `path` (absolute) in the project at `root`.
+pub fn diff_tab(root: &Path, path: &Path, of: DiffOf) -> TabKind {
+    TabKind::GitDiff { path: path.strip_prefix(root).unwrap_or(path).to_path_buf(), of }
+}
 
 pub struct GitModule;
 
@@ -26,6 +32,15 @@ impl Module for GitModule {
             let git = Git::install(root.to_path_buf(), cx);
             cx.observe(&git, |_, _, cx| cx.notify()).detach();
         });
+        r.command("git.open_changes", "Open Changes", |w, _, cx| {
+            if let Some((path, false)) = w.target_path() {
+                let kind = diff_tab(w.root(), &path, DiffOf::Unstaged);
+                w.open_kind(kind, cx);
+            }
+        })
+        .when("resource.path && !resource.is_dir");
+        r.menu_command("file_tree.entry", "git.open_changes").group("3_git");
+        r.menu_command("tab", "git.open_changes").group("3_git");
         r.command("git.sync", "Git: Sync (Pull, then Push)", |_, _, cx| {
             if let Some(git) = Git::global(cx) {
                 git.update(cx, |git, cx| git.sync(cx));

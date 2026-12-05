@@ -8,6 +8,7 @@ mod c4_view;
 mod editor;
 mod encoding;
 mod file_tree;
+mod diff_view;
 mod git;
 mod graph_paint;
 mod layout;
