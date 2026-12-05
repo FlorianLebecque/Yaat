@@ -9,7 +9,8 @@ use gpui::{App, AppContext as _, Context, Entity, Pixels, Point, Subscription};
 use yaat_agent::{ModelChoice, acp, claude};
 use yaat_ui::menu::{At, MenuEvent, MenuRow, MenuStack};
 
-use super::{AgentView, Backend, EntryKind};
+use super::{AgentSettings, AgentView, Backend, EntryKind};
+use crate::registry;
 
 /// Each backend's models, loaded once per run (each takes about a second):
 /// `None` while loading, `Err` when the backend could not be asked.
@@ -73,10 +74,23 @@ impl Current {
     }
 }
 
+/// Whether the picker lists `m`: the models `agent.models` names, or by
+/// default Claude's aliases (`opus`, …, which Claude Code points at its
+/// latest models; its pinned versions are left out) and every OpenCode
+/// model. The model in use always shows.
+fn listed(named: &[String], backend: Backend, m: &ModelChoice, current: &Current) -> bool {
+    current.is(backend, m)
+        || match named {
+            [] => backend != Backend::Claude || !m.id.starts_with("claude-"),
+            named => named.iter().any(|n| *n == m.id || m.resolved.as_ref() == Some(n)),
+        }
+}
+
 /// The picker's rows, one group per backend under its name, and what each
 /// row picks (`None` for a heading or a note).
 fn rows(current: &Current, cx: &App) -> (Vec<Vec<MenuRow>>, Picks) {
     let lists = cx.try_global::<ModelLists>();
+    let named = registry::settings::<AgentSettings>(cx, None).models;
     let (mut groups, mut picks) = (Vec::new(), Vec::new());
     for backend in BACKENDS {
         let mut group = vec![MenuRow::note(backend.name())];
@@ -91,7 +105,7 @@ fn rows(current: &Current, cx: &App) -> (Vec<Vec<MenuRow>>, Picks) {
                 picks.push(None);
             }
             Some(Ok(models)) => {
-                for m in models {
+                for m in models.iter().filter(|m| listed(&named, backend, m, current)) {
                     group.push(MenuRow::new(m.name.clone()).keys(current.is(backend, m).then_some("✓")));
                     picks.push(Some((backend, m.clone())));
                 }
@@ -185,5 +199,29 @@ impl AgentView {
             self.efforts = m.efforts.clone();
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(id: &str) -> ModelChoice {
+        ModelChoice { id: id.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn claude_lists_its_aliases_unless_models_are_named() {
+        let none = Current::default();
+        assert!(listed(&[], Backend::Claude, &model("opus"), &none));
+        assert!(!listed(&[], Backend::Claude, &model("claude-opus-4-8"), &none));
+        assert!(listed(&[], Backend::OpenCode, &model("opencode/big-pickle"), &none));
+        let named = ["claude-opus-4-8".to_string()];
+        assert!(listed(&named, Backend::Claude, &model("claude-opus-4-8"), &none));
+        assert!(!listed(&named, Backend::Claude, &model("opus"), &none));
+        assert!(!listed(&named, Backend::OpenCode, &model("opencode/big-pickle"), &none));
+        // The model in use shows, named or not.
+        let on = Current { backend: Backend::OpenCode, names: vec!["opencode/big-pickle".into()] };
+        assert!(listed(&named, Backend::OpenCode, &model("opencode/big-pickle"), &on));
     }
 }

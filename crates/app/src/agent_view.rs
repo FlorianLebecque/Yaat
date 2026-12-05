@@ -61,6 +61,10 @@ pub struct AgentSettings {
     /// Where new and reopened agents open: `"right_dock"`, or `"split"`
     /// (a pane split off the editor area, shared by later agents).
     pub open_in: OpenIn,
+    /// The models the agent tab's picker lists, by id (`opus`,
+    /// `opencode/big-pickle`). Empty: Claude's current models (its aliases)
+    /// and every OpenCode model.
+    pub models: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -87,6 +91,12 @@ impl yaat_core::settings::Settings for AgentSettings {
                 title: "Thinking effort",
                 help: "How hard a new agent thinks; higher spends more of the plan. Unset: Claude Code's effortLevel.",
                 kind: Kind::Choice(&EFFORTS),
+            },
+            Field {
+                key: "models",
+                title: "Models in the picker",
+                help: "Model ids the agent's model picker lists, e.g. opus, sonnet, opencode/big-pickle. Empty: Claude's current models and every OpenCode model.",
+                kind: Kind::List,
             },
             Field {
                 key: "open_in",
