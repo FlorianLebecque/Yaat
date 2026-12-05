@@ -2,9 +2,13 @@
 //! one section per repo of the project, with its branch and its files in
 //! conflict, staged, and changed but not staged. A file opens its diff.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
-use gpui::{App, Context, Div, Hsla, ScrollEvent, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Entity, Hsla, ScrollEvent, SharedString, Stateful, Window, div, prelude::*, px};
 use yaat_core::git::{self as core_git, Change, FileStatus};
 use yaat_ui::{
     Theme,
@@ -13,6 +17,7 @@ use yaat_ui::{
 };
 
 use crate::{
+    buffers::FileBuffer,
     git::{self, Git, Open, Repo},
     layout::DiffOf,
 };
@@ -53,17 +58,72 @@ pub fn files(repo: &Repo, group: Group) -> Vec<(&FileStatus, Change)> {
         .collect()
 }
 
+/// The open buffers of the files under a path (a file, or a repo's folder).
+pub type OpenBuffers = Rc<dyn Fn(&Path, &mut App) -> Vec<Entity<FileBuffer>>>;
+
+/// How long a destructive button waits for its second click.
+const CONFIRM: Duration = Duration::from_secs(3);
+
 pub struct ScmView {
+    open_buffers: OpenBuffers,
+    /// A destructive button clicked once, and when: a second click soon
+    /// after does it.
+    armed: Option<(String, Instant)>,
     scroll: ScrollArea,
     theme: Theme,
 }
 
 impl ScmView {
-    pub fn new(theme: Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(open_buffers: OpenBuffers, theme: Theme, cx: &mut Context<Self>) -> Self {
         if let Some(git) = Git::global(cx) {
             cx.observe(&git, |_, _, cx| cx.notify()).detach();
         }
-        Self { scroll: ScrollArea::new(22.), theme }
+        Self { open_buffers, armed: None, scroll: ScrollArea::new(22.), theme }
+    }
+
+    /// A destructive button's click: the first arms it, the second (soon
+    /// after) says go.
+    fn confirm(&mut self, key: String, cx: &mut Context<Self>) -> bool {
+        let go = matches!(&self.armed, Some((k, at)) if *k == key && at.elapsed() < CONFIRM);
+        self.armed = if go { None } else { Some((key, Instant::now())) };
+        cx.notify();
+        if !go {
+            // Disarmed once its time is up.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CONFIRM).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+        go
+    }
+
+    fn armed(&self, key: &str) -> bool {
+        matches!(&self.armed, Some((k, at)) if k == key && at.elapsed() < CONFIRM)
+    }
+
+    /// Throws away the changes to `path` under `shown` (`None`: all of
+    /// them), then takes the open buffers there from disk again.
+    fn discard(&mut self, repo: PathBuf, shown: PathBuf, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let under = path.as_ref().map_or(shown.clone(), |p| shown.join(p));
+        let buffers = (self.open_buffers)(&under, cx);
+        let Some(git) = Git::global(cx) else { return };
+        git.update(cx, |git, cx| {
+            git.act_then(
+                &repo,
+                "Discarding",
+                move |r| core_git::discard(r, path.as_deref()),
+                move |cx| {
+                    for b in buffers {
+                        b.update(cx, |f, cx| {
+                            f.reload();
+                            cx.notify();
+                        });
+                    }
+                },
+                cx,
+            )
+        });
     }
 }
 
@@ -188,10 +248,25 @@ impl Render for ScmView {
                 let root = repo.root.clone();
                 let header = caption(format!("{} {}", group.title(), files.len())).group(all.clone());
                 let header = match group {
-                    Group::Changes => header.child(
-                        row_button(&t, ("scm-stage-all", n), &all, "Stage All")
-                            .on_click(move |_, _, cx| act(&root, "Staging", |r| core_git::stage(r, None), cx)),
-                    ),
+                    Group::Changes => {
+                        let key = format!("discard-all {}", repo.root.display());
+                        let (r, shown) = (repo.root.clone(), repo.shown.clone());
+                        let label = if self.armed(&key) { "Discard all? Click again" } else { "Discard All" };
+                        header
+                            .child(
+                                row_button(&t, ("scm-discard-all", n), &all, label)
+                                    .when(self.armed(&key), |d| d.opacity(1.).text_color(t.ansi[1]))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.confirm(key.clone(), cx) {
+                                            this.discard(r.clone(), shown.clone(), None, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                row_button(&t, ("scm-stage-all", n), &all, "Stage All")
+                                    .on_click(move |_, _, cx| act(&root, "Staging", |r| core_git::stage(r, None), cx)),
+                            )
+                    }
                     Group::Staged => header.child(
                         row_button(&t, ("scm-unstage-all", n), &all, "Unstage All")
                             .on_click(move |_, _, cx| act(&root, "Unstaging", |r| core_git::unstage(r, None), cx)),
@@ -221,6 +296,20 @@ impl Render for ScmView {
                             act(&root, "Staging", move |r| core_git::stage(r, Some(&path)), cx);
                         })
                     };
+                    // Changes not staged can be thrown away, after a second click.
+                    let discard = (group == Group::Changes).then(|| {
+                        let key = format!("discard {}", repo.root.join(&f.path).display());
+                        let armed = self.armed(&key);
+                        let (r, shown, path) = (repo.root.clone(), repo.shown.clone(), f.path.clone());
+                        row_button(&t, ("scm-discard", n), &hover, if armed { "Discard?" } else { "↺" })
+                            .when(armed, |d| d.opacity(1.).text_color(t.ansi[1]))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if this.confirm(key.clone(), cx) {
+                                    this.discard(r.clone(), shown.clone(), Some(path.clone()), cx);
+                                }
+                            }))
+                    });
                     rows.push(
                         div()
                             .id(("scm-file", n))
@@ -236,6 +325,7 @@ impl Render for ScmView {
                             .hover(|d| d.bg(t.card_hover))
                             .child(line(SharedString::from(file)).text_color(t.text))
                             .child(line(SharedString::from(dir)).flex_1().min_w_0().text_color(t.text_faint))
+                            .children(discard)
                             .child(button)
                             .child(div().w(px(space::S16)).flex_none().text_color(color).child(letter))
                             .on_click(move |_, window, cx| {

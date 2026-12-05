@@ -343,6 +343,25 @@ pub fn unstage(repo: &Path, path: Option<&Path>) -> Result<(), String> {
     }
 }
 
+/// Throws away the working tree's changes to `path` (from the repo's top
+/// folder), or to every file with `None`: tracked files take the index's
+/// text back (what is staged stays), untracked ones are deleted. Ignored
+/// files and nested repos are left alone.
+pub fn discard(repo: &Path, path: Option<&Path>) -> Result<(), String> {
+    let Some(path) = path else {
+        if !run(repo, &["ls-files"])?.is_empty() {
+            run(repo, &["checkout", "-q", "--", "."])?;
+        }
+        return run(repo, &["clean", "-fdq", "--", "."]).map(drop);
+    };
+    let spec = path.to_string_lossy().replace('\\', "/");
+    if run(repo, &["ls-files", "--error-unmatch", "--", &spec]).is_ok() {
+        run(repo, &["checkout", "-q", "--", &spec]).map(drop)
+    } else {
+        run(repo, &["clean", "-fdq", "--", &spec]).map(drop)
+    }
+}
+
 /// Pulls the branch's upstream into it, then pushes it there, as the
 /// user's config says (merge or rebase, hooks, credentials). The first
 /// error stops it.
@@ -862,6 +881,31 @@ mod tests {
         unstage(&dir, Some(Path::new("f.txt"))).unwrap();
         let f = get(&status(&dir).unwrap(), "f.txt").clone();
         assert_eq!((f.staged, f.unstaged), (None, Some(Change::Modified)));
+    }
+
+    #[test]
+    fn discarding_restores_tracked_files_and_deletes_new_ones() {
+        let dir = scratch("discard");
+        git(&dir, &["init", "-q"]);
+        write(&dir, "f.txt", "a\n");
+        write(&dir, "g.txt", "a\n");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        // Staged stays staged; the change after it goes.
+        write(&dir, "f.txt", "b\n");
+        stage(&dir, Some(Path::new("f.txt"))).unwrap();
+        write(&dir, "f.txt", "c\n");
+        write(&dir, "new/n.txt", "n\n");
+        discard(&dir, Some(Path::new("f.txt"))).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "b\n");
+        discard(&dir, Some(Path::new("new/n.txt"))).unwrap();
+        assert!(!dir.join("new/n.txt").exists());
+        write(&dir, "g.txt", "z\n");
+        write(&dir, "other.txt", "o\n");
+        discard(&dir, None).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("g.txt")).unwrap(), "a\n");
+        assert!(!dir.join("other.txt").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "b\n");
     }
 
     #[test]

@@ -73,7 +73,12 @@ impl FileBuffer {
     /// A buffer for a file an agent just wrote, holding what it was before,
     /// so the write becomes a reviewable change.
     pub fn before_agent_write(path: &Path, before: Option<&str>) -> Self {
-        Self { path: path.to_path_buf(), buffer: Buffer::new(before.unwrap_or("")), format: Format::default(), unreadable: None }
+        Self {
+            path: path.to_path_buf(),
+            buffer: Buffer::new(before.unwrap_or("")),
+            format: Format::default(),
+            unreadable: None,
+        }
     }
 
     /// Records an agent's write (already on disk) as its change.
@@ -83,6 +88,18 @@ impl FileBuffer {
             return Ok(());
         }
         self.buffer.apply_external(Author::Agent(session.to_string()), before.unwrap_or(""), after).map(|_| ())
+    }
+
+    /// Takes the file's text from disk again (git rewrote it), as one step
+    /// the user can undo; unsaved changes go. A file now gone is left as is.
+    pub fn reload(&mut self) {
+        let Ok(bytes) = std::fs::read(&self.path) else { return };
+        let Ok((text, _)) = text_file::decode_as(&bytes, self.format) else { return };
+        let current = self.buffer.text();
+        if current != text && self.buffer.apply_external(Author::User, &current, &text).is_err() {
+            return;
+        }
+        self.buffer.mark_saved();
     }
 
     pub fn save(&mut self) -> std::io::Result<()> {

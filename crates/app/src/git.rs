@@ -259,6 +259,18 @@ impl Git {
         op: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.act_then(repo, doing, op, |_| {}, cx);
+    }
+
+    /// [`Self::act`], then `then` on the UI thread, whether it worked or not.
+    pub fn act_then(
+        &mut self,
+        repo: &Path,
+        doing: &'static str,
+        op: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        then: impl FnOnce(&mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let repo = repo.to_path_buf();
         self.errors.remove(&repo);
         self.busy.insert(repo.clone(), doing);
@@ -272,6 +284,7 @@ impl Git {
                     git.errors.insert(repo, e);
                 }
                 git.refresh(cx);
+                then(cx);
             })
             .ok();
         })

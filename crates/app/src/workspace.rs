@@ -934,7 +934,17 @@ impl Workspace {
                 self.subscriptions.insert(tab, sub);
                 Item::Terminals(view)
             }
-            TabKind::SourceControl => Item::Viewer(cx.new(|cx| crate::scm_view::ScmView::new(theme, cx)).into()),
+            TabKind::SourceControl => {
+                let workspace = cx.entity().downgrade();
+                let open: crate::scm_view::OpenBuffers = Rc::new(move |under, cx| {
+                    workspace
+                        .read_with(cx, |w, _| {
+                            w.buffers.iter().filter(|(p, _)| p.starts_with(under)).map(|(_, b)| b.clone()).collect()
+                        })
+                        .unwrap_or_default()
+                });
+                Item::Viewer(cx.new(|cx| crate::scm_view::ScmView::new(open, theme, cx)).into())
+            }
             TabKind::GitDiff { path, of } => {
                 let workspace = cx.entity().downgrade();
                 let full = self.root.join(path);
