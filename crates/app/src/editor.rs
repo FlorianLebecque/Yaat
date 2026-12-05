@@ -8,6 +8,8 @@
 //! one-text-edit-widget): selections from `core::editing`, a caret, mouse
 //! selection.
 
+mod minimap;
+
 use std::{
     cell::Cell,
     rc::Rc,
@@ -109,6 +111,8 @@ pub struct EditorSettings {
     pub line_highlight: LineHighlight,
     /// Vertical guides down each block of code.
     pub guides: Guides,
+    /// The file's outline down the right edge of a file tab.
+    pub minimap: bool,
 }
 
 /// Which blocks `editor.guides` draws a guide down.
@@ -140,7 +144,7 @@ pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All }
+        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true }
     }
 }
 
@@ -186,6 +190,12 @@ impl yaat_core::settings::Settings for EditorSettings {
                 title: "Block guides",
                 help: "A line down each block of code, from where it opens to where it closes; the one around the caret in the accent.",
                 kind: Kind::Choice(&["all", "active", "none"]),
+            },
+            Field {
+                key: "minimap",
+                title: "Minimap",
+                help: "The file's outline down the right edge of a file tab, the part on screen as a band; click or drag it to scroll.",
+                kind: Kind::Toggle,
             },
         ]
     };
@@ -592,6 +602,9 @@ pub struct Editor {
     /// The scroll bars (yaat_ui::scrollbar), down and sideways.
     vbar: ScrollBar,
     hbar: ScrollBar,
+    minimap: minimap::Minimap,
+    /// `editor.minimap`, as last read.
+    minimap_on: bool,
     /// Row height, from settings.
     line_h: f32,
     /// The file's language id, for per-language settings.
@@ -721,6 +734,8 @@ impl Editor {
             reveal_x: None,
             vbar: ScrollBar::vertical(),
             hbar: ScrollBar::horizontal(),
+            minimap: Default::default(),
+            minimap_on: false,
             line_h: EditorSettings::default().line_height,
             language: None,
             theme,
@@ -1471,7 +1486,8 @@ impl Editor {
 
     /// How wide the text shows, right of the gutter.
     fn text_w(&self) -> f32 {
-        self.area.get().size.width.as_f32() - self.gutter_w()
+        let minimap = if self.minimap_shown() { minimap::WIDTH } else { 0. };
+        self.area.get().size.width.as_f32() - self.gutter_w() - minimap
     }
 
     fn gutter_w(&self) -> f32 {
@@ -1997,6 +2013,7 @@ impl Render for Editor {
         // New text fades in, whoever wrote it.
         let now = Instant::now();
         self.motion_scale = motion_scale(&settings, cx);
+        self.minimap_on = settings.minimap;
         let (text_in, text_out) = (motion::TEXT_IN.mul_f32(self.motion_scale), motion::TEXT_OUT.mul_f32(self.motion_scale));
         self.fresh.expire(now, text_in + motion::TEXT_STAGGER_MAX.mul_f32(self.motion_scale));
         let fading = !self.fresh.is_empty() && self.motion_scale > 0.;
@@ -2371,6 +2388,8 @@ impl Render for Editor {
         }
 
         let view_h = self.area.get().size.height.as_f32();
+        let minimap = self.render_minimap(&t, view_h, cx);
+        let minimap_w = if minimap.is_some() { minimap::WIDTH } else { 0. };
         // The text's own height: the file scrolls past its end, the bar does not.
         let vbar = self.vbar.render("editor-vbar", &t, self.scroll.offset(), view_h, self.rows.len() as f32 * line_h + 2. * pad);
         let text_w = self.text_w();
@@ -2547,8 +2566,9 @@ impl Render for Editor {
                         }),
                     ))
                     // The scroll bars: down the right edge, and sideways under the text (past the gutter).
+                    .children(minimap)
                     .children(vbar)
-                    .children(hbar.map(|bar| div().absolute().left(gutter_w).right(px(0.)).top(px(0.)).bottom(px(0.)).child(bar))),
+                    .children(hbar.map(|bar| div().absolute().left(gutter_w).right(px(minimap_w)).top(px(0.)).bottom(px(0.)).child(bar))),
             )
             .when(in_review, |d| {
                 let button = |id: &'static str, label: &'static str| {
