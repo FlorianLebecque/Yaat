@@ -4,7 +4,10 @@
 //! Hand-rolled on threads like the Claude backend, carrying only the messages
 //! Yaat uses. Decision: Stele `project/scroll/architecture/agents-over-acp`.
 
+mod history;
 mod protocol;
+
+pub use history::opencode_sessions;
 
 use protocol::Config;
 
@@ -37,6 +40,9 @@ pub struct AcpConfig {
     /// OpenCode's `build` or `plan`.
     pub mode: Option<String>,
     pub effort: Option<String>,
+    /// A stored session to reopen: its history replays (`session/load`)
+    /// before any prompt.
+    pub load: Option<String>,
 }
 
 impl AcpConfig {
@@ -48,6 +54,7 @@ impl AcpConfig {
             model: None,
             mode: None,
             effort: None,
+            load: None,
         }
     }
 }
@@ -79,6 +86,7 @@ fn text_file(path: &std::path::Path) -> Option<Option<String>> {
 enum Pending {
     Init,
     NewSession,
+    LoadSession,
     Prompt,
     /// `session/set_config_option`, answered with every option's new value.
     /// `start`: an option asked for at the session's start, which prompts wait for.
@@ -96,6 +104,9 @@ struct State {
     /// Start options not yet acknowledged: prompts wait for them, so none
     /// runs in a mode other than the one chosen.
     starting: usize,
+    /// A stored session's history is replaying: no prompt goes out, and its
+    /// edits are history, not changes to review.
+    loading: bool,
     mapper: protocol::Mapper,
     /// The last `ContextUsage`, re-sent on `request_context_usage`.
     context: Option<AgentEvent>,
@@ -128,6 +139,7 @@ struct Inner {
     cwd: PathBuf,
     /// Config options to set once the session opens, by option id.
     start: Vec<(&'static str, String)>,
+    load: Option<String>,
 }
 
 /// A running ACP session. Cheap to clone; all clones drive the same process.
@@ -164,6 +176,7 @@ impl AcpSession {
                     .into_iter()
                     .filter_map(|(id, v)| Some((id, v.clone()?)))
                     .collect(),
+                load: config.load.clone(),
             }),
         };
 
@@ -266,7 +279,9 @@ impl AcpSession {
                 for e in events {
                     match &e {
                         AgentEvent::ContextUsage { .. } => self.inner.state.lock().unwrap().context = Some(e.clone()),
-                        AgentEvent::ToolCall { id, name, input, .. } if matches!(name.as_str(), "Read" | "Edit" | "Write") => {
+                        AgentEvent::ToolCall { id, name, input, .. }
+                            if matches!(name.as_str(), "Read" | "Edit" | "Write") && !self.inner.state.lock().unwrap().loading =>
+                        {
                             if let Some(path) = input["file_path"].as_str()
                                 && let Some(snapshot) = text_file(&self.inner.cwd.join(path))
                             {
@@ -354,44 +369,57 @@ impl AcpSession {
                 let what = match kind {
                     Pending::Init => "initialize",
                     Pending::NewSession => "session/new",
+                    Pending::LoadSession => "session/load",
                     Pending::Config { .. } => "session/set_config_option",
                     Pending::Prompt => unreachable!(),
                 };
                 if let Pending::Config { id, start } = &kind {
                     self.option_failed(id, *start);
                 }
+                // The stored session is gone: a new one instead.
+                if let Pending::LoadSession = kind {
+                    {
+                        let mut s = self.inner.state.lock().unwrap();
+                        s.loading = false;
+                        s.session_id = None;
+                    }
+                    self.new_session();
+                }
                 self.emit(AgentEvent::Log(format!(
                     "{what} failed: {}",
                     error.unwrap()
                 )));
             }
-            Pending::Init => {
-                let cwd = self.inner.cwd.display().to_string();
-                if let Err(e) = self.request(
-                    Pending::NewSession,
-                    "session/new",
-                    json!({ "cwd": cwd, "mcpServers": [] }),
-                ) {
-                    self.emit(AgentEvent::Log(format!("session/new failed: {e}")));
-                }
-            }
-            Pending::NewSession => {
-                let r = &m["result"];
-                {
-                    let mut s = self.inner.state.lock().unwrap();
-                    s.session_id = r["sessionId"].as_str().map(str::to_string);
-                    s.starting = self.inner.start.len();
-                }
-                // Reported once the options are set; sent before any prompt.
-                if self.inner.start.is_empty() {
-                    self.configured(&r["configOptions"]);
-                }
-                for (id, value) in &self.inner.start {
-                    if self.set_option(id, value, true).is_err() {
-                        self.option_failed(id, true);
+            Pending::Init => match &self.inner.load {
+                Some(id) => {
+                    {
+                        let mut s = self.inner.state.lock().unwrap();
+                        s.loading = true;
+                        s.session_id = Some(id.clone());
+                    }
+                    let cwd = self.inner.cwd.display().to_string();
+                    let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] });
+                    if let Err(e) = self.request(Pending::LoadSession, "session/load", params) {
+                        self.emit(AgentEvent::Log(format!("session/load failed: {e}")));
                     }
                 }
-                self.pump();
+                None => self.new_session(),
+            },
+            Pending::NewSession => {
+                let r = &m["result"];
+                self.inner.state.lock().unwrap().session_id = r["sessionId"].as_str().map(str::to_string);
+                self.opened(r);
+            }
+            Pending::LoadSession => {
+                let events = {
+                    let mut s = self.inner.state.lock().unwrap();
+                    s.loading = false;
+                    s.mapper.flush_all()
+                };
+                for e in events {
+                    self.emit(e);
+                }
+                self.opened(&m["result"]);
             }
             Pending::Config { start, .. } => {
                 if start {
@@ -401,6 +429,31 @@ impl AcpSession {
                 self.pump();
             }
         }
+    }
+
+    fn new_session(&self) {
+        let cwd = self.inner.cwd.display().to_string();
+        if let Err(e) = self.request(Pending::NewSession, "session/new", json!({ "cwd": cwd, "mcpServers": [] })) {
+            self.emit(AgentEvent::Log(format!("session/new failed: {e}")));
+        }
+    }
+
+    /// The session is open (new, or reopened and replayed): sets the
+    /// starting options, then lets prompts go.
+    fn opened(&self, r: &Value) {
+        {
+            self.inner.state.lock().unwrap().starting = self.inner.start.len();
+        }
+        // Reported once the options are set; sent before any prompt.
+        if self.inner.start.is_empty() {
+            self.configured(&r["configOptions"]);
+        }
+        for (id, value) in &self.inner.start {
+            if self.set_option(id, value, true).is_err() {
+                self.option_failed(id, true);
+            }
+        }
+        self.pump();
     }
 
     /// An option was not set. The mode decides what the agent may do: when
@@ -461,7 +514,7 @@ impl AcpSession {
     /// ends the process when shutting down with nothing left.
     fn pump(&self) {
         let mut s = self.inner.state.lock().unwrap();
-        if s.busy || s.starting > 0 {
+        if s.busy || s.starting > 0 || s.loading {
             return;
         }
         let Some(session_id) = s.session_id.clone() else {

@@ -449,14 +449,14 @@ impl Backend {
 
     /// How a session is saved (layouts, review): Claude's id as it is, others
     /// prefixed with their backend.
-    fn key(self, id: &str) -> String {
+    pub fn key(self, id: &str) -> String {
         match self {
             Backend::Claude => id.to_string(),
             Backend::OpenCode => format!("opencode:{id}"),
         }
     }
 
-    fn from_key(key: &str) -> (Self, &str) {
+    pub fn from_key(key: &str) -> (Self, &str) {
         match key.strip_prefix("opencode:") {
             Some(id) => (Backend::OpenCode, id),
             None => (Backend::Claude, key),
@@ -597,6 +597,8 @@ pub struct AgentView {
     session_id: Option<String>,
     /// A stored session this tab reopened: the next prompt resumes it.
     resume: Option<String>,
+    /// A reopened session's history is replaying (OpenCode replays it live).
+    replaying: bool,
     model: Option<SharedString>,
     /// The permission mode: as the session reports it, or as chosen before it
     /// starts. `None`: Claude Code's default, not yet reported.
@@ -738,6 +740,7 @@ impl AgentView {
             session: None,
             session_id: None,
             resume: None,
+            replaying: false,
             model: None,
             // Only the cycled modes: a project's .yaat/settings.json, which a cloned
             // repo can ship, must not start an agent in bypassPermissions or dontAsk.
@@ -806,8 +809,14 @@ impl AgentView {
         let id = id.to_string();
         self.set_backend(backend, cx);
         self.resume = Some(id.clone());
-        // ponytail: OpenCode sessions reopen with no transcript and start afresh; session/load when #51 gets there.
+        // OpenCode replays the history itself, over a session reopened now;
+        // it is done when the session reports itself.
         if backend != Backend::Claude {
+            self.replaying = true;
+            if let Err(e) = self.start(cx) {
+                self.replaying = false;
+                self.push(None, EntryKind::Notice(format!("Could not reopen the session: {e}").into()));
+            }
             return;
         }
         let root = self.root.clone();
@@ -816,38 +825,47 @@ impl AgentView {
             this.update(cx, |this, cx| {
                 for r in replay {
                     match r {
-                        Replay::Prompt(text) => {
-                            if !this.entries.iter().any(|e| matches!(e.kind, EntryKind::User(..))) {
-                                cx.emit(AgentViewEvent::Titled(text.clone().into()));
-                            }
-                            this.push(None, EntryKind::User(text.into(), Vec::new()));
-                            this.turn += 1;
-                        }
+                        Replay::Prompt(text) => this.replayed_prompt(text, cx),
                         Replay::Event(e) => this.on_event(e, cx),
                     }
                 }
                 // The cache dates from the session's last write, not from now.
                 let age = SystemTime::now().duration_since(modified).unwrap_or_default();
                 this.last_request = this.last_request.and(Instant::now().checked_sub(age));
-                // Replayed, not live: nothing runs and every reply shows whole.
-                this.busy = false;
-                this.busy_since = None;
-                this._clock = None;
-                this.streaming.clear();
-                for e in &mut this.entries {
-                    match &mut e.kind {
-                        EntryKind::Assistant { text, reveal, .. } => reveal.finish(text.len()),
-                        EntryKind::Tool { state: state @ ToolState::Running, .. } => *state = ToolState::Done,
-                        _ => {}
-                    }
-                }
-                this.follow = true;
-                this.measure = true;
-                cx.notify();
+                this.finish_replay(cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A prompt of a reopened session's history.
+    fn replayed_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        if !self.entries.iter().any(|e| matches!(e.kind, EntryKind::User(..))) {
+            cx.emit(AgentViewEvent::Titled(text.clone().into()));
+        }
+        self.push(None, EntryKind::User(text.into(), Vec::new()));
+        self.turn += 1;
+    }
+
+    /// A reopened session's history is in. Replayed, not live: nothing runs
+    /// and every reply shows whole.
+    fn finish_replay(&mut self, cx: &mut Context<Self>) {
+        self.replaying = false;
+        self.busy = false;
+        self.busy_since = None;
+        self._clock = None;
+        self.streaming.clear();
+        for e in &mut self.entries {
+            match &mut e.kind {
+                EntryKind::Assistant { text, reveal, .. } => reveal.finish(text.len()),
+                EntryKind::Tool { state: state @ ToolState::Running, .. } => *state = ToolState::Done,
+                _ => {}
+            }
+        }
+        self.follow = true;
+        self.measure = true;
+        cx.notify();
     }
 
     fn push(&mut self, parent: Option<String>, kind: EntryKind) -> usize {
@@ -896,7 +914,7 @@ impl AgentView {
                 config.model = self.start_model.clone();
                 config.mode = self.mode.clone();
                 config.effort = self.effort.clone();
-                self.resume = None;
+                config.load = self.resume.take();
                 let (s, events) = AcpSession::spawn(config)?;
                 (Arc::new(s), events)
             }
@@ -1615,6 +1633,9 @@ impl AgentView {
                 }
                 self.session_id = Some(info.session_id);
                 self.model = Some(info.model.into());
+                if self.replaying {
+                    self.finish_replay(cx);
+                }
                 self.sync_efforts(cx);
                 if !info.permission_mode.is_empty() {
                     self.mode = Some(info.permission_mode);
@@ -1795,6 +1816,7 @@ impl AgentView {
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
             AgentEvent::PermissionMode(m) => self.mode = Some(m),
             AgentEvent::Effort(e) => self.effort = Some(e),
+            AgentEvent::UserPrompt(text) => self.replayed_prompt(text, cx),
             AgentEvent::Model(m) => {
                 self.model = Some(m.into());
                 self.sync_efforts(cx);

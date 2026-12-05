@@ -15,13 +15,7 @@ use serde_json::Value;
 use super::protocol;
 use crate::AgentEvent;
 
-#[derive(Debug, Clone)]
-pub struct StoredSession {
-    pub id: String,
-    /// The first prompt.
-    pub title: String,
-    pub modified: SystemTime,
-}
+pub use crate::StoredSession;
 
 /// What a stored session replays as.
 #[derive(Debug, Clone)]

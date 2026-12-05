@@ -9,6 +9,8 @@ use serde_json::Value;
 pub enum AgentEvent {
     /// Session metadata. Claude re-sends it at the start of every turn.
     SessionInfo(SessionInfo),
+    /// A prompt of a reopened session's history, as it replays.
+    UserPrompt(String),
     /// Assistant text. `parent` is the tool-use id of the subagent that wrote
     /// it, `None` on the main thread.
     Text { text: String, parent: Option<String> },

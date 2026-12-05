@@ -1,6 +1,6 @@
 //! Runs an OpenCode session over ACP from the terminal and prints its events.
 //!
-//!   cargo run -p yaat-agent --example opencode -- <project-dir> [--model <id>] [--mode <mode>] [--deny] <prompt>...
+//!   cargo run -p yaat-agent --example opencode -- <project-dir> [--model <id>] [--mode <mode>] [--load <session>] [--deny] <prompt>...
 //!
 //! Prompts are sent one per turn; the session ends after the last.
 //! Permission requests are allowed, or denied with --deny.
@@ -20,13 +20,18 @@ fn main() -> anyhow::Result<()> {
         args.remove(i);
         args.remove(i)
     });
+    let load = args.iter().position(|a| a == "--load").map(|i| {
+        args.remove(i);
+        args.remove(i)
+    });
     let deny = args.iter().position(|a| a == "--deny").map(|i| args.remove(i)).is_some();
     if args.len() < 2 {
-        anyhow::bail!("usage: opencode <project-dir> [--model <id>] [--mode <mode>] [--deny] <prompt>...");
+        anyhow::bail!("usage: opencode <project-dir> [--model <id>] [--mode <mode>] [--load <session>] [--deny] <prompt>...");
     }
     let mut config = AcpConfig::opencode(std::fs::canonicalize(args.remove(0))?);
     config.model = model;
     config.mode = mode;
+    config.load = load;
     let (session, events) = AcpSession::spawn(config)?;
     let turns = args.len();
     for p in &args {
@@ -41,6 +46,7 @@ fn main() -> anyhow::Result<()> {
             ),
             AgentEvent::TextDelta { .. } | AgentEvent::Log(_) | AgentEvent::Commands(_) => {}
             AgentEvent::Text { text, .. } => println!("{text}"),
+            AgentEvent::UserPrompt(p) => println!("> {p}"),
             AgentEvent::Thinking { .. } => println!("· thinking"),
             AgentEvent::ToolCall { name, input, .. } => {
                 let mut s = input.to_string();

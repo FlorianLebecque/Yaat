@@ -1,5 +1,6 @@
-//! The Agents tab: the open agent sessions, then the project's past Claude
-//! Code sessions, newest first. A past one reopens in a new agent tab.
+//! The Agents tab: the open agent sessions, then the project's past ones,
+//! Claude Code's and OpenCode's, newest first. A past one reopens in a new
+//! agent tab.
 
 use std::{
     path::PathBuf,
@@ -7,14 +8,14 @@ use std::{
 };
 
 use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, div, prelude::*, px};
-use yaat_agent::claude::history::{self, StoredSession};
+use yaat_agent::{StoredSession, acp, claude::history};
 use yaat_ui::{
     Theme,
     components::{PLUS_ICON, ScrollArea, icon_button},
     theme::{fonts, metrics, space},
 };
 
-use crate::layout::TabId;
+use crate::{agent_view::Backend, layout::TabId};
 
 /// An agent tab, as the workspace sees it.
 #[derive(Clone, PartialEq)]
@@ -33,6 +34,7 @@ pub enum SessionsEvent {
 pub struct SessionsView {
     root: PathBuf,
     open: Vec<OpenAgent>,
+    /// Keyed as saved (`agent_view::Backend::key`).
     stored: Vec<StoredSession>,
     scroll: ScrollArea,
     theme: Theme,
@@ -59,7 +61,17 @@ impl SessionsView {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
-            let stored = cx.background_spawn(async move { history::sessions(&root) }).await;
+            let stored = cx
+                .background_spawn(async move {
+                    let mut all = history::sessions(&root);
+                    all.extend(acp::opencode_sessions(&root).into_iter().map(|s| StoredSession {
+                        id: Backend::OpenCode.key(&s.id),
+                        ..s
+                    }));
+                    all.sort_by_key(|s| std::cmp::Reverse(s.modified));
+                    all
+                })
+                .await;
             this.update(cx, |this, cx| {
                 this.stored = stored;
                 cx.notify();
@@ -126,7 +138,11 @@ impl Render for SessionsView {
         let past = past.map(|s| {
             let id = s.id.clone();
             let title = s.title.lines().next().unwrap_or("").to_string();
-            self.row(ElementId::Name(format!("stored-{id}").into()), title.into(), ago(s.modified).into())
+            let detail = match Backend::from_key(&id).0 {
+                Backend::Claude => ago(s.modified),
+                b => format!("{} · {}", b.name(), ago(s.modified)),
+            };
+            self.row(ElementId::Name(format!("stored-{id}").into()), title.into(), detail.into())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SessionsEvent::Reopen(id.clone()))))
         });
         let past: Vec<_> = past.collect();

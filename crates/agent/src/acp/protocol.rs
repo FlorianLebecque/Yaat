@@ -266,11 +266,23 @@ pub(crate) struct Mapper {
     /// `Thinking` was emitted for the thought streaming now.
     thinking: bool,
     calls: HashMap<String, Call>,
+    /// A prompt of a reopened session's history, as its chunks replay.
+    user: String,
 }
 
 impl Mapper {
+    /// Ends what is streaming now (a replayed prompt, an assistant message).
+    pub fn flush_all(&mut self) -> Vec<AgentEvent> {
+        let mut out = Vec::new();
+        self.flush(&mut out);
+        out
+    }
+
     /// Ends the assistant message streaming now, if any.
     fn flush(&mut self, out: &mut Vec<AgentEvent>) {
+        if !self.user.is_empty() {
+            out.push(AgentEvent::UserPrompt(std::mem::take(&mut self.user)));
+        }
         self.thinking = false;
         if !self.text.is_empty() {
             out.push(AgentEvent::Text {
@@ -283,7 +295,16 @@ impl Mapper {
     /// Events for one `session/update`'s `update`.
     pub fn update(&mut self, u: &Value) -> Vec<AgentEvent> {
         let mut out = Vec::new();
-        match u["sessionUpdate"].as_str().unwrap_or("") {
+        let kind = u["sessionUpdate"].as_str().unwrap_or("");
+        if kind != "user_message_chunk" && !self.user.is_empty() {
+            out.push(AgentEvent::UserPrompt(std::mem::take(&mut self.user)));
+        }
+        match kind {
+            "user_message_chunk" => {
+                if let Some(t) = u["content"]["text"].as_str() {
+                    self.user.push_str(t);
+                }
+            }
             "agent_message_chunk" => {
                 self.thinking = false;
                 if let Some(t) = u["content"]["text"].as_str() {
@@ -505,6 +526,18 @@ mod tests {
         assert!(
             matches!(events.last(), Some(AgentEvent::TurnFinished(r)) if r.subtype == "success")
         );
+    }
+
+    #[test]
+    fn a_reopened_session_replays_its_prompts() {
+        let mut m = Mapper::default();
+        let chunk = |kind: &str, text: &str| json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } });
+        let mut events = m.update(&chunk("user_message_chunk", "Say "));
+        events.extend(m.update(&chunk("user_message_chunk", "hi.")));
+        events.extend(m.update(&chunk("agent_message_chunk", "Hi!")));
+        events.extend(m.flush_all());
+        assert_eq!(events[0], AgentEvent::UserPrompt("Say hi.".into()));
+        assert_eq!(events.last(), Some(&AgentEvent::Text { text: "Hi!".into(), parent: None }));
     }
 
     #[test]

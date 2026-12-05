@@ -11,6 +11,15 @@ mod events;
 
 pub use events::*;
 
+/// A past session, to list and reopen.
+#[derive(Debug, Clone)]
+pub struct StoredSession {
+    pub id: String,
+    /// The first prompt.
+    pub title: String,
+    pub modified: std::time::SystemTime,
+}
+
 /// One running agent session, whatever the backend.
 pub trait AgentSession: Send + Sync {
     /// Send a user message, with files. Allowed while a turn runs; it is queued.
