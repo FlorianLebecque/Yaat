@@ -66,6 +66,24 @@ fn find_below(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The repo's git folder (for a linked worktree, its own one under the main
+/// repo's), where a commit, a staging or a checkout writes.
+pub fn git_dir(repo: &Path) -> Option<PathBuf> {
+    let out = run(repo, &["rev-parse", "--absolute-git-dir"]).ok()?;
+    Some(PathBuf::from(String::from_utf8_lossy(&out).trim()))
+}
+
+/// The folders holding tracked files, `repo` itself first: where a change
+/// to a file git knows happens.
+pub fn tracked_dirs(repo: &Path) -> Vec<PathBuf> {
+    let out = run(repo, &["ls-files", "-z"]).unwrap_or_default();
+    let mut dirs = std::collections::BTreeSet::new();
+    for file in String::from_utf8_lossy(&out).split('\0') {
+        dirs.extend(Path::new(file).ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()).map(|d| repo.join(d)));
+    }
+    std::iter::once(repo.to_path_buf()).chain(dirs).collect()
+}
+
 /// The branch checked out, and how it stands with its upstream.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Branch {
@@ -292,6 +310,8 @@ mod tests {
 
         let s = status(&dir).unwrap();
         assert!(s.branch.oid.is_some());
+        assert_eq!(tracked_dirs(&dir), [dir.clone()]);
+        assert_eq!(git_dir(&dir).unwrap().canonicalize().unwrap(), dir.join(".git").canonicalize().unwrap());
         assert_eq!(get(&s, "kept.txt").staged, Some(Change::Modified));
         assert_eq!(get(&s, "kept.txt").unstaged, Some(Change::Modified));
         assert_eq!(get(&s, "gone.txt").unstaged, Some(Change::Deleted));
@@ -301,6 +321,9 @@ mod tests {
         assert_eq!(get(&s, "new/deep.txt").unstaged, Some(Change::Untracked));
         assert_eq!(get(&s, "build/").unstaged, Some(Change::Ignored));
         assert_eq!(s.files.len(), 5);
+
+        git(&dir, &["add", "new/deep.txt"]);
+        assert_eq!(tracked_dirs(&dir), [dir.clone(), dir.join("new")]);
     }
 
     #[test]
