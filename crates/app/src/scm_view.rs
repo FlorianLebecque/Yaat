@@ -9,7 +9,7 @@ use std::{
 };
 
 use gpui::{App, Context, Div, Entity, Hsla, ScrollEvent, SharedString, Stateful, Window, div, prelude::*, px};
-use yaat_core::git::{self as core_git, Change, FileStatus, State};
+use yaat_core::git::{self as core_git, Change, FileStatus, StashOp, State};
 use yaat_ui::{
     Theme,
     components::{ScrollArea, line},
@@ -91,6 +91,10 @@ pub struct ScmView {
     /// Repos whose branches are shown, each one's branch field (a filter,
     /// or a name), and what Enter there does.
     branches_open: std::collections::HashSet<PathBuf>,
+    /// Repos whose stashes are shown; stashes (by sha) whose files are, and
+    /// those files once read.
+    stashes_open: std::collections::HashSet<PathBuf>,
+    stash_files: std::collections::HashMap<String, Vec<(Change, PathBuf)>>,
     branch_fields: std::collections::HashMap<PathBuf, Entity<Editor>>,
     naming: std::collections::HashMap<PathBuf, Naming>,
     /// A destructive button clicked once, and when: a second click soon
@@ -109,6 +113,8 @@ impl ScmView {
             open_buffers,
             messages: Default::default(),
             branches_open: Default::default(),
+            stashes_open: Default::default(),
+            stash_files: Default::default(),
             branch_fields: Default::default(),
             naming: Default::default(),
             armed: None,
@@ -212,6 +218,44 @@ impl ScmView {
         .detach();
         self.branch_fields.insert(repo.to_path_buf(), field.clone());
         field
+    }
+
+    /// Stashes every change in `repo`, named by the commit field's text,
+    /// which empties once it worked.
+    fn stash(&mut self, repo: PathBuf, cx: &mut Context<Self>) {
+        let field = self.message(&repo, cx);
+        let message = field.read(cx).text(cx);
+        let Some(git) = Git::global(cx) else { return };
+        git.update(cx, |git, cx| {
+            git.act_then(
+                &repo,
+                "Stashing",
+                move |r| core_git::stash(r, &message),
+                move |cx, worked| {
+                    if worked {
+                        field.update(cx, |f, cx| f.clear(cx));
+                    }
+                },
+                cx,
+            )
+        });
+    }
+
+    /// Shows a stash's files (read off the UI thread), or hides them.
+    fn toggle_stash(&mut self, repo: PathBuf, sha: String, cx: &mut Context<Self>) {
+        if self.stash_files.remove(&sha).is_some() {
+            return cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let at = sha.clone();
+            let files = cx.background_executor().spawn(async move { core_git::commit_files(&repo, &at) }).await;
+            this.update(cx, |this, cx| {
+                this.stash_files.insert(sha, files);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Undoes the last commit, its changes staged and its message back in
@@ -731,6 +775,145 @@ impl Render for ScmView {
                             })
                             .into_any_element(),
                     );
+                }
+            }
+            // Stashes: folded until asked for.
+            let open = self.stashes_open.contains(&repo.root);
+            let (toggle, stash_root) = (repo.root.clone(), repo.root.clone());
+            rows.push(
+                caption(format!("{} Stashes {}", if open { "▾" } else { "▸" }, repo.stashes.len()))
+                    .id(("scm-stashes", n))
+                    .group(SharedString::from(format!("scm-stashes-{n}")))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.stashes_open.remove(&toggle) {
+                            this.stashes_open.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        row_button(&t, ("scm-stash", n), &SharedString::from(format!("scm-stashes-{n}")), "Stash")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.stash(stash_root.clone(), cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            if open {
+                let now = crate::editor::now_secs();
+                for st in &repo.stashes {
+                    n += 1;
+                    let hover: SharedString = format!("scm-stash-{n}").into();
+                    let drop_key = format!("drop {} {}", repo.root.display(), st.sha);
+                    let armed = self.armed(&drop_key);
+                    let op = |id: &'static str, label: &'static str, doing: &'static str, what: StashOp| {
+                        let (root, name) = (repo.root.clone(), st.name.clone());
+                        row_button(&t, (id, n), &hover, label).on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let name = name.clone();
+                            act(&root, doing, move |r| core_git::stash_op(r, &name, what), cx);
+                        })
+                    };
+                    let (drop_root, drop_name) = (repo.root.clone(), st.name.clone());
+                    let buttons = div()
+                        .absolute()
+                        .right(px(space::S4))
+                        .flex()
+                        .bg(t.card_hover)
+                        .rounded(px(t.style.small_radius))
+                        .opacity(0.)
+                        .group_hover(hover.clone(), |d| d.opacity(1.))
+                        .when(armed, |d| d.opacity(1.))
+                        .child(op("scm-stash-apply", "Apply", "Applying", StashOp::Apply))
+                        .child(op("scm-stash-pop", "Pop", "Popping", StashOp::Pop))
+                        .child(
+                            row_button(
+                                &t,
+                                ("scm-stash-drop", n),
+                                &hover,
+                                if armed { "Drop? Click again" } else { "Drop" },
+                            )
+                            .when(armed, |d| d.opacity(1.).text_color(t.ansi[1]))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if this.confirm(drop_key.clone(), cx) {
+                                    let name = drop_name.clone();
+                                    act(
+                                        &drop_root,
+                                        "Dropping",
+                                        move |r| core_git::stash_op(r, &name, StashOp::Drop),
+                                        cx,
+                                    );
+                                }
+                            })),
+                        );
+                    // "On main: message": the branch is the repo's business, the message the user's.
+                    let message = st.message.split_once(": ").map_or(st.message.as_str(), |(_, m)| m).to_string();
+                    let (root, sha) = (repo.root.clone(), st.sha.clone());
+                    rows.push(
+                        div()
+                            .id(("scm-stash-row", n))
+                            .group(hover.clone())
+                            .relative()
+                            .h(px(row_h))
+                            .mx(px(t.style.row_inset))
+                            .px(px(metrics::GAP - t.style.row_inset))
+                            .rounded(px(t.style.row_radius))
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S6))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(t.card_hover))
+                            .child(line(SharedString::from(message)).text_color(t.text))
+                            .child(
+                                line(SharedString::from(core_git::ago(st.time, now)))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(fonts::CAPTION))
+                                    .text_color(t.text_faint),
+                            )
+                            .child(buttons)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.toggle_stash(root.clone(), sha.clone(), cx)),
+                            )
+                            .into_any_element(),
+                    );
+                    // Its files, each opening what the stash changed there.
+                    for (change, path) in self.stash_files.get(&st.sha).into_iter().flatten() {
+                        n += 1;
+                        let (letter, color) = badge(&t, *change);
+                        let full = repo.shown.join(path);
+                        let tab = git::diff_tab(&project, &full, DiffOf::Commit(st.sha.clone()));
+                        let open = std::cell::Cell::new(Some(Open::Tab(tab)));
+                        rows.push(
+                            div()
+                                .id(("scm-stash-file", n))
+                                .h(px(row_h))
+                                .mx(px(t.style.row_inset))
+                                .pl(px(metrics::GAP * 2.))
+                                .pr(px(metrics::GAP - t.style.row_inset))
+                                .rounded(px(t.style.row_radius))
+                                .flex()
+                                .items_center()
+                                .gap(px(space::S6))
+                                .cursor_pointer()
+                                .hover(|d| d.bg(t.card_hover))
+                                .child(
+                                    line(SharedString::from(path.display().to_string()))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(t.text_muted),
+                                )
+                                .child(div().w(px(space::S16)).flex_none().text_color(color).child(letter))
+                                .on_click(move |_, window, cx| {
+                                    if let Some(open) = open.take() {
+                                        git::open(open, window, cx);
+                                    }
+                                })
+                                .into_any_element(),
+                        );
+                    }
                 }
             }
             if let Some(e) = git.and_then(|g| g.errors.get(&repo.root)) {

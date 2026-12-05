@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use gpui::{App, AppContext, Context, Entity, Global, Window, div, prelude::*, px};
-use yaat_core::git::{self, BranchRef, Change, State, Status};
+use yaat_core::git::{self, BranchRef, Change, Stash, State, Status};
 use yaat_ui::theme::space;
 
 use crate::{
@@ -213,6 +213,7 @@ pub struct Repo {
     /// Its branches, local first; what it is midway through, if anything.
     pub branches: Vec<BranchRef>,
     pub state: Option<State>,
+    pub stashes: Vec<Stash>,
     /// Watched for changes: its git folder and the folders of its files.
     folders: Vec<PathBuf>,
     /// Tints of the files and folders it lists, by path as the project names
@@ -456,8 +457,8 @@ fn read(project: &Path) -> Vec<Repo> {
                 Err(_) => root.clone(),
             };
             let tints = tints(&shown, &status);
-            let (branches, state) = (git::branches(&root), git::state(&root));
-            Some(Repo { root, shown, sync: Sync::Idle, status, branches, state, folders, tints })
+            let (branches, state, stashes) = (git::branches(&root), git::state(&root), git::stashes(&root));
+            Some(Repo { root, shown, sync: Sync::Idle, status, branches, state, stashes, folders, tints })
         })
         .collect()
 }

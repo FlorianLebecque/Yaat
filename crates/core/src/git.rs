@@ -581,6 +581,88 @@ pub fn continue_(repo: &Path, state: State) -> Result<(), String> {
     run(repo, &["-c", "core.editor=true", what, "--continue"]).map(drop)
 }
 
+/// A stash entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stash {
+    /// `stash@{n}`.
+    pub name: String,
+    pub sha: String,
+    pub message: String,
+    pub time: i64,
+}
+
+/// The repo's stashes, newest first.
+pub fn stashes(repo: &Path) -> Vec<Stash> {
+    let out = run(repo, &["stash", "list", "--format=%gd%x00%H%x00%gs%x00%ct"]).unwrap_or_default();
+    String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\0');
+            Some(Stash {
+                name: f.next()?.to_string(),
+                sha: f.next()?.to_string(),
+                message: f.next()?.to_string(),
+                time: f.next()?.parse().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// Puts every change away, new files too, under `message` (git's own when
+/// empty), leaving the working tree as HEAD.
+pub fn stash(repo: &Path, message: &str) -> Result<(), String> {
+    // git's stash of untracked files leaves them behind under literal
+    // pathspecs (git 2.43); no path is passed here anyway.
+    let mut args = vec!["--no-literal-pathspecs", "stash", "push", "--include-untracked"];
+    if !message.trim().is_empty() {
+        args.extend(["-m", message.trim()]);
+    }
+    run(repo, &args).map(drop)
+}
+
+/// What to do with a stash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StashOp {
+    /// Its changes back, the stash kept.
+    Apply,
+    /// Its changes back, the stash dropped (kept if they conflict).
+    Pop,
+    Drop,
+}
+
+pub fn stash_op(repo: &Path, name: &str, op: StashOp) -> Result<(), String> {
+    let verb = match op {
+        StashOp::Apply => "apply",
+        StashOp::Pop => "pop",
+        StashOp::Drop => "drop",
+    };
+    run(repo, &["stash", verb, "-q", name]).map(drop)
+}
+
+/// The files `sha` changed against its first parent (a stash: against
+/// where it was made), with how; a commit with no parent: all its files.
+pub fn commit_files(repo: &Path, sha: &str) -> Vec<(Change, PathBuf)> {
+    let parent = format!("{sha}^1");
+    let out = if run(repo, &["rev-parse", "--verify", "-q", &parent]).is_ok() {
+        run(repo, &["diff", "--name-status", "-z", "--no-renames", &parent, sha])
+    } else {
+        run(repo, &["diff-tree", "--root", "-r", "--name-status", "-z", "--no-renames", "--no-commit-id", sha])
+    };
+    let out = String::from_utf8_lossy(&out.unwrap_or_default()).into_owned();
+    let mut f = out.split('\0').filter(|s| !s.is_empty());
+    let mut files = Vec::new();
+    while let (Some(how), Some(path)) = (f.next(), f.next()) {
+        let change = match how.chars().next() {
+            Some('A') => Change::Added,
+            Some('D') => Change::Deleted,
+            Some('T') => Change::TypeChanged,
+            _ => Change::Modified,
+        };
+        files.push((change, PathBuf::from(path)));
+    }
+    files
+}
+
 /// Pulls the branch's upstream into it, then pushes it there, as the
 /// user's config says (merge or rebase, hooks, credentials). The first
 /// error stops it.
@@ -1237,6 +1319,35 @@ mod tests {
         stage(&r, None).unwrap();
         continue_(&r, State::Rebasing).unwrap();
         assert_eq!(state(&r), None);
+    }
+
+    #[test]
+    fn stashes_are_made_listed_applied_popped_and_dropped() {
+        let dir = scratch("stash");
+        git(&dir, &["init", "-q"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")] {
+            git(&dir, &["config", k, v]);
+        }
+        write(&dir, "f.txt", "a\n");
+        commit(&dir, "base", false).unwrap();
+        assert_eq!(commit_files(&dir, "HEAD"), [(Change::Added, PathBuf::from("f.txt"))]);
+        write(&dir, "f.txt", "b\n");
+        write(&dir, "new.txt", "n\n");
+        stash(&dir, "work in progress").unwrap();
+        assert!(status(&dir).unwrap().files.is_empty());
+        let list = stashes(&dir);
+        assert_eq!((list.len(), list[0].name.as_str()), (1, "stash@{0}"));
+        assert!(list[0].message.ends_with("work in progress"), "{}", list[0].message);
+        assert_eq!(commit_files(&dir, &list[0].sha), [(Change::Modified, PathBuf::from("f.txt"))]);
+        stash_op(&dir, "stash@{0}", StashOp::Apply).unwrap();
+        assert_eq!(stashes(&dir).len(), 1);
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "n\n");
+        discard(&dir, None).unwrap();
+        stash_op(&dir, "stash@{0}", StashOp::Pop).unwrap();
+        assert!(stashes(&dir).is_empty());
+        stash(&dir, "").unwrap();
+        stash_op(&dir, "stash@{0}", StashOp::Drop).unwrap();
+        assert!(stashes(&dir).is_empty() && status(&dir).unwrap().files.is_empty());
     }
 
     #[test]
