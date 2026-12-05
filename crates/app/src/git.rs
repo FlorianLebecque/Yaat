@@ -9,15 +9,34 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{App, AppContext, Context, Entity, Global, div, prelude::*, px};
+use gpui::{App, AppContext, Context, Entity, Global, Window, div, prelude::*, px};
 use yaat_core::git::{self, Change, Status};
 use yaat_ui::theme::space;
 
 use crate::{
     layout::{DiffOf, TabKind},
-    registry::{Module, Registry, StatusSide},
+    registry::{Module, Registry, RunCommand, StatusSide},
     watch::Watch,
 };
+
+/// What a git view asks the workspace to open.
+pub enum Open {
+    Tab(TabKind),
+    /// A file, absolute, in its usual tab.
+    File(PathBuf),
+}
+
+#[derive(Default)]
+struct Requests(Vec<Open>);
+
+impl Global for Requests {}
+
+/// Asks the workspace of `window` to open `what`: views hold no workspace,
+/// so the request waits in a global for the command that opens it.
+pub fn open(what: Open, window: &mut Window, cx: &mut App) {
+    cx.default_global::<Requests>().0.push(what);
+    window.dispatch_action(Box::new(RunCommand { id: "git.open_requested".into() }), cx);
+}
 
 /// The diff tab of `path` (absolute) in the project at `root`.
 pub fn diff_tab(root: &Path, path: &Path, of: DiffOf) -> TabKind {
@@ -32,6 +51,18 @@ impl Module for GitModule {
             let git = Git::install(root.to_path_buf(), cx);
             cx.observe(&git, |_, _, cx| cx.notify()).detach();
         });
+        r.command("git.open_requested", "Git: Open What a View Asked For", |w, _, cx| {
+            for what in std::mem::take(&mut cx.default_global::<Requests>().0) {
+                match what {
+                    Open::Tab(kind) => w.open_kind(kind, cx),
+                    Open::File(path) => w.open_file(&path, cx),
+                }
+            }
+        });
+        r.command("git.show", "Source Control", |w, _, cx| w.show_view(TabKind::SourceControl, cx))
+            .key("ctrl-shift-g")
+            .agent_callable();
+        r.menu_command("app.view", "git.show").group("1_docks").order(3);
         r.command("git.open_changes", "Open Changes", |w, _, cx| {
             if let Some((path, false)) = w.target_path() {
                 let kind = diff_tab(w.root(), &path, DiffOf::Unstaged);
@@ -180,6 +211,11 @@ impl Git {
         });
         cx.set_global(GitGlobal(git.clone()));
         git
+    }
+
+    /// The project's folder.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn global(cx: &App) -> Option<Entity<Git>> {

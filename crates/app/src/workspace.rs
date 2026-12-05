@@ -609,6 +609,7 @@ impl Workspace {
                 TabKind::Projects => "projects",
                 TabKind::Viewer { .. } => "viewer",
                 TabKind::GitDiff { .. } => "git_diff",
+                TabKind::SourceControl => "source_control",
             };
             keys.set("tab.kind", kind);
             if let TabKind::Viewer { viewer, .. } = &l.tabs[&tab] {
@@ -933,6 +934,7 @@ impl Workspace {
                 self.subscriptions.insert(tab, sub);
                 Item::Terminals(view)
             }
+            TabKind::SourceControl => Item::Viewer(cx.new(|cx| crate::scm_view::ScmView::new(theme, cx)).into()),
             TabKind::GitDiff { path, of } => {
                 let workspace = cx.entity().downgrade();
                 let full = self.root.join(path);
@@ -1121,7 +1123,7 @@ impl Workspace {
     /// An activity bar icon: shows its view's tab wherever it is; with none,
     /// adds it to the left dock, split below what the dock holds so both
     /// show. On the tab the left dock already shows, hides the dock.
-    fn show_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
+    pub(crate) fn show_view(&mut self, kind: TabKind, cx: &mut Context<Self>) {
         match self.layout.find_tab(&kind) {
             Some(tab) if self.shown_in_left_dock(tab) => self.layout.left.open = false,
             _ => {
@@ -1151,14 +1153,16 @@ impl Workspace {
 
     /// The strip of view icons at the window's left edge.
     fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Lucide `folder`, `bot`, `square-terminal` and `folder-git-2` (ISC).
+        // Lucide `folder`, `bot`, `square-terminal`, `git-branch` and `folder-git-2` (ISC).
         const FILES: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"#;
         const AGENTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"#;
         const TERMINALS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>"#;
         const PROJECTS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></svg>"#;
+        const GIT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>"#;
         let t = self.theme;
         let icons = [
             ("activity-files", FILES, TabKind::FileTree),
+            ("activity-git", GIT, TabKind::SourceControl),
             ("activity-agents", AGENTS, TabKind::Agents),
             ("activity-terminals", TERMINALS, TabKind::Terminals),
             ("activity-projects", PROJECTS, TabKind::Projects),
@@ -1473,6 +1477,7 @@ impl Workspace {
             TabKind::Terminal => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Terminal".into()),
             TabKind::Terminals => "Terminals".into(),
             TabKind::Projects => "Projects".into(),
+            TabKind::SourceControl => "Source Control".into(),
             TabKind::GitDiff { path, of } => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 match of {

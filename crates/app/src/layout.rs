@@ -34,6 +34,8 @@ pub enum TabKind {
     /// A file's changes (Stele: project/scroll/architecture/git-integration),
     /// the path relative to the project root.
     GitDiff { path: PathBuf, of: DiffOf },
+    /// The project's repos: their changes, commits, branches.
+    SourceControl,
 }
 
 /// Which changes of a file a diff tab shows.
