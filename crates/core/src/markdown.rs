@@ -60,6 +60,8 @@ pub struct Run {
     pub style: Style,
     /// The link target, for link text.
     pub link: Option<String>,
+    /// The run is an image's alt text, `link` its source.
+    pub image: bool,
     /// Where the run came from in the Markdown source.
     pub source: Range<usize>,
 }
@@ -77,13 +79,14 @@ impl Inline {
         self.text.is_empty()
     }
 
-    fn push(&mut self, text: &str, style: Style, link: Option<String>, source: Range<usize>) {
+    fn push(&mut self, text: &str, style: Style, link: Option<(String, bool)>, source: Range<usize>) {
         if text.is_empty() {
             return;
         }
         let start = self.text.len();
         self.text.push_str(text);
-        self.runs.push(Run { range: start..self.text.len(), style, link, source });
+        let (link, image) = link.map_or((None, false), |(l, image)| (Some(l), image));
+        self.runs.push(Run { range: start..self.text.len(), style, link, image, source });
     }
 
     /// The source offset of a byte of `text`: where it came from, for
@@ -231,7 +234,7 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Parser<'a, I> {
     fn inline(&mut self, until: Option<TagEnd>) -> Inline {
         let mut out = Inline::default();
         let mut style = Style::default();
-        let mut links: Vec<String> = Vec::new();
+        let mut links: Vec<(String, bool)> = Vec::new();
         while let Some((event, range)) = self.events.peek().cloned() {
             if let Event::End(end) = &event {
                 if Some(*end) == until {
@@ -262,10 +265,20 @@ impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Parser<'a, I> {
                 Event::End(TagEnd::Strong) => style.strong = false,
                 Event::Start(Tag::Strikethrough) => style.strike = true,
                 Event::End(TagEnd::Strikethrough) => style.strike = false,
-                // An image shows its alt text, linked to the image.
-                Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => links.push(dest_url.to_string()),
-                Event::End(TagEnd::Link | TagEnd::Image) => {
+                // An image's alt text, linked to the image, for the renderer to draw it.
+                Event::Start(Tag::Link { dest_url, .. }) => links.push((dest_url.to_string(), false)),
+                Event::Start(Tag::Image { dest_url, .. }) => links.push((dest_url.to_string(), true)),
+                Event::End(TagEnd::Link) => {
                     links.pop();
+                }
+                // An image without alt text goes by its file name.
+                Event::End(TagEnd::Image) => {
+                    if let Some((src, image)) = links.pop()
+                        && !out.runs.last().is_some_and(|r| r.image && r.link.as_ref() == Some(&src))
+                    {
+                        let name = src.rsplit('/').next().unwrap_or(&src).to_string();
+                        out.push(&name, style, Some((src, image)), range);
+                    }
                 }
                 _ => {}
             }
@@ -311,6 +324,15 @@ mod tests {
             Block::Paragraph(i) => i,
             other => panic!("not a paragraph: {other:?}"),
         }
+    }
+
+    #[test]
+    fn images_mark_their_alt_text_or_file_name() {
+        let doc = parse("![shot](a/shot.png) and ![](b/c.jpg)");
+        let p = para(&doc.blocks[0]);
+        assert_eq!(p.text, "shot and c.jpg");
+        let images: Vec<_> = p.runs.iter().filter(|r| r.image).map(|r| r.link.as_deref().unwrap()).collect();
+        assert_eq!(images, ["a/shot.png", "b/c.jpg"]);
     }
 
     #[test]

@@ -13,6 +13,9 @@ use yaat_ui::Theme;
 
 use crate::buffers::FileBuffer;
 
+/// Names a tab.
+pub type SetTitle = Rc<dyn Fn(SharedString, &mut App)>;
+
 /// What a viewer gets from the workspace that hosts it.
 #[derive(Clone)]
 pub struct ViewerHost {
@@ -20,7 +23,7 @@ pub struct ViewerHost {
     pub path: PathBuf,
     pub theme: Theme,
     /// Names the tab; until called, the tab shows the file name.
-    pub set_title: Rc<dyn Fn(SharedString, &mut App)>,
+    pub set_title: SetTitle,
     /// The file's open buffer, shared with its editor tabs, loaded on first
     /// call. For a viewer that follows unsaved edits (a Markdown preview);
     /// others read the file themselves. Not from the viewer's constructor:

@@ -604,6 +604,7 @@ impl Workspace {
                 TabKind::SourceControl => "source_control",
                 TabKind::GitHistory(_) => "git_history",
                 TabKind::GitGraph(_) => "git_graph",
+                TabKind::Issue(_) => "issue",
             };
             keys.set("tab.kind", kind);
             if let TabKind::Viewer { viewer, .. } = &l.tabs[&tab] {
@@ -943,6 +944,18 @@ impl Workspace {
                 let path = self.root.join(path);
                 Item::Viewer(cx.new(|cx| crate::graph_view::GraphView::new(path, theme, cx)).into())
             }
+            TabKind::Issue(number) => {
+                let workspace = cx.entity().downgrade();
+                let set_title: crate::viewers::SetTitle = Rc::new(move |title, cx| {
+                    workspace
+                        .update(cx, |this, cx| {
+                            this.tab_titles.insert(tab, title);
+                            cx.notify();
+                        })
+                        .ok();
+                });
+                Item::Viewer(cx.new(|cx| crate::issues::IssueView::new(*number, set_title, theme, cx)).into())
+            }
             TabKind::GitHistory(path) => {
                 let path = self.root.join(path);
                 Item::Viewer(cx.new(|cx| crate::history_view::HistoryView::new(path, theme, cx)).into())
@@ -1004,6 +1017,46 @@ impl Workspace {
         let tab = self.layout.open(kind);
         self.focus_tab = Some(tab);
         self.changed(cx);
+    }
+
+    /// Opens `kind` beside the agent whose link was clicked: in the active
+    /// editor-area pane unless it shows an agent, else another that does
+    /// not, else a split right of it. A tab already open comes up instead.
+    pub(crate) fn open_beside(&mut self, kind: TabKind, cx: &mut Context<Self>) -> TabId {
+        let l = &mut self.layout;
+        let tab = match l.find_tab(&kind) {
+            Some(tab) => tab,
+            None => {
+                let shows_agent = |l: &Layout, p: &PaneId| l.panes[p].active_tab().is_some_and(|t| l.tabs[&t] == TabKind::Agent);
+                let free = std::iter::once(l.active_center).chain(l.center_panes()).find(|p| !shows_agent(l, p));
+                match free {
+                    Some(pane) => l.add_tab(kind, pane),
+                    None => {
+                        let pane = l.active_center;
+                        let tab = l.add_tab(kind, pane);
+                        l.move_tab(tab, Target::Split { pane, edge: Edge::Right });
+                        tab
+                    }
+                }
+            }
+        };
+        self.layout.activate(tab);
+        self.focus_tab = Some(tab);
+        self.changed(cx);
+        tab
+    }
+
+    /// Opens `path` beside the agent (`open_beside`): at a 1-based line and
+    /// column in the text editor, else in its default viewer.
+    pub(crate) fn open_file_beside(&mut self, path: &Path, line: Option<u32>, column: Option<u32>, cx: &mut Context<Self>) {
+        let kind = self.file_tab_kind(path, line.map(|_| ""), cx);
+        let tab = self.open_beside(kind.clone(), cx);
+        let Some(line) = line else { return };
+        self.ensure_item(tab, &kind, cx);
+        if let Some(Item::Editor(editor)) = self.items.get(&tab) {
+            let at = yaat_lsp::Position { line: line.saturating_sub(1), character: column.unwrap_or(1).saturating_sub(1) };
+            editor.update(cx, |e, cx| e.go_to_position(at, yaat_lsp::Encoding::Utf8, cx));
+        }
     }
 
     /// Opens `path` in the text editor with the caret at a language server's
@@ -1496,6 +1549,7 @@ impl Workspace {
             TabKind::Terminals => "Terminals".into(),
             TabKind::Projects => "Projects".into(),
             TabKind::SourceControl => "Source Control".into(),
+            TabKind::Issue(number) => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| format!("#{number}").into()),
             TabKind::GitGraph(path) => match path.file_name() {
                 Some(name) => format!("{} (graph)", name.to_string_lossy()).into(),
                 None => "Commit Graph".into(),

@@ -2,10 +2,12 @@
 
 pub mod buffer;
 pub mod editing;
+pub mod forge;
 pub mod fresh;
 pub mod git;
 pub mod markdown;
 pub mod project;
+pub mod refs;
 pub mod projects;
 pub mod review;
 pub mod settings;

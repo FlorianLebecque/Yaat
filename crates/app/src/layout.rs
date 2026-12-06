@@ -40,6 +40,8 @@ pub enum TabKind {
     GitHistory(PathBuf),
     /// A repo's commit graph, its folder relative to the project root.
     GitGraph(PathBuf),
+    /// An issue (or pull request) of the project's tracker, by number.
+    Issue(u64),
 }
 
 /// Which changes of a file a diff tab shows.
