@@ -476,30 +476,34 @@ pub struct BranchRef {
     pub time: i64,
 }
 
-/// The repo's branches, local first, each most recent first.
+/// The repo's branches, local first, each most recent first; a remote's
+/// branch that a local one tracks is left out (it is that branch).
 pub fn branches(repo: &Path) -> Vec<BranchRef> {
     let out = run(
         repo,
         &[
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(refname)%00%(HEAD)%00%(committerdate:unix)",
+            "--format=%(refname)%00%(HEAD)%00%(committerdate:unix)%00%(upstream:short)",
             "refs/heads",
             "refs/remotes",
         ],
     )
     .unwrap_or_default();
-    let mut all: Vec<BranchRef> = String::from_utf8_lossy(&out)
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split('\0');
-            let (full, head, time) = (f.next()?, f.next()?, f.next()?);
+    let text = String::from_utf8_lossy(&out);
+    let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\0').collect()).collect();
+    // A remote's branch a local one tracks is that branch: listed once, as the local one.
+    let tracked: std::collections::HashSet<&str> = rows.iter().filter_map(|f| f.get(3).copied()).filter(|u| !u.is_empty()).collect();
+    let mut all: Vec<BranchRef> = rows
+        .iter()
+        .filter_map(|f| {
+            let (full, head, time) = (*f.first()?, *f.get(1)?, *f.get(2)?);
             let (name, remote) = match full.strip_prefix("refs/heads/") {
                 Some(n) => (n, false),
                 None => (full.strip_prefix("refs/remotes/")?, true),
             };
             // `origin/HEAD` only points at another branch.
-            (!name.ends_with("/HEAD")).then(|| BranchRef {
+            (!name.ends_with("/HEAD") && !(remote && tracked.contains(name))).then(|| BranchRef {
                 name: name.to_string(),
                 remote,
                 current: head == "*",
@@ -1542,6 +1546,8 @@ mod tests {
         let all = names(&r);
         assert!(all.contains(&("topic".into(), false, true)) && all.contains(&("origin/topic".into(), true, false)));
         assert_eq!(all.iter().position(|b| b.1), Some(2), "local first: {all:?}");
+        // `main` tracks `origin/main`: one branch, listed once; `topic` was pushed without tracking.
+        assert!(!all.iter().any(|b| b.0 == "origin/main"), "tracked remote hidden: {all:?}");
 
         switch(&r, "main", false).unwrap();
         rename_branch(&r, "topic", "feature").unwrap();
