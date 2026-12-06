@@ -16,13 +16,11 @@ use std::{
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, ElementId, EntityId, FocusHandle, FontWeight, Hsla,
-    MouseButton, NavigationDirection, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window, anchored, canvas,
-    deferred, div, point, prelude::*, px,
+    Pixels, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, point, prelude::*, px,
 };
 use yaat_graph::{EdgePath, Graph, LayoutError, Rect};
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, button, button_base, line, Surfaces},
     motion::{self, Glide},
     theme::{fonts, metrics, space},
 };
@@ -46,15 +44,12 @@ const SCROLL_LINE: f32 = 20.;
 const ZOOM_PER_PX: f32 = 0.002;
 /// A page's camera: its units are the body's pixels; at rest it fills the body.
 const PAGE: Camera = Camera { zoom: 1., x: 0., y: 0. };
-/// How far the panel rises as it opens.
-const RISE: f32 = 16.;
 /// Closer than this to its place, in points, a gliding card lands.
 const NEAR: f32 = 0.05;
 /// The cards a stack shows under its own.
 const PILE: usize = 2;
 
-/// Runs when a modal closes (or goes back).
-pub type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
+pub use yaat_ui::modal::OnClose;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum NodeState {
@@ -793,123 +788,9 @@ pub fn modal(
         }) as OnClose
     });
     let body = drill_body(drill, root, pages, theme);
-    shell(id, title, crumb, body, on_back, closing, focus, theme, on_close, window)
+    yaat_ui::modal::modal(id, title, crumb, body, on_back, closing, focus, theme, on_close, window)
 }
 
-/// A modal's frame over the window: a scrim, and a panel with a header
-/// (‹ Back when `on_back` is given, `title`, then `crumb`) over `content`.
-/// `on_back` runs on ‹ Back, Escape and the mouse's back button; `on_close`
-/// on a click outside the panel, on ×, and on Escape when there is no way
-/// back. It opens with emphDecel; `closing` plays it out with emphAccel over
-/// `motion::CLOSE`. `id` names its elements.
-#[allow(clippy::too_many_arguments)]
-fn shell(
-    id: &str,
-    title: &str,
-    crumb: Option<SharedString>,
-    content: AnyElement,
-    on_back: Option<OnClose>,
-    closing: bool,
-    focus: &FocusHandle,
-    theme: Theme,
-    on_close: OnClose,
-    window: &Window,
-) -> AnyElement {
-    let t = theme;
-    let name = |part: &str| ElementId::from(SharedString::from(format!("{id}-{part}")));
-    let viewport = window.viewport_size();
-    let close = on_close.clone();
-    let escape = on_back.clone().unwrap_or_else(|| on_close.clone());
-    let back_button = on_back.clone().map(|back| {
-        button(&t, name("back"), ButtonKind::Ghost, ButtonSize::Small, "‹ Back")
-            .on_click(move |_, window, cx| back(window, cx))
-    });
-    let panel = div()
-        .id(name("panel"))
-        .track_focus(focus)
-        .on_key_down(move |e, window, cx| {
-            if e.keystroke.key == "escape" {
-                escape(window, cx);
-                cx.stop_propagation();
-            }
-        })
-        // Clicks inside stay inside.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .when_some(on_back, |d, back| {
-            d.on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), move |_, window, cx| back(window, cx))
-        })
-        .w(viewport.width * 0.85)
-        .h(viewport.height * 0.8)
-        .flex()
-        .flex_col()
-        .raised(&t)
-        .font_family(t.style.font_ui)
-        .text_size(px(fonts::BODY))
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .px(px(metrics::GAP * 1.5))
-                .py(px(space::S10))
-                .border_b_1()
-                .border_color(t.hairline)
-                .gap(px(space::S6))
-                .children(back_button)
-                .child(
-                    line(title.to_string())
-                        .font_family(t.style.font_display)
-                        .text_color(t.text)
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .when_some(crumb, |d, crumb| {
-                    d.child(div().flex_none().text_color(t.text_faint).child("›"))
-                        .child(line(crumb).text_color(t.text_muted))
-                })
-                .child(div().flex_1())
-                .child(
-                    button_base(&t, name("close"), ButtonKind::Ghost, ButtonSize::Small)
-                        .child("×")
-                        .on_click(move |_, window, cx| close(window, cx)),
-                ),
-        )
-        .child(content)
-        // Rises into place as the scrim fades in; sinks back as it closes.
-        .with_animation(
-            name(if closing { "panel-out" } else { "panel-in" }),
-            Animation::new(if closing { motion::CLOSE } else { motion::OPEN })
-                .with_easing(move |p| if closing { motion::emph_accel()(p) } else { motion::emph_decel()(p) }),
-            move |d, p| {
-                let shown = if closing { 1. - p } else { p };
-                d.mt(px(RISE * (1. - shown)))
-            },
-        );
-
-    deferred(
-        anchored().position(Point::default()).child(
-            div()
-                .id(name("scrim"))
-                .size_full()
-                .w(viewport.width)
-                .h(viewport.height)
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(t.shadow)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| on_close(window, cx))
-                .child(panel)
-                .with_animation(
-                    name(if closing { "out" } else { "in" }),
-                    Animation::new(if closing { motion::CLOSE } else { motion::OPEN })
-                        .with_easing(move |p| if closing { motion::emph_accel()(p) } else { motion::emph_decel()(p) }),
-                    move |d, p| d.opacity(if closing { 1. - p } else { p }),
-                ),
-        ),
-    )
-    .with_priority(2)
-    .into_any_element()
-}
 
 #[cfg(test)]
 mod tests {
