@@ -487,6 +487,9 @@ pub fn toggle(
         .into_any_element()
 }
 
+/// A click's handler, boxed.
+pub type OnClick = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
+
 /// A number field with − and + beside it: `field` is its editor, its edge
 /// showing while `focused`. A button with no click (the end of the range)
 /// is faint and does nothing.
@@ -495,11 +498,11 @@ pub fn number_stepper(
     id: &str,
     field: impl IntoElement,
     focused: bool,
-    on_less: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>>,
-    on_more: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>>,
+    on_less: Option<OnClick>,
+    on_more: Option<OnClick>,
 ) -> Div {
     let t = *theme;
-    let button = |part: &str, glyph: &'static str, click: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>>| {
+    let button = |part: &str, glyph: &'static str, click: Option<OnClick>| {
         let d = div()
             .id(ElementId::Name(format!("{id}-{part}").into()))
             .w(px(STEP_BUTTON_W))

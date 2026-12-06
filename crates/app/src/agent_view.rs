@@ -361,8 +361,6 @@ const MODES: [&str; 3] = ["default", "auto", "plan"];
 /// The effort levels `alt-e` cycles through, lowest first.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_LABELS: [&str; 5] = ["Low", "Medium", "High", "Extra high", "Max"];
-/// One stop of the effort slider; five of them with their gaps span about two gauges.
-
 /// The agent a tab runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Backend {

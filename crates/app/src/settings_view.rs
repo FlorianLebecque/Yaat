@@ -18,7 +18,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, field_box, segment, segmented, number_stepper, toggle},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, field_box, segment, segmented, number_stepper, toggle, OnClick},
     motion::{self, Enter},
     theme::{fonts, metrics, space},
 };
@@ -295,8 +295,8 @@ impl SettingsView {
                 let less = round(at - step).clamp(*min, *max);
                 let more = round(at + step).clamp(*min, *max);
                 // A step that would leave the range, or change nothing, does nothing.
-                let step = |to: f64, live: bool| -> Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>> {
-                    live.then(|| Box::new(write(serde_json::Number::from_f64(to).map(Value::Number))) as Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>)
+                let step = |to: f64, live: bool| -> Option<OnClick> {
+                    live.then(|| Box::new(write(serde_json::Number::from_f64(to).map(Value::Number))) as OnClick)
                 };
                 // Typed in its field; empty, it shows what the layers under say.
                 let placeholder = under.as_f64().map_or("Auto".into(), number);
