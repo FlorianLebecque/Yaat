@@ -640,7 +640,7 @@ impl Drop for AgentView {
 
 impl AgentView {
     pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
-        let prompt = cx.new(|cx| Editor::new_prompt(theme, cx));
+        let prompt = cx.new(|cx| Editor::new_prompt(theme, cx).with_placeholder(format!("Ask {}", Backend::Claude.name())));
         let prompt_events = cx.subscribe(&prompt, |this, _, event, cx| match event {
             EditorEvent::Submit => this.submit(cx),
             EditorEvent::Cancel if this.busy => this.stop(cx),

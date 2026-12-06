@@ -172,8 +172,13 @@ impl FileTreeView {
     }
 
     fn start_naming(&mut self, naming: Naming, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = match &naming {
+            Naming::New { is_dir: true, .. } => "Folder name",
+            Naming::New { .. } => "File name",
+            Naming::Rename(_) => "New name",
+        };
         let field = cx.new(|cx| {
-            let mut field = crate::editor::Editor::new_field(self.theme, cx);
+            let mut field = crate::editor::Editor::new_field(self.theme, cx).with_placeholder(placeholder);
             field.insert(text, cx);
             field.select_range(0..stem_len(text), cx);
             field

@@ -632,7 +632,7 @@ impl Editor {
         editor
     }
 
-    /// A prompt's text while empty ("Ask Claude" by default).
+    /// What it shows while empty (nothing by default).
     pub fn with_placeholder(mut self, text: impl Into<SharedString>) -> Self {
         self.placeholder = text.into();
         self
@@ -691,7 +691,7 @@ impl Editor {
         let defaults = EditorSettings::default();
         let mut editor = Self {
             mode: Mode::File,
-            placeholder: "Ask Claude".into(),
+            placeholder: SharedString::default(),
             buffer,
             lines: Vec::new(),
             rows: Vec::new(),
@@ -1114,7 +1114,7 @@ impl Editor {
         if let Some(g) = &self.go_to {
             return window.focus(&g.field.read(cx).focus_handle(), cx);
         }
-        let field = cx.new(|cx| Editor::new_field(self.theme, cx));
+        let field = cx.new(|cx| Editor::new_field(self.theme, cx).with_placeholder("Line, or line:column"));
         let events = cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
             EditorEvent::Submit => {
                 if let Some((line, column)) = parse_line_column(&field.read(cx).text(cx)) {
