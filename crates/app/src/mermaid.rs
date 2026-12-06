@@ -25,6 +25,7 @@ use yaat_mermaid::{
 };
 use yaat_ui::{
     Theme,
+    components::Surfaces,
     theme::{fonts, metrics, space},
 };
 
@@ -161,10 +162,7 @@ fn source_with_note(src: &str, note: &str, t: Theme) -> AnyElement {
         .flex_col()
         .gap(px(space::S6))
         .p(px(metrics::GAP))
-        .rounded(px(t.style.row_radius))
-        .bg(t.card)
-        .border_1()
-        .border_color(t.hairline)
+        .card(&t)
         .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child(note.to_string()))
         .child(div().font_family(t.style.font_code).text_size(px(fonts::SECONDARY)).text_color(t.text_muted).children(
             src.trim_end().lines().map(|l| div().whitespace_nowrap().child(l.to_string())),

@@ -266,9 +266,37 @@ pub trait Surfaces: Styled + Sized {
             .border_color(theme.hairline)
             .shadow(shadows(theme, theme.style.raised_shadow, ShadowSize::Raised))
     }
+
+    /// A card in a view (a subagent's, a code block, a diagram's source):
+    /// the card fill, a hairline edge, the row radius.
+    fn card(self, theme: &Theme) -> Self {
+        self.rounded(px(theme.style.row_radius)).bg(theme.card).border(px(theme.style.border_width)).border_color(theme.hairline)
+    }
+
+    /// A card that waits for the user while `waiting` (a permission
+    /// request, questions): raised, its edge in the accent; a card once
+    /// answered.
+    fn card_waiting(self, theme: &Theme, waiting: bool) -> Self {
+        if waiting {
+            self.card(theme).bg(theme.glass_raised).border_color(theme.accent_fill_strong)
+        } else {
+            self.card(theme)
+        }
+    }
 }
 
 impl<E: Styled> Surfaces for E {}
+
+/// Something that opens or does a thing on a click (a card, a row): the
+/// pointer and the hover fill.
+pub trait Clickable: gpui::InteractiveElement + Styled + Sized {
+    fn clickable(self, theme: &Theme) -> Self {
+        let hover = theme.card_hover;
+        self.cursor_pointer().hover(move |d| d.bg(hover))
+    }
+}
+
+impl<E: gpui::InteractiveElement + Styled> Clickable for E {}
 
 /// Lucide `plus` (ISC).
 pub const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;

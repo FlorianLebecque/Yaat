@@ -27,7 +27,7 @@ use yaat_agent::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row, Clickable},
     motion::{self, Enter, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -1455,12 +1455,8 @@ impl AgentView {
                 .gap(px(space::S6))
                 .px(px(space::S10))
                 .py(px(space::S8))
-                .rounded(px(t.style.row_radius))
-                .bg(t.card)
-                .border_1()
-                .border_color(t.hairline)
-                .cursor_pointer()
-                .hover(|d| d.bg(t.card_hover))
+                .card(&t)
+                .clickable(&t)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     open.open(ti);
                     cx.notify();
@@ -2167,13 +2163,9 @@ impl AgentView {
                     .gap(px(space::S4))
                     .px(px(space::S10))
                     .py(px(space::S8))
-                    .rounded(px(t.style.row_radius))
-                    .bg(t.card)
-                    .border_1()
-                    .border_color(t.hairline)
+                    .card(&t)
+                    .clickable(&t)
                     .text_size(px(fonts::SECONDARY))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.card_hover))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_modal(Modal::Graph, at, window, cx)))
                     // In the graph's pages, its own page grows out of it.
                     .relative()
@@ -2240,10 +2232,9 @@ impl AgentView {
                     .gap(px(space::S16))
                     .p(px(metrics::GAP + space::S2))
                     .min_w_0()
-                    .rounded(px(t.style.row_radius))
-                    .bg(if pending { t.glass_raised } else { t.card })
-                    .border(px(t.style.border_width))
-                    .border_color(if keyed { t.accent } else if pending { t.accent_fill_strong } else { t.hairline })
+                    .card_waiting(&t, pending)
+                    // The keys answer it: its edge says so.
+                    .when(keyed, |d| d.border_color(t.accent))
                     .text_size(px(fonts::SECONDARY))
                     // One block per question: its chip, the question, then its options as rows.
                     .children(questions.iter().zip(others).enumerate().map(|(qi, (q, other))| {
@@ -2387,10 +2378,7 @@ impl AgentView {
                     .flex_col()
                     .gap(px(space::S8))
                     .p(px(metrics::GAP))
-                    .rounded(px(t.style.row_radius))
-                    .bg(if pending { t.glass_raised } else { t.card })
-                    .border_1()
-                    .border_color(if pending { t.accent_fill_strong } else { t.hairline })
+                    .card_waiting(&t, pending)
                     .text_size(px(fonts::SECONDARY))
                     .child(
                         div()

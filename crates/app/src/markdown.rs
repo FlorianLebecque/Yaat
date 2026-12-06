@@ -19,7 +19,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::icon_button,
+    components::{icon_button, Surfaces},
     motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -295,10 +295,7 @@ impl Renderer<'_, '_> {
                 div()
                     .id(ElementId::Name(id.clone()))
                     .p(px(metrics::GAP))
-                    .rounded(px(t.style.row_radius))
-                    .bg(t.card)
-                    .border_1()
-                    .border_color(t.hairline)
+                    .card(&t)
                     .font_family(t.style.font_code)
                     .text_size(px(self.md.size * 0.9))
                     .text_color(t.text)
