@@ -2078,12 +2078,23 @@ impl AgentView {
                     })),
             )
             .when(open, |d| {
-                d.child(div().flex().flex_col().gap(px(space::S4)).pl(px(metrics::DOT + space::S6)).children(tools.iter().map(|(name, summary, state, output)| {
+                d.child(div().flex().flex_col().gap(px(space::S4)).pl(px(metrics::DOT + space::S6)).children(tools.iter().enumerate().map(|(i, (name, summary, state, output))| {
+                    // A file's step opens it (a drag across it selects instead).
+                    let file = matches!(name.as_ref(), "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
+                    let (link, root, select) = (summary.to_string(), self.root.clone(), pieces.map(|p| p.selectable().clone()));
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .child(row(*state, name.to_string(), summary.to_string(), pieces))
+                        .child(row(*state, name.to_string(), summary.to_string(), pieces).id(ElementId::NamedInteger(format!("step-{i}").into(), id)).when(file, |r| {
+                            r.cursor_pointer()
+                                .hover(|d| d.text_color(t.accent))
+                                .on_click(move |_, window, cx| {
+                                    if !select.as_ref().is_some_and(|s| s.has_selection()) {
+                                        markdown::open_link(&link, Some(&root), window, cx);
+                                    }
+                                })
+                        }))
                         .when_some((*output).clone(), |d, out| {
                             d.child(
                                 div()
@@ -2147,6 +2158,7 @@ impl AgentView {
                     reveal: Some(*reveal),
                     id: format!("reply-{}", e.id).into(),
                     select: pieces.as_ref(),
+                    base: Some(&self.root),
                 },
                 cx,
             ),

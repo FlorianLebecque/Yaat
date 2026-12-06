@@ -29,9 +29,14 @@ pub struct RevealBranches(pub Option<PathBuf>);
 
 impl Global for RevealBranches {}
 
-/// What a git view asks the workspace to open.
+/// What a view (git's, a link in rendered text) asks the workspace to open.
 pub enum Open {
     Tab(TabKind),
+    /// A tab beside the one asking (an agent's): see `Workspace::open_beside`.
+    Beside(TabKind),
+    /// A file, absolute, beside the one asking: at a 1-based line and
+    /// column in the text editor, else in its usual tab.
+    FileAt { path: PathBuf, line: Option<u32>, column: Option<u32> },
     /// A file, absolute, in its usual tab.
     File(PathBuf),
     /// A folder as a project, in a new window.
@@ -89,6 +94,10 @@ impl Module for GitModule {
             for what in std::mem::take(&mut cx.default_global::<Requests>().0) {
                 match what {
                     Open::Tab(kind) => w.open_kind(kind, cx),
+                    Open::Beside(kind) => {
+                        w.open_beside(kind, cx);
+                    }
+                    Open::FileAt { path, line, column } => w.open_file_beside(&path, line, column, cx),
                     Open::File(path) => w.open_file(&path, cx),
                     Open::Window(path) => crate::project_switcher::open_in_new_window(&path),
                 }

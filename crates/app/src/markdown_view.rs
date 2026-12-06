@@ -32,6 +32,8 @@ impl Module for MarkdownModule {
 const MAX_WIDTH: f32 = 780.;
 
 pub struct MarkdownView {
+    /// The file's folder: its relative links are from there.
+    dir: std::path::PathBuf,
     buffer: Option<Entity<FileBuffer>>,
     /// The buffer was asked for (it may still be None: the file is unreadable).
     attached: bool,
@@ -50,11 +52,13 @@ impl MarkdownView {
         // The workspace is building this tab: ask it for the buffer after.
         let me = cx.entity().downgrade();
         let theme = host.theme;
+        let dir = host.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         cx.defer(move |cx| {
             let buffer = host.buffer(cx);
             me.update(cx, |this, cx| this.attach(buffer, cx)).ok();
         });
         Self {
+            dir,
             buffer: None,
             attached: false,
             src: String::new(),
@@ -104,6 +108,7 @@ impl Render for MarkdownView {
             reveal: None,
             id: SharedString::from("md"),
             select: Some(&pieces),
+            base: Some(&self.dir),
         };
         let body = render(&md, cx as &mut App);
         self.scroll

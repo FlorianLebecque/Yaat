@@ -9,10 +9,12 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
     rc::Rc,
+    sync::Arc,
 };
 
 use gpui::{Action, AnyView, App, Context, Global, KeyBinding, KeyBindingContextPredicate, SharedString, Window};
 use yaat_core::{
+    forge::Forge,
     settings::{Settings, SettingsStore, Source},
     when::{self, When},
 };
@@ -168,6 +170,7 @@ pub struct Registry {
     menu_items: Vec<MenuItem>,
     menu_bar: Vec<MenuBarEntry>,
     viewers: Vec<Viewer>,
+    forges: Vec<Arc<dyn Forge>>,
     status_items: Vec<StatusItem>,
     project_hooks: Vec<ProjectHook>,
     pub settings: SettingsStore,
@@ -373,6 +376,16 @@ impl Registry {
 
     pub fn viewers(&self) -> &[Viewer] {
         &self.viewers
+    }
+
+    /// Registers an issue tracker (`yaat_core::forge`): a project's issues
+    /// come from the first one that serves its remote's host.
+    pub fn forge(&mut self, forge: impl Forge + 'static) {
+        self.forges.push(Arc::new(forge));
+    }
+
+    pub fn forges(&self) -> &[Arc<dyn Forge>] {
+        &self.forges
     }
 
     /// Registers an item of the status bar: `render` draws it each frame

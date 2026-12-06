@@ -12,6 +12,8 @@ mod diff_view;
 mod git;
 mod graph_view;
 mod history_view;
+mod image_view;
+mod issues;
 mod scm_view;
 mod graph_paint;
 mod layout;
@@ -79,7 +81,7 @@ fn main() {
         }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git::GitModule, &encoding::EncodingModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &image_view::ImageModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git::GitModule, &issues::IssuesModule, &encoding::EncodingModule],
             settings::user_path().as_deref(),
             cx,
         );

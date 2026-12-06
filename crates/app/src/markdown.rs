@@ -5,15 +5,17 @@
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
-    InteractiveText, SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px,
+    InteractiveText, ObjectFit, SharedString, StyledImage as _, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, img, prelude::*, px,
 };
 use yaat_core::{
     markdown::{Align, Block, Doc, Inline, Item},
+    refs::{self, Target},
     syntax::{self, Language},
     text_select::Break,
 };
@@ -24,7 +26,12 @@ use yaat_ui::{
     theme::{fonts, metrics, space},
 };
 
-use crate::{editor::highlight_style, text_select::Pieces};
+use crate::{
+    editor::highlight_style,
+    git::{self, Git, Open},
+    issues::{IssueCard, Issues},
+    text_select::Pieces,
+};
 
 /// What to draw and how.
 pub struct Markdown<'a> {
@@ -40,10 +47,14 @@ pub struct Markdown<'a> {
     pub id: SharedString,
     /// Makes the text selectable, its pieces in this group.
     pub select: Option<&'a Pieces>,
+    /// The folder relative paths are from (the project, a `.md` file's):
+    /// paths and `#51` in the text become links. None: only Markdown links.
+    pub base: Option<&'a Path>,
 }
 
 pub fn render(md: &Markdown, cx: &mut App) -> AnyElement {
-    let r = Renderer { md, next_id: Cell::new(0), lead: RefCell::new(None), lists: Cell::new(0) };
+    let issues = md.base.is_some() && Issues::tracked(cx);
+    let r = Renderer { md, next_id: Cell::new(0), lead: RefCell::new(None), lists: Cell::new(0), issues };
     r.blocks(&md.doc.blocks, cx).into_any_element()
 }
 
@@ -54,6 +65,8 @@ struct Renderer<'a, 'b> {
     lead: RefCell<Option<(String, Break)>>,
     /// How many lists the text drawn now is in.
     lists: Cell<usize>,
+    /// `#51` is a link: the project has an issue tracker.
+    issues: bool,
 }
 
 impl Renderer<'_, '_> {
@@ -89,6 +102,7 @@ impl Renderer<'_, '_> {
     fn block(&self, block: &Block, cx: &mut App) -> AnyElement {
         let t = self.md.theme;
         match block {
+            Block::Paragraph(text) if only_images(text) => self.images(text),
             Block::Paragraph(text) => self.inline(text, self.md.size, Break::Block).into_any_element(),
             Block::Heading { level, text } => {
                 let size = match level {
@@ -174,11 +188,51 @@ impl Renderer<'_, '_> {
             .into_any_element()
     }
 
+    /// A paragraph of images: each drawn, a click opens it; its alt text
+    /// (a link) when it cannot be read.
+    fn images(&self, text: &Inline) -> AnyElement {
+        let t = self.md.theme;
+        let images = text.runs.iter().filter(|r| r.image).filter_map(|r| {
+            let src = r.link.clone()?;
+            let alt = SharedString::from(text.text[r.range.clone()].to_string());
+            let source: gpui::ImageSource = match Target::parse(&src) {
+                Target::Url(url) => url.into(),
+                Target::Path { path, .. } => self.md.base.map_or(PathBuf::from(&path), |b| b.join(&path)).into(),
+                Target::Issue(_) => return None,
+            };
+            let base = self.md.base.map(Path::to_path_buf);
+            Some(
+                div()
+                    .id(self.id())
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| open_link(&src, base.as_deref(), window, cx))
+                    .child(
+                        img(source)
+                            .max_w_full()
+                            .max_h(px(IMAGE_MAX_H))
+                            .object_fit(ObjectFit::Contain)
+                            .rounded(px(t.style.small_radius))
+                            .with_fallback(move || div().text_color(t.accent).underline().child(alt.clone()).into_any_element()),
+                    ),
+            )
+        });
+        div().flex().flex_wrap().gap(px(space::S8)).children(images.collect::<Vec<_>>()).into_any_element()
+    }
+
     /// Styled text, links clickable, faded by the reveal.
     fn inline(&self, text: &Inline, size: f32, brk: Break) -> AnyElement {
         let t = self.md.theme;
         let mut styles: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
         let mut links: Vec<(Range<usize>, String)> = Vec::new();
+        // Paths and issues in the text, outside Markdown links.
+        if self.md.base.is_some() {
+            let linked = |r: &Range<usize>| text.runs.iter().any(|run| run.link.is_some() && run.range.start < r.end && r.start < run.range.end);
+            let found = refs::find(&text.text, self.issues).into_iter().filter(|(r, _)| !linked(r));
+            for (range, target) in found {
+                styles.push((range.clone(), link_style(&t)));
+                links.push((range, target));
+            }
+        }
         for run in &text.runs {
             let s = run.style;
             if s == Default::default() && run.link.is_none() {
@@ -199,7 +253,7 @@ impl Renderer<'_, '_> {
             }
             if let Some(url) = &run.link {
                 h.color = Some(t.accent);
-                h.underline = Some(UnderlineStyle { thickness: px(1.), color: None, wavy: false });
+                h.underline = link_style(&t).underline;
                 links.push((run.range.clone(), url.clone()));
             }
             styles.push((run.range.clone(), h));
@@ -218,14 +272,26 @@ impl Renderer<'_, '_> {
         if links.is_empty() {
             return body.child(self.piece(shown, layout, brk, styled)).into_any_element();
         }
+        links.sort_by_key(|(r, _)| r.start);
         let (ranges, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
         // A drag that ends on the link it started on selects; only a click opens it.
         let select = self.md.select.map(|p| p.selectable().clone());
-        let links = InteractiveText::new(gpui::ElementId::Name(self.id()), styled).on_click(ranges, move |ix, _, cx| {
-            if !select.as_ref().is_some_and(|s| s.has_selection()) {
-                cx.open_url(&urls[ix]);
-            }
-        });
+        let base = self.md.base.map(Path::to_path_buf);
+        let (hovered, issues) = (ranges.clone(), urls.clone());
+        let links = InteractiveText::new(gpui::ElementId::Name(self.id()), styled)
+            .on_click(ranges, move |ix, window, cx| {
+                if !select.as_ref().is_some_and(|s| s.has_selection()) {
+                    open_link(&urls[ix], base.as_deref(), window, cx);
+                }
+            })
+            // An issue's card.
+            .tooltip(move |at, _, cx| {
+                let ix = hovered.iter().position(|r| r.contains(&at))?;
+                match Target::parse(&issues[ix]) {
+                    Target::Issue(n) => Some(cx.new(|cx| IssueCard::new(n, cx)).into()),
+                    _ => None,
+                }
+            });
         body.child(self.piece(shown, layout, brk, links)).into_any_element()
     }
 
@@ -411,6 +477,43 @@ fn copy_button(t: &Theme, group: SharedString, text: SharedString, cx: &App) -> 
             ))
             .child(button)
             .into_any_element()
+        }
+    }
+}
+
+/// The tallest an image in text is drawn.
+const IMAGE_MAX_H: f32 = 420.;
+
+/// A paragraph that is images only (and the spaces between them).
+fn only_images(text: &Inline) -> bool {
+    text.runs.iter().any(|r| r.image) && text.runs.iter().all(|r| r.image || text.text[r.range.clone()].trim().is_empty())
+}
+
+fn link_style(t: &Theme) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(t.accent),
+        underline: Some(UnderlineStyle { thickness: px(1.), color: None, wavy: false }),
+        ..Default::default()
+    }
+}
+
+/// Opens what a link in rendered text points to: a page in the browser, an
+/// issue in its tab, a file (from `base`, else the project; found by the
+/// end of its path when not there) beside the agent, at its line.
+pub fn open_link(link: &str, base: Option<&Path>, window: &mut Window, cx: &mut App) {
+    match Target::parse(link) {
+        Target::Url(url) => cx.open_url(&url),
+        Target::Issue(n) => git::open(Open::Beside(crate::layout::TabKind::Issue(n)), window, cx),
+        Target::Path { path, line, column } => {
+            let Some(root) = Git::global(cx).map(|g| g.read(cx).root().to_path_buf()) else { return };
+            let files = || {
+                let out = yaat_core::git::run(&root, &["ls-files", "--cached", "--others", "--exclude-standard"]);
+                out.map(|o| String::from_utf8_lossy(&o).lines().map(str::to_string).collect()).unwrap_or_default()
+            };
+            match refs::resolve(&path, base.unwrap_or(&root), &root, files) {
+                Some(path) => git::open(Open::FileAt { path, line, column }, window, cx),
+                None => eprintln!("scroll: no file {path} in {}", root.display()),
+            }
         }
     }
 }

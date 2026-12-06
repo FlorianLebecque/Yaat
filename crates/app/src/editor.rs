@@ -1753,7 +1753,7 @@ impl Editor {
                 .child(div().min_w_0().text_color(t.text).child(message.clone()))
         });
         let doc = h.doc.as_ref().map(|(src, doc)| {
-            md_view::render(&Markdown { src, doc, theme: t, size: fonts::CAPTION, reveal: None, id: "hover".into(), select: None }, cx)
+            md_view::render(&Markdown { src, doc, theme: t, size: fonts::CAPTION, reveal: None, id: "hover".into(), select: None, base: None }, cx)
         });
         let card = div()
             .max_w(px(HOVER_W))
