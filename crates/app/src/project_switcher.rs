@@ -23,7 +23,7 @@ use yaat_core::projects::{
 };
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, icon_button, line, Surfaces, list_row, list_row_base, field_box, section_header},
+    components::{ScrollArea, disclosure, entering, icon_button, line, Surfaces, list_row, list_row_base, field_box, section_header},
     theme::{fonts, space},
 };
 
@@ -292,6 +292,7 @@ pub struct ProjectsView {
     /// Newest first, without the current project.
     recent: Vec<PathBuf>,
     collapsed: BTreeSet<PathBuf>,
+    unfold: yaat_ui::motion::Unfold,
     /// What the filter searches, and the ones it keeps.
     candidates: Vec<Candidate>,
     shown: Vec<usize>,
@@ -339,6 +340,7 @@ impl ProjectsView {
             generation: 0,
             recent,
             collapsed,
+            unfold: Default::default(),
             candidates: Vec::new(),
             shown: Vec::new(),
             rows: Vec::new(),
@@ -541,6 +543,9 @@ impl ProjectsView {
     fn toggle(&mut self, path: &Path, open: bool, cx: &mut Context<Self>) {
         let changed = if open { self.collapsed.remove(path) } else { self.collapsed.insert(path.to_path_buf()) };
         if changed {
+            if !cx.reduce_motion() {
+                self.unfold.toggled(path, open);
+            }
             self.save_collapsed();
             self.rebuild(cx);
         }
@@ -581,16 +586,10 @@ impl ProjectsView {
             Row::Folder { path, name, depth, open } => {
                 let (path, open) = (path.clone(), *open);
                 let tip = Tip { title: name.clone(), path: path.clone(), fields: Vec::new() };
-                list_row(t, ("projects-row", ix), *depth as f32 * INDENT, lit)
+                let row = list_row(t, ("projects-row", ix), *depth as f32 * INDENT, lit);
+                entering(row, self.unfold.enter(&path))
                     .text_color(t.text)
-                    .child(
-                        div()
-                            .w(px(INDENT))
-                            .flex_none()
-                            .text_size(px(fonts::MICRO))
-                            .text_color(t.text_faint)
-                            .child(if open { "▾" } else { "▸" }),
-                    )
+                    .child(disclosure(t, INDENT, self.unfold.turn(&path, open)))
                     .child(line(name.clone()))
                     .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
                     .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
@@ -610,7 +609,8 @@ impl ProjectsView {
                 let tip = Tip::of(node);
                 let path = node.path.clone();
                 let (menu_path, window_path) = (path.clone(), path.clone());
-                list_row(t, ("projects-row", ix), *depth as f32 * INDENT, lit)
+                let row = list_row(t, ("projects-row", ix), *depth as f32 * INDENT, lit);
+                entering(row, self.unfold.enter(&path))
                     .group(group.clone())
                     .gap(px(space::S6))
                     // Projects in the tree line up with their folders' names.
@@ -668,6 +668,9 @@ impl Render for ProjectsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<Theme>();
         self.scroll.tick(window, cx);
+        if self.unfold.running() {
+            window.request_animation_frame();
+        }
         let rows: Vec<_> = (0..self.rows.len()).map(|ix| self.render_row(ix, &t, cx)).collect();
         let focused = self.field.read(cx).focus_handle().is_focused(window);
         let field = field_box(&t, focused).flex_1().min_w_0().child(self.field.clone());

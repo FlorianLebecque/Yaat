@@ -55,7 +55,8 @@ impl Module for FileTreeModule {
 }
 use yaat_ui::{
     Theme,
-    components::{line, list_row},
+    components::{disclosure, entering, line, list_row},
+    motion::Unfold,
     scroll::SmoothScroll,
     scrollbar::ScrollBar,
     theme::{fonts, metrics, space},
@@ -111,6 +112,7 @@ pub struct FileTreeView {
     /// tree's generation they were last handed to the watch at.
     watch: crate::watch::Watch,
     watched: u64,
+    unfold: Unfold,
 }
 
 impl EventEmitter<FileTreeEvent> for FileTreeView {}
@@ -145,6 +147,7 @@ impl FileTreeView {
             naming: None,
             watch,
             watched: 0,
+            unfold: Unfold::default(),
         };
         view.update_bounds();
         view
@@ -293,6 +296,9 @@ impl FileTreeView {
             return;
         }
         if row.entry.is_dir {
+            if !cx.reduce_motion() {
+                self.unfold.toggled(&path, !row.expanded);
+            }
             self.tree.toggle(&path);
             self.update_bounds();
             cx.emit(FileTreeEvent::ExpandedChanged);
@@ -325,6 +331,9 @@ impl Render for FileTreeView {
         }
         self.update_bounds();
         if self.bar.apply(&mut self.scroll) {
+            window.request_animation_frame();
+        }
+        if self.unfold.running() {
             window.request_animation_frame();
         }
         if self.scroll.tick(Instant::now()) {
@@ -360,9 +369,6 @@ impl Render for FileTreeView {
             });
             list_row(&t, id, depth as f32 * INDENT, selected).relative().text_size(px(fonts::BODY)).children(guides)
         };
-        let chevron = |text: &'static str| {
-            div().w(px(INDENT)).flex_none().text_size(px(fonts::MICRO)).text_color(t.text_faint).child(text)
-        };
         let icon = |svg: &'static [u8], color: Hsla| {
             gpui::svg().data(svg).flex_none().size(px(ICON)).mr(px(space::S6)).text_color(color)
         };
@@ -387,7 +393,7 @@ impl Render for FileTreeView {
                     let is_dir = matches!(n.naming, Naming::New { is_dir: true, .. });
                     let (svg, color) = if is_dir { (icons::FOLDER, t.text_muted) } else { (icons::FILE, t.text_faint) };
                     return row_shell(ElementId::Name("tree-new".into()), depth, false)
-                        .child(chevron(""))
+                        .child(div().w(px(INDENT)).flex_none())
                         .child(icon(svg, color))
                         .child(field(n))
                         .into_any_element();
@@ -405,15 +411,15 @@ impl Render for FileTreeView {
                 Tint::Modified => t.ansi[3],
                 Tint::Conflicted => t.ansi[5],
             });
-            row_shell(ElementId::NamedInteger("tree-row".into(), ix as u64), row.depth, selected)
+            let shell = row_shell(ElementId::NamedInteger("tree-row".into(), ix as u64), row.depth, selected);
+            entering(shell, self.unfold.enter(&row.entry.path))
                 .text_color(if row.entry.is_dir { t.text } else { t.text_muted })
                 .when(selected, |d| d.text_color(t.text))
                 .when_some(tint, |d, c| d.text_color(c))
-                .child(chevron(match (row.entry.is_dir, row.expanded) {
-                    (true, true) => "▾",
-                    (true, false) => "▸",
-                    (false, _) => "",
-                }))
+                .child(match row.entry.is_dir {
+                    true => disclosure(&t, INDENT, self.unfold.turn(&row.entry.path, row.expanded)),
+                    false => div().w(px(INDENT)).flex_none(),
+                })
                 .child(icon(svg, color))
                 .child(match renaming {
                     Some(n) => field(n),

@@ -678,3 +678,48 @@ pub fn glass(theme: &Theme) -> Div {
             d.child(div().absolute().top(px(0.)).left(px(radius)).right(px(radius)).h(px(1.)).bg(theme.highlight))
         })
 }
+
+/// A tooltip that says one thing: what an icon button does.
+pub struct TextTip(gpui::SharedString);
+
+impl Render for TextTip {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let t = *cx.global::<Theme>();
+        div()
+            .px(px(space::S8))
+            .py(px(space::S4))
+            .raised(&t)
+            .font_family(t.style.font_ui)
+            .text_size(px(crate::theme::fonts::CAPTION))
+            .text_color(t.text)
+            .child(self.0.clone())
+    }
+}
+
+/// `.tooltip(tip("Pull"))`: a text tooltip.
+pub fn tip(text: impl Into<gpui::SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| TextTip(text.clone())).into()
+}
+
+/// Lucide `chevron-right` (ISC).
+const CHEVRON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
+
+/// A tree folder's disclosure chevron, in a column `width` wide: `turn` 0
+/// points right (closed), 1 down (open); [`crate::motion::Unfold::turn`]
+/// gives it in between.
+pub fn disclosure(theme: &Theme, width: f32, turn: f32) -> Div {
+    div().w(px(width)).flex_none().flex().items_center().child(
+        gpui::svg()
+            .data(CHEVRON)
+            .size(px(crate::theme::fonts::MICRO))
+            .text_color(theme.text_faint)
+            .with_transformation(gpui::Transformation::rotate(gpui::radians(turn * std::f32::consts::FRAC_PI_2))),
+    )
+}
+
+/// A tree row being shown by an unfold: fades in, settling from a little
+/// above. `p` is [`crate::motion::Unfold::enter`].
+pub fn entering<E: Styled>(row: E, p: f32) -> E {
+    row.opacity(p).relative().top(px(-space::S4 * (1. - p)))
+}

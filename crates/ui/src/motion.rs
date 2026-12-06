@@ -295,3 +295,73 @@ pub trait Enter: gpui::IntoElement + gpui::Styled + Sized + 'static {
 }
 
 impl<E: gpui::IntoElement + gpui::Styled + 'static> Enter for E {}
+
+/// A tree's last fold or unfold, for its motion: the folder's chevron turns
+/// and the rows it shows settle in from above (`OPEN` on emphDecel). Rows a
+/// fold hides leave at once; the chevron turns back (`CLOSE`). Trees keyed
+/// by path (files, projects) record each toggle with [`Unfold::toggled`].
+#[derive(Default)]
+pub struct Unfold {
+    last: Option<(std::path::PathBuf, bool, std::time::Instant)>,
+}
+
+impl Unfold {
+    /// `path` was opened (or closed) now. Skip it under reduced motion.
+    pub fn toggled(&mut self, path: &std::path::Path, open: bool) {
+        self.last = Some((path.to_path_buf(), open, std::time::Instant::now()));
+    }
+
+    /// The last toggle's eased progress, if it is `path` (or, with `under`,
+    /// an ancestor of it) and still running.
+    fn progress(&self, path: &std::path::Path, under: bool) -> Option<(bool, f32)> {
+        let (at, open, since) = self.last.as_ref()?;
+        let hit = if under { path != at && path.starts_with(at) } else { path == at };
+        let len = if *open { OPEN } else { CLOSE };
+        let t = since.elapsed().as_secs_f32() / len.as_secs_f32();
+        (hit && t < 1.).then(|| (*open, emph_decel()(t)))
+    }
+
+    /// The chevron of `path`, which is `open`: 0 pointing right, 1 down.
+    pub fn turn(&self, path: &std::path::Path, open: bool) -> f32 {
+        match self.progress(path, false) {
+            Some((true, p)) => p,
+            Some((false, p)) => 1. - p,
+            None => f32::from(u8::from(open)),
+        }
+    }
+
+    /// How far a row at `path` has come in (0 just shown, 1 at rest).
+    pub fn enter(&self, path: &std::path::Path) -> f32 {
+        match self.progress(path, true) {
+            Some((true, p)) => p,
+            _ => 1.,
+        }
+    }
+
+    /// Something is moving: the view asks for another frame.
+    pub fn running(&self) -> bool {
+        self.last.as_ref().is_some_and(|(_, open, since)| since.elapsed() < if *open { OPEN } else { CLOSE })
+    }
+}
+
+#[cfg(test)]
+mod unfold_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn unfold_moves_the_toggled_folder_and_its_rows_only() {
+        let mut u = Unfold::default();
+        assert_eq!(u.turn(Path::new("/a"), true), 1.);
+        u.toggled(Path::new("/a"), true);
+        assert!(u.running());
+        assert!(u.turn(Path::new("/a"), true) < 0.5);
+        assert!(u.enter(Path::new("/a/b")) < 0.5);
+        assert_eq!(u.enter(Path::new("/a")), 1.);
+        assert_eq!(u.enter(Path::new("/ab")), 1.);
+        assert_eq!(u.turn(Path::new("/c"), false), 0.);
+        u.toggled(Path::new("/a"), false);
+        assert!(u.turn(Path::new("/a"), false) > 0.5);
+        assert_eq!(u.enter(Path::new("/a/b")), 1.);
+    }
+}
