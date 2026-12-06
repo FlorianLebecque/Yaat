@@ -149,6 +149,9 @@ struct Swap {
     card: Option<usize>,
 }
 
+/// What the views list shows: each view's id and title, and the one shown.
+type ViewsShown = (Vec<(String, String)>, Option<String>);
+
 pub struct C4View {
     host: ViewerHost,
     theme: Theme,
@@ -182,7 +185,7 @@ pub struct C4View {
     /// The views list (the shared menu), and what its rows read: the views
     /// by id and title, and the one shown.
     views_menu: Entity<MenuStack>,
-    views: Rc<RefCell<(Vec<(String, String)>, Option<String>)>>,
+    views: Rc<RefCell<ViewsShown>>,
     _views_events: Subscription,
     problems_open: bool,
     hovered: Option<usize>,
@@ -202,7 +205,7 @@ fn lay_out(model: &Model, id: &str) -> Result<Arc<Shown>, String> {
 impl C4View {
     pub fn new(host: ViewerHost, cx: &mut Context<Self>) -> Self {
         let workspace = yaat_c4::workspace_of(&host.path);
-        let views: Rc<RefCell<(Vec<(String, String)>, Option<String>)>> = Rc::default();
+        let views: Rc<RefCell<ViewsShown>> = Rc::default();
         let rows = views.clone();
         let views_menu = cx.new(|cx| {
             MenuStack::new(
