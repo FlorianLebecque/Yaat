@@ -382,6 +382,65 @@ pub fn segment(
     }
 }
 
+/// A meter's bar, and a step slider's stops: their length and thickness.
+const METER_W: f32 = 30.;
+const METER_H: f32 = 4.;
+const STOP_W: f32 = 10.;
+const STOP_GAP: f32 = 2.;
+
+/// A labelled bar for a percentage (context use, plan limits), in the
+/// warning colour from 80 %; "–" while unknown.
+pub fn meter(theme: &Theme, label: &'static str, value: Option<f64>) -> Div {
+    let t = theme;
+    let v = value.unwrap_or(0.).clamp(0., 100.);
+    let color = if v >= 80. { t.warning } else { t.text_muted };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S4))
+        .child(div().text_color(t.text_faint).child(label))
+        .child(
+            div()
+                .w(px(METER_W))
+                .h(px(METER_H))
+                .rounded_full()
+                .bg(t.card)
+                .child(div().h_full().rounded_full().w(px(METER_W * v as f32 / 100.)).bg(color)),
+        )
+        .child(div().text_color(t.text_muted).child(match value {
+            Some(v) => format!("{v:.0}\u{202f}%"),
+            None => "–".into(),
+        }))
+}
+
+/// A slider of `count` stops, filled up to stop `at`: pressing a stop, or
+/// dragging along them, runs `on_set` with its index.
+pub fn step_slider(
+    theme: &Theme,
+    id: &'static str,
+    count: usize,
+    at: Option<usize>,
+    on_set: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let t = *theme;
+    let on_set = std::rc::Rc::new(on_set);
+    div().flex().items_center().gap(px(STOP_GAP)).children((0..count).map(move |i| {
+        let fill = if at.is_some_and(|a| i <= a) { t.accent } else { t.card };
+        let (down, drag) = (on_set.clone(), on_set.clone());
+        div()
+            .id((id, i))
+            .py(px(space::S4))
+            .cursor_pointer()
+            .child(div().w(px(STOP_W)).h(px(METER_H)).rounded_full().bg(fill))
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| down(i, window, cx))
+            .on_mouse_move(move |e: &gpui::MouseMoveEvent, window, cx| {
+                if e.pressed_button == Some(gpui::MouseButton::Left) {
+                    drag(i, window, cx);
+                }
+            })
+    }))
+}
+
 /// The surfaces that float above the window's panels.
 pub trait Surfaces: Styled + Sized {
     /// A popover, tooltip, menu or modal: the raised fill, a hairline edge,

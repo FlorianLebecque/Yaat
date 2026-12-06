@@ -27,7 +27,7 @@ use yaat_agent::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row, Clickable, ChipTone, MarkKind, check_mark, chip},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row, Clickable, ChipTone, MarkKind, check_mark, chip, meter, step_slider},
     motion::{self, Enter, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -346,33 +346,6 @@ fn choice_row(t: &Theme, id: String, choice: Choice, label: SharedString, descri
         }))
 }
 
-/// A gauge's bar width.
-const GAUGE_W: f32 = 30.;
-/// A gauge's bar height.
-const GAUGE_H: f32 = 4.;
-
-/// A labelled bar for a percentage; "–" while unknown.
-pub fn gauge(t: Theme, label: &'static str, value: Option<f64>) -> gpui::Div {
-    let v = value.unwrap_or(0.).clamp(0., 100.);
-    let color: Hsla = if v >= 80. { t.warning } else { t.text_muted };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S4))
-        .child(div().text_color(t.text_faint).child(label))
-        .child(
-            div()
-                .w(px(GAUGE_W))
-                .h(px(GAUGE_H))
-                .rounded_full()
-                .bg(t.card)
-                .child(div().h_full().rounded_full().w(px(GAUGE_W * v as f32 / 100.)).bg(color)),
-        )
-        .child(div().text_color(t.text_muted).child(match value {
-            Some(v) => format!("{v:.0}\u{202f}%"),
-            None => "–".into(),
-        }))
-}
 
 fn focused(window: &Window, cx: &mut App) -> Option<Entity<AgentView>> {
     live_views(cx).into_iter().find(|v| v.read(cx).prompt.read(cx).focus_handle().is_focused(window))
@@ -403,8 +376,6 @@ const MODES: [&str; 3] = ["default", "auto", "plan"];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_LABELS: [&str; 5] = ["Low", "Medium", "High", "Extra high", "Max"];
 /// One stop of the effort slider; five of them with their gaps span about two gauges.
-const EFFORT_STOP_W: f32 = 10.;
-const EFFORT_STOP_GAP: f32 = 2.;
 
 /// The agent a tab runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1876,22 +1847,14 @@ impl AgentView {
             .on_click(cx.listener(|this, _, _, cx| this.cycle_mode(cx)));
         // A slider of the five levels: filled up to the one in use; click or drag along it.
         let at = self.effort.as_deref().and_then(|e| self.efforts.iter().position(|x| x == e));
-        let stops = self.efforts.iter().cloned().enumerate().map(|(i, level)| {
-            let fill = if at.is_some_and(|a| i <= a) { t.accent } else { t.card };
-            div()
-                .id(("effort-stop", i))
-                .py(px(space::S4))
-                .cursor_pointer()
-                .child(div().w(px(EFFORT_STOP_W)).h(px(GAUGE_H)).rounded_full().bg(fill))
-                .on_mouse_down(gpui::MouseButton::Left, {
-                    let level = level.clone();
-                    cx.listener(move |this, _, _, cx| this.set_effort(&level, cx))
-                })
-                .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
-                    if e.pressed_button == Some(gpui::MouseButton::Left) {
-                        this.set_effort(&level, cx);
-                    }
-                }))
+        let me = cx.entity().downgrade();
+        let stops = step_slider(&t, "effort-stop", self.efforts.len(), at, move |i, _, cx| {
+            me.update(cx, |this, cx| {
+                if let Some(level) = this.efforts.get(i).cloned() {
+                    this.set_effort(&level, cx);
+                }
+            })
+            .ok();
         });
         let effort = div()
             .id("thinking-effort")
@@ -1899,7 +1862,7 @@ impl AgentView {
             .items_center()
             .gap(px(space::S4))
             .child(div().text_color(t.text_faint).child("Effort"))
-            .child(div().flex().items_center().gap(px(EFFORT_STOP_GAP)).children(stops))
+            .child(stops)
             // Unknown until the session starts and reports the level its settings chose.
             .child(div().text_color(t.text_muted).child(self.effort.as_deref().map_or("Default".into(), effort_label)));
         // "Agents · 1/3 running": subagents and background commands, each opening its modal.
@@ -1973,7 +1936,7 @@ impl AgentView {
             .child(div().flex_1())
             .children(compacted)
             .children(cache)
-            .child(gauge(t, "Context", self.context_percent))
+            .child(meter(&t, "Context", self.context_percent))
     }
 
     /// A run of tool calls between replies, as one quiet line: what runs now,

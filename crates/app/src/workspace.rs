@@ -24,13 +24,13 @@ use gpui::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows, Surfaces},
+    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows, Surfaces, meter},
     motion::{self, Enter, GLIDE_TAU, Glide},
     theme::{fonts, metrics, space},
 };
 
 use crate::{
-    agent_view::{self, AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
+    agent_view::{AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
     appearance::{self, ThemeChoice},
     buffers::FileBuffer,
     editor::{ActiveEditor, Editor, EditorEvent},
@@ -2133,8 +2133,8 @@ impl Workspace {
                     .flex()
                     .gap(px(space::S12))
                     .text_size(px(fonts::CAPTION))
-                    .child(agent_view::gauge(t, "5h", percent(&l.five_hour)))
-                    .child(agent_view::gauge(t, "Week", percent(&l.seven_day)))
+                    .child(meter(&t, "5h", percent(&l.five_hour)))
+                    .child(meter(&t, "Week", percent(&l.seven_day)))
             }))
             .child(self.render_theme_switch(cx))
             .map(|d| match self.settings_problems.first() {
