@@ -12,7 +12,7 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, EventEmitter, ExternalPaths,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, ExternalPaths,
     FocusHandle, FontWeight, Hsla, ScrollEvent, SharedString,
     Subscription, WeakEntity, Window, div, prelude::*, px,
 };
@@ -28,7 +28,7 @@ use yaat_agent::{
 use yaat_ui::{
     Theme,
     components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row},
-    motion::{self, Reveal},
+    motion::{self, Enter, Reveal},
     theme::{fonts, metrics, space},
 };
 use serde::{Deserialize, Serialize};
@@ -2426,11 +2426,7 @@ impl AgentView {
         div()
             .when(e.parent.is_some(), |d| d.ml(px(space::S10)).pl(px(space::S10)).border_l_1().border_color(t.hairline))
             .child(body)
-            .with_animation(
-                ElementId::NamedInteger("entry-in".into(), e.id),
-                Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p).mt(px(space::S4 * (1. - p))),
-            )
+            .rise_in(ElementId::NamedInteger("entry-in".into(), e.id), space::S4)
             .into_any_element()
     }
 

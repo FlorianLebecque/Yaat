@@ -19,7 +19,7 @@ use yaat_core::{
 use yaat_ui::{
     Theme,
     components::{ButtonKind, ButtonSize, ScrollArea, button, button_base},
-    motion,
+    motion::{self, Enter},
     theme::{fonts, metrics, space},
 };
 use serde_json::Value;
@@ -438,9 +438,7 @@ impl SettingsView {
                 .text_color(t.text_faint)
                 .on_click(write(None))
                 .child("↺")
-                .with_animation(id("reset-in"), Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()), |d, p| {
-                    d.opacity(p)
-                })
+                .fade_in(id("reset-in"))
         });
 
         let text = div()
@@ -604,10 +602,6 @@ impl Render for SettingsView {
             .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .text_color(t.text)
-            .with_animation(
-                "settings-in",
-                Animation::new(motion::OPEN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p),
-            )
+            .fade_in("settings-in")
     }
 }

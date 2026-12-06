@@ -25,7 +25,7 @@ use gpui::{
 use yaat_ui::{
     Theme,
     components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows, Surfaces},
-    motion::{self, GLIDE_TAU, Glide},
+    motion::{self, Enter, GLIDE_TAU, Glide},
     theme::{fonts, metrics, space},
 };
 
@@ -295,11 +295,7 @@ impl Render for TabChip {
             .text_size(px(fonts::BODY))
             .text_color(t.text)
             .child(SharedString::from(t.style.label(&self.title).into_owned()))
-            .with_animation(
-                "chip-lift",
-                Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p).mt(px(space::S6 * (1. - p))),
-            )
+            .rise_in("chip-lift", space::S6)
     }
 }
 
@@ -2387,11 +2383,7 @@ impl Workspace {
             Some(item) => div()
                 .size_full()
                 .child(item.view())
-                .with_animation(
-                    ElementId::NamedInteger(format!("content-{pane_id}").into(), pane.active_tab().unwrap_or(0)),
-                    Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                    |d, p| d.opacity(p),
-                )
+                .fade_in(ElementId::NamedInteger(format!("content-{pane_id}").into(), pane.active_tab().unwrap_or(0)))
                 .into_any_element(),
             None if dock.is_none() => div()
                 .size_full()
@@ -2718,11 +2710,7 @@ impl Workspace {
                         DockSide::Right => d.right(px(EDGE_HINT)).top(relative(0.3)).bottom(relative(0.3)).w(px(EDGE_HINT)),
                         DockSide::Bottom => d.bottom(px(bottom)).left(relative(0.35)).right(relative(0.35)).h(px(EDGE_HINT)),
                     })
-                    .with_animation(
-                        ElementId::NamedInteger("edge-hint".into(), side as u64),
-                        Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                        |d, p| d.opacity(p),
-                    )
+                    .fade_in(ElementId::NamedInteger("edge-hint".into(), side as u64))
                     .into_any_element()
             })
             .collect()

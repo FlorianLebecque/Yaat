@@ -273,3 +273,25 @@ mod tests {
         assert_eq!(g.value, 0.);
     }
 }
+
+
+/// How things that appear come in: one fade (emphDecel, `FADE_IN`), with
+/// or without a short rise, for every view (Stele
+/// `architecture/ui-patterns-are-primitives`).
+pub trait Enter: gpui::IntoElement + gpui::Styled + Sized + 'static {
+    /// Fades in.
+    fn fade_in(self, id: impl Into<gpui::ElementId>) -> gpui::AnimationElement<Self> {
+        use gpui::AnimationExt as _;
+        self.with_animation(id, gpui::Animation::new(FADE_IN).with_easing(emph_decel()), |d, p| d.opacity(p))
+    }
+
+    /// Fades in, settling from `by` pixels below.
+    fn rise_in(self, id: impl Into<gpui::ElementId>, by: f32) -> gpui::AnimationElement<Self> {
+        use gpui::AnimationExt as _;
+        self.with_animation(id, gpui::Animation::new(FADE_IN).with_easing(emph_decel()), move |d, p| {
+            d.opacity(p).mt(gpui::px(by * (1. - p)))
+        })
+    }
+}
+
+impl<E: gpui::IntoElement + gpui::Styled + 'static> Enter for E {}

@@ -35,7 +35,7 @@ use yaat_core::{
 use yaat_ui::{
     Theme,
     components::{ButtonKind, ButtonSize, button, Surfaces},
-    motion::{self, Glide},
+    motion::{self, Enter, Glide},
     scroll::SmoothScroll,
     scrollbar::{BarMark, ScrollBar},
     theme::{Syntax, fonts, metrics, space},
@@ -1767,11 +1767,7 @@ impl Editor {
             .children(problems)
             .when(!h.problems.is_empty() && doc.is_some(), |d| d.child(div().h(px(1.)).bg(t.hairline)))
             .children(doc)
-            .with_animation(
-                "hover-card",
-                gpui::Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                |d, p| d.opacity(p),
-            );
+            .fade_in("hover-card");
         Some(gpui::deferred(gpui::anchored().position(h.at + point(px(0.), px(HOVER_GAP))).snap_to_window().child(card)).with_priority(1))
     }
 
