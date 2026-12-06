@@ -8,7 +8,7 @@
 mod scene;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
@@ -17,8 +17,8 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection,
-    PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, prelude::*, px,
+    App, Bounds, ClickEvent, Context, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection,
+    PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Subscription, Window, canvas, div, prelude::*, px,
 };
 use yaat_c4::{
     Model,
@@ -27,8 +27,9 @@ use yaat_c4::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, button, button_base, line, wrapped, Surfaces},
+    components::{ButtonKind, ButtonSize, button, button_base, line, wrapped},
     motion,
+    menu::{At, MenuEvent, MenuRow, MenuStack},
     theme::{fonts, metrics, space},
 };
 
@@ -58,8 +59,6 @@ const FRAME_PAD: f32 = 36.;
 /// Pixels one wheel line scrolls.
 const SCROLL_LINE: f32 = 20.;
 /// The views menu: its width and the height it scrolls past.
-const MENU_W: f32 = 300.;
-const MENU_MAX_H: f32 = 420.;
 /// Height the problem list scrolls past.
 const PROBLEMS_MAX_H: f32 = 160.;
 
@@ -180,7 +179,11 @@ pub struct C4View {
     canvas: Rc<Cell<Bounds<Pixels>>>,
     pan_from: Option<Point<Pixels>>,
     panned: bool,
-    menu_open: bool,
+    /// The views list (the shared menu), and what its rows read: the views
+    /// by id and title, and the one shown.
+    views_menu: Entity<MenuStack>,
+    views: Rc<RefCell<(Vec<(String, String)>, Option<String>)>>,
+    _views_events: Subscription,
     problems_open: bool,
     hovered: Option<usize>,
 }
@@ -199,6 +202,29 @@ fn lay_out(model: &Model, id: &str) -> Result<Arc<Shown>, String> {
 impl C4View {
     pub fn new(host: ViewerHost, cx: &mut Context<Self>) -> Self {
         let workspace = yaat_c4::workspace_of(&host.path);
+        let views: Rc<RefCell<(Vec<(String, String)>, Option<String>)>> = Rc::default();
+        let rows = views.clone();
+        let views_menu = cx.new(|cx| {
+            MenuStack::new(
+                move |_, _| {
+                    let (list, current) = &*rows.borrow();
+                    let row = |(id, title): &(String, String)| {
+                        let mark = if current.as_ref() == Some(id) { format!("{id} ✓") } else { id.clone() };
+                        MenuRow::new(title.clone()).keys(Some(mark))
+                    };
+                    vec![list.iter().map(row).collect()]
+                },
+                cx,
+            )
+        });
+        let views_events = cx.subscribe(&views_menu, |this: &mut Self, _, event, cx| {
+            if let MenuEvent::Chosen { row, .. } = event {
+                let id = this.views.borrow().0.get(*row).map(|(id, _)| id.clone());
+                if let Some(id) = id {
+                    this.open(id, None, cx);
+                }
+            }
+        });
         let mut this = Self {
             theme: host.theme,
             host,
@@ -221,7 +247,9 @@ impl C4View {
             canvas: Rc::new(Cell::new(Bounds::default())),
             pan_from: None,
             panned: false,
-            menu_open: false,
+            views_menu,
+            views,
+            _views_events: views_events,
             problems_open: false,
             hovered: None,
         };
@@ -310,7 +338,7 @@ impl C4View {
     /// again (a reload).
     fn show(&mut self, id: String, keep_camera: bool, cx: &mut Context<Self>) {
         self.current = Some(id.clone());
-        self.menu_open = false;
+        self.views_menu.update(cx, |m, cx| m.close(cx));
         self.hovered = None;
         if let Some(shown) = self.cache.get(&id).cloned() {
             self.set_shown(Ok(shown), keep_camera, cx);
@@ -435,8 +463,6 @@ impl C4View {
     fn open(&mut self, id: String, via: Option<usize>, cx: &mut Context<Self>) {
         if let Some(current) = self.current.clone() {
             if current == id {
-                self.menu_open = false;
-                cx.notify();
                 return;
             }
             let fqn = via.and_then(|i| self.shown.as_ref().and_then(|s| s.view.nodes.get(i)).map(|n| n.fqn.clone()));
@@ -516,13 +542,9 @@ impl C4View {
         self.zoom_by(1. + event.delta, Some(anchor), true, cx);
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn on_mouse_down(&mut self, event: &MouseDownEvent) {
         self.pan_from = Some(event.position);
         self.panned = false;
-        if self.menu_open {
-            self.menu_open = false;
-            cx.notify();
-        }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -593,50 +615,13 @@ impl C4View {
                         })),
                 )
             })
-            .child(button("c4-views", "Views ▾").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.menu_open = !this.menu_open;
-                cx.notify();
+            .child(button("c4-views", "Views ▾").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                let at = window.mouse_position();
+                this.views_menu.update(cx, |m, cx| if m.is_open() { m.close(cx) } else { m.open("c4-views", At::Point(at), cx) });
             })))
             .child(button("c4-zoom-out", "−").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_by(1. / 1.25, None, false, cx))))
             .child(button("c4-fit", "Fit").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fit(cx))))
             .child(button("c4-zoom-in", "+").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_by(1.25, None, false, cx))))
-    }
-
-    /// The list of views, under the header on the right.
-    fn render_menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let views: Vec<(String, String)> =
-            self.model.as_ref().map(|m| m.views.iter().map(|v| (v.id.clone(), v.title.clone())).collect()).unwrap_or_default();
-        div()
-            .id("c4-menu")
-            .absolute()
-            .top(px(HEADER_H + 4.))
-            .right(px(metrics::GAP))
-            .w(px(MENU_W))
-            .max_h(px(MENU_MAX_H))
-            .overflow_y_scroll()
-            .p(px(t.style.row_inset))
-            .raised(&t)
-            .font_family(t.style.font_ui)
-            .text_size(px(fonts::BODY))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(views.into_iter().enumerate().map(|(i, (id, title))| {
-                let current = self.current.as_ref() == Some(&id);
-                div()
-                    .id(("c4-view", i))
-                    .flex()
-                    .gap(px(space::S8))
-                    .px(px(space::S8))
-                    .py(px(space::S6))
-                    // Concentric with the popover.
-                    .rounded(px(t.style.raised_row_radius()))
-                    .cursor_pointer()
-                    .when(current, |d| d.bg(t.accent_fill))
-                    .hover(|d| d.bg(t.card_hover))
-                    .child(line(title).flex_1().text_color(t.text))
-                    .child(line(id.clone()).text_color(t.text_faint))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(id.clone(), None, cx)))
-            }))
     }
 
     fn render_problems(&self) -> impl IntoElement {
@@ -937,6 +922,11 @@ impl C4View {
 
 impl Render for C4View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // What the views list shows, as of now.
+        *self.views.borrow_mut() = (
+            self.model.as_ref().map(|m| m.views.iter().map(|v| (v.id.clone(), v.title.clone())).collect()).unwrap_or_default(),
+            self.current.clone(),
+        );
         self.theme = *cx.global::<Theme>();
         let t = self.theme;
         if self.animate() {
@@ -967,7 +957,7 @@ impl Render for C4View {
                     .cursor_grab()
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.on_scroll(e, cx)))
                     .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.on_pinch(e, cx)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.on_mouse_down(e, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, _| this.on_mouse_down(e)))
                     .on_mouse_down(
                         MouseButton::Navigate(NavigationDirection::Back),
                         cx.listener(|this, _: &MouseDownEvent, _, cx| this.go_back(cx)),
@@ -992,7 +982,7 @@ impl Render for C4View {
                     }),
             )
             .when(self.problems_open, |d| d.child(self.render_problems()))
-            .when(self.menu_open, |d| d.child(self.render_menu(cx)))
+            .child(self.views_menu.clone())
     }
 }
 
