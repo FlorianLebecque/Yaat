@@ -2,7 +2,7 @@
 
 use std::{cell::Cell, rc::Rc, time::Instant};
 
-use gpui::{App, Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
+use gpui::{AnimationExt as _, App, Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
 
 use crate::{Shadow, Theme, scroll::SmoothScroll, scrollbar::ScrollBar, theme::{metrics, space}};
 
@@ -347,6 +347,40 @@ pub fn check_mark(theme: &Theme, kind: MarkKind, checked: bool, size: f32) -> Di
 
 /// Lucide `check` (ISC), heavy: the tick inside a checked box.
 pub const TICK_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
+
+/// A segmented control's track (User | Project, Default | Auto | Plan):
+/// the card's fill, its segments in a row (wrapping when many).
+pub fn segmented(theme: &Theme) -> Div {
+    div().flex().flex_wrap().p(px(theme.style.row_inset)).rounded(px(theme.style.row_radius)).bg(theme.card)
+}
+
+/// One segment of a [`segmented`] track. The one `on` is lit, its fill
+/// fading in: strongly when `strong` (a value chosen), softly when not (a
+/// default in force); the others take the pointer and run `on_click`.
+pub fn segment(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    on: bool,
+    strong: bool,
+    label: impl IntoElement,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::AnyElement {
+    let t = *theme;
+    let id = id.into();
+    let d = div().id(id.clone()).px(px(space::S10)).py(px(space::S4)).rounded(px(t.style.inner_radius())).child(label);
+    if on {
+        let (fill, text) = if strong { (t.accent_fill_strong, t.text) } else { (t.card_hover, t.text_muted) };
+        d.text_color(text)
+            .with_animation(
+                ElementId::Name(format!("{id:?}-on").into()),
+                gpui::Animation::new(crate::motion::FADE_IN).with_easing(crate::motion::emph_decel()),
+                move |d, p| d.bg(fill.opacity(p)),
+            )
+            .into_any_element()
+    } else {
+        d.text_color(t.text_muted).cursor_pointer().hover(move |d| d.bg(t.card_hover)).on_click(on_click).into_any_element()
+    }
+}
 
 /// The surfaces that float above the window's panels.
 pub trait Surfaces: Styled + Sized {

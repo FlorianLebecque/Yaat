@@ -18,7 +18,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, field_box},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, field_box, segment, segmented},
     motion::{self, Enter},
     theme::{fonts, metrics, space},
 };
@@ -216,21 +216,14 @@ impl SettingsView {
     fn render_header(&self, problems: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let scope = |label: &'static str, source: Source, command: &'static str| {
-            let on = self.source == source;
-            div()
-                .id(label)
-                .px(px(space::S12))
-                .py(px(space::S4))
-                .rounded(px(t.style.inner_radius()))
-                .text_color(if on { t.text } else { t.text_muted })
-                .when(on, |d| d.bg(t.accent_fill_strong))
-                .when(!on, |d| {
-                    d.cursor_pointer()
-                        .hover(|d| d.bg(t.card_hover))
-                        .on_click(move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: command.into() }), cx))
-                })
-                .font_family(t.style.font_label)
-                .child(t.style.label(label).into_owned())
+            segment(
+                &t,
+                label,
+                self.source == source,
+                true,
+                div().font_family(t.style.font_label).child(t.style.label(label).into_owned()),
+                move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: command.into() }), cx),
+            )
         };
         let json = if self.source == Source::User { "settings.edit_user_json" } else { "settings.edit_project_json" };
         let path = self.buffer.as_ref().map(|b| b.read(cx).path.display().to_string()).unwrap_or_default();
@@ -251,11 +244,7 @@ impl SettingsView {
                             .child("Settings"),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .p(px(t.style.row_inset))
-                            .rounded(px(t.style.row_radius))
-                            .bg(t.card)
+                        segmented(&t)
                             .child(scope("User", Source::User, "settings.open_user"))
                             .child(scope("Project", Source::Project, "settings.open_project")),
                     )
@@ -294,7 +283,6 @@ impl SettingsView {
         };
         let id = |part: &str| ElementId::Name(format!("{ns}.{}-{part}", f.key).into());
         // Set here: full strength; inherited: muted.
-        let tone = if set.is_some() { t.text } else { t.text_muted };
 
         let control: AnyElement = match &f.kind {
             Kind::Toggle => {
@@ -326,34 +314,11 @@ impl SettingsView {
                     )
                     .into_any_element()
             }
-            Kind::Choice(options) => div()
-                .flex()
-                .flex_wrap()
-                .p(px(t.style.row_inset))
-                .rounded(px(t.style.row_radius))
-                .bg(t.card)
+            Kind::Choice(options) => segmented(&t)
+                .text_size(px(fonts::SECONDARY))
                 .children(options.iter().map(|&o| {
-                    let on = value.as_str() == Some(o);
-                    let pill = div()
-                        .id(id(o))
-                        .px(px(space::S10))
-                        .py(px(space::S4))
-                        .rounded(px(t.style.inner_radius()))
-                        .text_size(px(fonts::SECONDARY))
-                        .text_color(if on { tone } else { t.text_muted })
-                        .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(t.card_hover)).on_click(write(Some(o.into()))))
-                        .child(if (ns, f.key) == ("appearance", "theme") { crate::themes::label(o) } else { label(o) });
-                    if !on {
-                        return pill.into_any_element();
-                    }
-                    // The chosen pill's fill fades in.
-                    let fill = if set.is_some() { t.accent_fill_strong } else { t.card_hover };
-                    pill.with_animation(
-                        id(&format!("{o}-on")),
-                        Animation::new(motion::FADE_IN).with_easing(motion::emph_decel()),
-                        move |d, p| d.bg(fill.opacity(p)),
-                    )
-                    .into_any_element()
+                    let name = if (ns, f.key) == ("appearance", "theme") { crate::themes::label(o) } else { label(o) };
+                    segment(&t, id(o), value.as_str() == Some(o), set.is_some(), name, write(Some(o.into())))
                 }))
                 .into_any_element(),
             Kind::Number { min, max, step, from } => {
