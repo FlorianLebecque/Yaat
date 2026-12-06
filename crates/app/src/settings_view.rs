@@ -18,7 +18,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, field_box, segment, segmented},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, field_box, segment, segmented, number_stepper, toggle},
     motion::{self, Enter},
     theme::{fonts, metrics, space},
 };
@@ -46,15 +46,6 @@ impl Module for SettingsModule {
 
 const MAX_WIDTH: f32 = 720.;
 const CONTROL_W: f32 = 240.;
-/// The on/off switch's track and knob.
-const TOGGLE_W: f32 = 34.;
-const TOGGLE_H: f32 = 20.;
-const TOGGLE_KNOB: f32 = 16.;
-/// A number field's − and + buttons.
-const STEP_BUTTON_W: f32 = 26.;
-const STEP_BUTTON_H: f32 = 24.;
-/// The shown number's minimum width, so the buttons don't jump as it changes.
-const NUMBER_W: f32 = 52.;
 /// A choice with more options than this sits under its title, not beside it.
 const WIDE_CHOICE: usize = 4;
 /// A changed row's flash, in the user's tint.
@@ -287,32 +278,7 @@ impl SettingsView {
         let control: AnyElement = match &f.kind {
             Kind::Toggle => {
                 let on = value.as_bool().unwrap_or(false);
-                let (from, to) = if on { (2., 16.) } else { (16., 2.) };
-                div()
-                    .id(id("toggle"))
-                    .w(px(TOGGLE_W))
-                    .h(px(TOGGLE_H))
-                    .rounded_full()
-                    .relative()
-                    .cursor_pointer()
-                    .bg(if on { t.accent_fill_strong } else { t.card_hover })
-                    .border_1()
-                    .border_color(t.hairline)
-                    .on_click(write(Some(Value::Bool(!on))))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(1.))
-                            .size(px(TOGGLE_KNOB))
-                            .rounded_full()
-                            .bg(if on { t.accent } else { t.text_muted })
-                            .with_animation(
-                                id(if on { "knob-on" } else { "knob-off" }),
-                                Animation::new(motion::RESIZE).with_easing(motion::emph_decel()),
-                                move |d, p| d.left(px(from + (to - from) * p - 1.)),
-                            ),
-                    )
-                    .into_any_element()
+                toggle(&t, id("toggle"), on, write(Some(Value::Bool(!on))))
             }
             Kind::Choice(options) => segmented(&t)
                 .text_size(px(fonts::SECONDARY))
@@ -328,47 +294,17 @@ impl SettingsView {
                 let round = |x: f64| ((x / step).round() * step * 1000.).round() / 1000.;
                 let less = round(at - step).clamp(*min, *max);
                 let more = round(at + step).clamp(*min, *max);
-                let button = |part: &str, glyph: &'static str, to: f64, live: bool| {
-                    div()
-                        .id(id(part))
-                        .w(px(STEP_BUTTON_W))
-                        .h(px(STEP_BUTTON_H))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(t.style.inner_radius()))
-                        .text_color(if live { t.text_muted } else { t.text_faint })
-                        .when(live, |d| {
-                            d.cursor_pointer()
-                                .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                                .on_click(write(serde_json::Number::from_f64(to).map(Value::Number)))
-                        })
-                        .child(glyph)
+                // A step that would leave the range, or change nothing, does nothing.
+                let step = |to: f64, live: bool| -> Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>> {
+                    live.then(|| Box::new(write(serde_json::Number::from_f64(to).map(Value::Number))) as Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>)
                 };
                 // Typed in its field; empty, it shows what the layers under say.
                 let placeholder = under.as_f64().map_or("Auto".into(), number);
                 let editor = self.input(ns, f.key, &set.clone().unwrap_or(Value::Null), window, cx);
                 editor.update(cx, |e, cx| e.set_placeholder(placeholder, cx));
                 let focused = editor.read(cx).focus_handle().is_focused(window);
-                div()
-                    .flex()
-                    .items_center()
-                    .p(px(space::S2))
-                    .rounded(px(t.style.row_radius))
-                    .bg(t.card)
-                    .child(button("less", "−", less, n.is_none() || less < at))
-                    .child(
-                        div()
-                            .w(px(NUMBER_W))
-                            .relative()
-                            .px(px(space::S6))
-                            .py(px(space::S2))
-                            .rounded(px(t.style.inner_radius()))
-                            .border(px(t.style.border_width))
-                            .border_color(if focused { t.accent_fill_strong } else { gpui::transparent_black() })
-                            .child(editor),
-                    )
-                    .child(button("more", "+", more, n.is_none() || more > at))
+                let key = format!("{ns}.{}", f.key);
+                number_stepper(&t, &key, editor, focused, step(less, n.is_none() || less < at), step(more, n.is_none() || more > at))
                     .into_any_element()
             }
             Kind::Text { .. } | Kind::List => {

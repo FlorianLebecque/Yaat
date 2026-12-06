@@ -441,6 +441,100 @@ pub fn step_slider(
     }))
 }
 
+/// The on/off switch's track and knob; a number stepper's buttons and field.
+const TOGGLE_W: f32 = 34.;
+const TOGGLE_H: f32 = 20.;
+const TOGGLE_KNOB: f32 = 16.;
+const STEP_BUTTON_W: f32 = 26.;
+const STEP_BUTTON_H: f32 = 24.;
+const NUMBER_W: f32 = 52.;
+
+/// An on/off switch: the track in the accent while `on`, the knob sliding
+/// to its side.
+pub fn toggle(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    on: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::AnyElement {
+    let t = theme;
+    let id = id.into();
+    let (from, to) = if on { (2., 16.) } else { (16., 2.) };
+    div()
+        .id(id.clone())
+        .w(px(TOGGLE_W))
+        .h(px(TOGGLE_H))
+        .rounded_full()
+        .relative()
+        .cursor_pointer()
+        .bg(if on { t.accent_fill_strong } else { t.card_hover })
+        .border_1()
+        .border_color(t.hairline)
+        .on_click(on_click)
+        .child(
+            div()
+                .absolute()
+                .top(px(1.))
+                .size(px(TOGGLE_KNOB))
+                .rounded_full()
+                .bg(if on { t.accent } else { t.text_muted })
+                .with_animation(
+                    ElementId::Name(format!("{id:?}-{}", if on { "on" } else { "off" }).into()),
+                    gpui::Animation::new(crate::motion::RESIZE).with_easing(crate::motion::emph_decel()),
+                    move |d, p| d.left(px(from + (to - from) * p - 1.)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// A number field with − and + beside it: `field` is its editor, its edge
+/// showing while `focused`. A button with no click (the end of the range)
+/// is faint and does nothing.
+pub fn number_stepper(
+    theme: &Theme,
+    id: &str,
+    field: impl IntoElement,
+    focused: bool,
+    on_less: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>>,
+    on_more: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>>,
+) -> Div {
+    let t = *theme;
+    let button = |part: &str, glyph: &'static str, click: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>>| {
+        let d = div()
+            .id(ElementId::Name(format!("{id}-{part}").into()))
+            .w(px(STEP_BUTTON_W))
+            .h(px(STEP_BUTTON_H))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(t.style.inner_radius()))
+            .child(glyph);
+        match click {
+            Some(click) => d.text_color(t.text_muted).cursor_pointer().hover(move |d| d.bg(t.card_hover).text_color(t.text)).on_click(click),
+            None => d.text_color(t.text_faint),
+        }
+    };
+    div()
+        .flex()
+        .items_center()
+        .p(px(space::S2))
+        .rounded(px(t.style.row_radius))
+        .bg(t.card)
+        .child(button("less", "−", on_less))
+        .child(
+            div()
+                .w(px(NUMBER_W))
+                .relative()
+                .px(px(space::S6))
+                .py(px(space::S2))
+                .rounded(px(t.style.inner_radius()))
+                .border(px(t.style.border_width))
+                .border_color(if focused { t.accent_fill_strong } else { gpui::transparent_black() })
+                .child(field),
+        )
+        .child(button("more", "+", on_more))
+}
+
 /// The surfaces that float above the window's panels.
 pub trait Surfaces: Styled + Sized {
     /// A popover, tooltip, menu or modal: the raised fill, a hairline edge,
