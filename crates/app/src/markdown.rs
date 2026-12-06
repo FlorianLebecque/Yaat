@@ -102,7 +102,7 @@ impl Renderer<'_, '_> {
     fn block(&self, block: &Block, cx: &mut App) -> AnyElement {
         let t = self.md.theme;
         match block {
-            Block::Paragraph(text) if only_images(text) => self.images(text),
+            Block::Paragraph(text) if only_images(text, self.md.base) => self.images(text),
             Block::Paragraph(text) => self.inline(text, self.md.size, Break::Block).into_any_element(),
             Block::Heading { level, text } => {
                 let size = match level {
@@ -182,11 +182,7 @@ impl Renderer<'_, '_> {
         let images = text.runs.iter().filter(|r| r.image).filter_map(|r| {
             let src = r.link.clone()?;
             let alt = SharedString::from(text.text[r.range.clone()].to_string());
-            let source: gpui::ImageSource = match Target::parse(&src) {
-                Target::Url(url) => url.into(),
-                Target::Path { path, .. } => self.md.base.map_or(PathBuf::from(&path), |b| b.join(&path)).into(),
-                Target::Issue(_) => return None,
-            };
+            let source = local_image(&src, self.md.base)?;
             let base = self.md.base.map(Path::to_path_buf);
             Some(
                 div()
@@ -468,9 +464,24 @@ fn copy_button(t: &Theme, group: SharedString, text: SharedString, cx: &App) -> 
 /// The tallest an image in text is drawn.
 const IMAGE_MAX_H: f32 = 420.;
 
-/// A paragraph that is images only (and the spaces between them).
-fn only_images(text: &Inline) -> bool {
-    text.runs.iter().any(|r| r.image) && text.runs.iter().all(|r| r.image || text.text[r.range.clone()].trim().is_empty())
+/// A paragraph that is images only (and the spaces between them), each one
+/// `local_image` draws; else it is text, the images' alt text links.
+fn only_images(text: &Inline, base: Option<&Path>) -> bool {
+    let drawn = |r: &yaat_core::markdown::Run| r.image && r.link.as_deref().and_then(|l| local_image(l, base)).is_some();
+    text.runs.iter().any(|r| r.image) && text.runs.iter().all(|r| drawn(r) || text.text[r.range.clone()].trim().is_empty())
+}
+
+/// The biggest image file drawn in text.
+const IMAGE_MAX_BYTES: u64 = 20 * 1024 * 1024;
+
+/// The file an image in text draws from: a local file only (an agent's or
+/// an issue's text must not make Yaat fetch a URL, which could carry data
+/// out), regular and not too big (not `/dev/zero`). None: its alt text is
+/// a link instead.
+fn local_image(src: &str, base: Option<&Path>) -> Option<PathBuf> {
+    let Target::Path { path, .. } = Target::parse(src) else { return None };
+    let path = base.map_or(PathBuf::from(&path), |b| b.join(&path));
+    std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= IMAGE_MAX_BYTES).then_some(path)
 }
 
 fn link_style(t: &Theme) -> HighlightStyle {
@@ -499,5 +510,24 @@ pub fn open_link(link: &str, base: Option<&Path>, window: &mut Window, cx: &mut 
                 None => eprintln!("scroll: no file {path} in {}", root.display()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_local_files_draw_as_images() {
+        let dir = std::env::temp_dir().join(format!("yaat-md-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.png"), b"png").unwrap();
+        assert_eq!(local_image("a.png", Some(&dir)), Some(dir.join("a.png")));
+        // A URL could carry data out; a folder, a missing file or a device is no image.
+        assert_eq!(local_image("https://example.com/x.png?leak=1", Some(&dir)), None);
+        assert_eq!(local_image("missing.png", Some(&dir)), None);
+        assert_eq!(local_image(".", Some(&dir)), None);
+        assert_eq!(local_image("/dev/zero", None), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
