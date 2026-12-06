@@ -27,7 +27,7 @@ use yaat_agent::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row, Clickable},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row, Clickable, ChipTone, MarkKind, check_mark, chip},
     motion::{self, Enter, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -290,14 +290,10 @@ fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla, size: f32) ->
         .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(color))
 }
 
-const CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
-
 /// A choice's label line height: its mark is centred on the first line.
 const CHOICE_LINE: f32 = 20.;
 /// A choice's radio mark or checkbox.
 const CHOICE_MARK: f32 = 14.;
-/// The tick inside a picked checkbox.
-const CHOICE_CHECK: f32 = 10.;
 /// Sends a question card's answers, from anywhere in it (an Other field too).
 const SUBMIT_KEY: &str = "ctrl-enter";
 
@@ -316,20 +312,7 @@ struct Choice {
 /// multiple choice), the label, and its description underneath, both wrapping.
 fn choice_row(t: &Theme, id: String, choice: Choice, label: SharedString, description: Option<SharedString>) -> gpui::Stateful<gpui::Div> {
     let Choice { multi, picked, cursor, number } = choice;
-    let mark = div()
-        .flex_none()
-        .size(px(CHOICE_MARK))
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(if picked { t.accent } else { t.text_faint });
-    let mark = if multi {
-        mark.rounded(px((t.style.small_radius - 1.).max(0.)))
-            .when(picked, |d| d.bg(t.accent_fill_strong).child(gpui::svg().data(CHECK).size(px(CHOICE_CHECK)).text_color(t.accent)))
-    } else {
-        mark.rounded_full().when(picked, |d| d.child(div().size(px(metrics::DOT)).rounded_full().bg(t.accent)))
-    };
+    let mark = check_mark(t, if multi { MarkKind::Check } else { MarkKind::Radio }, picked, CHOICE_MARK);
     div()
         .id(SharedString::from(id))
         .flex()
@@ -2245,12 +2228,7 @@ impl AgentView {
                             .gap(px(space::S6))
                             .when(!q.header.is_empty(), |d| {
                                 d.child(
-                                    div()
-                                        .px(px(space::S6))
-                                        .rounded(px(t.style.small_radius))
-                                        .bg(t.card)
-                                        .border(px(t.style.border_width))
-                                        .border_color(t.hairline)
+                                    chip(&t, ChipTone::Neutral)
                                         .text_size(px(fonts::CAPTION))
                                         .font_family(t.style.font_label)
                                         .font_weight(FontWeight::MEDIUM)
@@ -2504,17 +2482,7 @@ impl AgentView {
         let t = self.theme;
         div().flex().flex_wrap().gap(px(space::S4)).text_size(px(fonts::SECONDARY)).children(names.enumerate().map(|(i, name)| {
             // A chip wider than the row shortens its name rather than spilling out.
-            div()
-                .flex()
-                .items_center()
-                .max_w_full()
-                .min_w_0()
-                .gap(px(space::S6))
-                .px(px(space::S8))
-                .py(px(space::S2))
-                .rounded(px(t.style.inner_radius()))
-                .bg(t.accent_fill)
-                .text_color(t.text_muted)
+            chip(&t, ChipTone::Accent)
                 .child(line(name))
                 .when_some(removable, |d, id| {
                     d.child(

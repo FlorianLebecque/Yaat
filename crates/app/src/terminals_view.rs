@@ -4,7 +4,7 @@
 use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, div, prelude::*, px};
 use yaat_ui::{
     Theme,
-    components::{PLUS_ICON, ScrollArea, icon_button, list_row},
+    components::{PLUS_ICON, ScrollArea, icon_button, list_row, section_header},
     theme::{fonts, metrics, space},
 };
 
@@ -48,18 +48,7 @@ impl Render for TerminalsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<Theme>();
         self.scroll.tick(window, cx);
-        let header = div()
-            .h(px(t.style.row_h))
-            .pl(px(metrics::GAP))
-            // A button's edge lines up with the rows' hover fill.
-            .pr(px(t.style.row_inset))
-            .flex()
-            .justify_between()
-            .items_center()
-            .font_family(t.style.font_label)
-            .text_size(px(fonts::BODY - 1.))
-            .text_color(t.text_faint)
-            .child(t.style.label("Open").into_owned())
+        let header = section_header(&t, "Open")
             .child(
                 icon_button(&t, "new-terminal", PLUS_ICON, t.style.icon_button_small(), false)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalsEvent::New))),

@@ -11,7 +11,7 @@ use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, 
 use yaat_agent::{StoredSession, acp, claude::history};
 use yaat_ui::{
     Theme,
-    components::{PLUS_ICON, ScrollArea, icon_button, list_row},
+    components::{PLUS_ICON, ScrollArea, icon_button, list_row, section_header},
     theme::{fonts, metrics, space},
 };
 
@@ -81,21 +81,6 @@ impl SessionsView {
         .detach();
     }
 
-    fn header(&self, label: &'static str) -> gpui::Div {
-        div()
-            .h(px(self.theme.style.row_h))
-            .pl(px(metrics::GAP))
-            // A button's edge lines up with the rows' hover fill.
-            .pr(px(self.theme.style.row_inset))
-            .flex()
-            .justify_between()
-            .items_center()
-            .font_family(self.theme.style.font_label)
-            .text_size(px(fonts::BODY - 1.))
-            .text_color(self.theme.text_faint)
-            .child(self.theme.style.label(label).into_owned())
-    }
-
     fn row(&self, id: ElementId, title: SharedString, detail: SharedString) -> gpui::Stateful<gpui::Div> {
         let t = self.theme;
         list_row(&t, id, 0., false)
@@ -145,12 +130,12 @@ impl Render for SessionsView {
                     .py(px(self.theme.style.row_inset))
                     .flex()
                     .flex_col()
-                    .child(self.header("Open").child(
+                    .child(section_header(&self.theme, "Open").child(
                         icon_button(&self.theme, "new-agent", PLUS_ICON, self.theme.style.icon_button_small(), false)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionsEvent::New))),
                     ))
                     .children(open)
-                    .child(self.header("History"))
+                    .child(section_header(&self.theme, "History"))
                     .when(past.is_empty(), |d| {
                         d.child(div().px(px(metrics::GAP)).text_color(self.theme.text_faint).child("No past sessions"))
                     })

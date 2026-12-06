@@ -269,6 +269,85 @@ pub fn field_box(theme: &Theme, focused: bool) -> Div {
         .border_color(if focused { t.accent_fill_strong } else { t.hairline })
 }
 
+/// A list's heading (Open, History, Recent): a row tall, in the faint
+/// label face, its content from the panel's gap; a button added after the
+/// label sits at the right, its edge in line with the rows' hover fill.
+pub fn section_header(theme: &Theme, label: &str) -> Div {
+    let t = theme;
+    div()
+        .h(px(t.style.row_h))
+        .pl(px(metrics::GAP))
+        .pr(px(t.style.row_inset))
+        .flex()
+        .justify_between()
+        .items_center()
+        .font_family(t.style.font_label)
+        .text_size(px(crate::theme::fonts::BODY - 1.))
+        .text_color(t.text_faint)
+        .child(t.style.label(label).into_owned())
+}
+
+/// What a chip says about itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipTone {
+    /// A tag (a question's topic): on a card, with a hairline edge.
+    Neutral,
+    /// Something the user added (an attached file): on the accent's fill.
+    Accent,
+}
+
+/// A chip: a short tag in a line. Its content goes in (a label, or a name
+/// through `line` and a remove button); it shortens rather than spill out.
+pub fn chip(theme: &Theme, tone: ChipTone) -> Div {
+    let t = theme;
+    let d = div()
+        .flex()
+        .items_center()
+        .max_w_full()
+        .min_w_0()
+        .gap(px(space::S6))
+        .px(px(space::S6))
+        .py(px(space::S2 / 2.))
+        .rounded(px(t.style.small_radius))
+        .text_color(t.text_muted);
+    match tone {
+        ChipTone::Neutral => d.bg(t.card).border(px(t.style.border_width)).border_color(t.hairline),
+        ChipTone::Accent => d.bg(t.accent_fill),
+    }
+}
+
+/// A check mark's shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind {
+    /// Several may be checked: a box with a tick.
+    Check,
+    /// One of a set: a round mark with a dot.
+    Radio,
+}
+
+/// A checkbox or radio mark, `size` square: its edge in the accent while
+/// `checked`, the tick or dot inside.
+pub fn check_mark(theme: &Theme, kind: MarkKind, checked: bool, size: f32) -> Div {
+    let t = theme;
+    let d = div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(if checked { t.accent } else { t.text_faint });
+    match kind {
+        MarkKind::Check => d.rounded(px((t.style.small_radius - 1.).max(0.))).when(checked, |d| {
+            d.bg(t.accent_fill_strong).child(gpui::svg().data(TICK_ICON).size(px((size * 0.7).round())).text_color(t.accent))
+        }),
+        MarkKind::Radio => d.rounded_full().when(checked, |d| d.child(div().size(px(metrics::DOT)).rounded_full().bg(t.accent))),
+    }
+}
+
+/// Lucide `check` (ISC), heavy: the tick inside a checked box.
+pub const TICK_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
+
 /// The surfaces that float above the window's panels.
 pub trait Surfaces: Styled + Sized {
     /// A popover, tooltip, menu or modal: the raised fill, a hairline edge,

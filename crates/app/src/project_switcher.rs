@@ -23,7 +23,7 @@ use yaat_core::projects::{
 };
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, icon_button, line, Surfaces, list_row, list_row_base, field_box},
+    components::{ScrollArea, icon_button, line, Surfaces, list_row, list_row_base, field_box, section_header},
     theme::{fonts, space},
 };
 
@@ -576,12 +576,7 @@ impl ProjectsView {
         let base = |depth: usize| list_row_base(t, depth as f32 * INDENT);
         let lit = self.cursor == Some(ix);
         match row {
-            Row::Header(label) => base(0)
-                .font_family(t.style.font_label)
-                .text_size(px(fonts::BODY - 1.))
-                .text_color(t.text_faint)
-                .child(t.style.label(label).into_owned())
-                .into_any_element(),
+            Row::Header(label) => section_header(t, label).into_any_element(),
             Row::Note(text) => base(0).text_color(t.text_faint).child(line(text.clone())).into_any_element(),
             Row::Folder { path, name, depth, open } => {
                 let (path, open) = (path.clone(), *open);

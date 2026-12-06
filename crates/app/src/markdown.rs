@@ -19,7 +19,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::{icon_button, Surfaces},
+    components::{MarkKind, Surfaces, check_mark, icon_button},
     motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -143,20 +143,7 @@ impl Renderer<'_, '_> {
         let nested = i > 0 || self.lists.get() > 1;
         *self.lead.borrow_mut() = Some((lead, if nested { Break::Line } else { Break::Block }));
         let marker: AnyElement = match (item.task, start) {
-            (Some(done), _) => div()
-                .mt(px(space::S4))
-                .size(px(space::S12))
-                .rounded(px(t.style.small_radius))
-                .border_1()
-                .border_color(if done { t.accent } else { t.text_faint })
-                .when(done, |d| d.bg(t.accent))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(fonts::MICRO))
-                .text_color(t.editor)
-                .when(done, |d| d.child("✓"))
-                .into_any_element(),
+            (Some(done), _) => check_mark(&t, MarkKind::Check, done, space::S12).mt(px(space::S4)).into_any_element(),
             (None, Some(n)) => div().text_color(t.text_muted).child(format!("{}.", n + i as u64)).into_any_element(),
             (None, None) => div().text_color(t.text_muted).child("•").into_any_element(),
         };
