@@ -27,7 +27,7 @@ use yaat_agent::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row},
     motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -2066,7 +2066,7 @@ impl AgentView {
                     .mx(px(-space::S6))
                     .rounded(px(t.style.inner_radius()))
                     .cursor_pointer()
-                    .hover(|d| d.bg(t.card))
+                    .hover(|d| d.bg(t.card_hover))
                     .child(div().flex_1())
                     .child(div().flex_none().text_color(t.text_faint).child(if open { "Hide" } else { "Show" }))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2696,17 +2696,8 @@ impl AgentView {
             .enumerate()
             .map(|(i, c)| {
                 let name = c.name.clone();
-                div()
-                    .id(ElementId::NamedInteger("slash".into(), i as u64))
-                    .flex()
-                    .items_center()
+                popover_row(&t, ElementId::NamedInteger("slash".into(), i as u64), i == selected)
                     .gap(px(t.style.row_inset * 2.))
-                    .h(px(t.style.row_h))
-                    .px(px(t.style.row_inset * 2.))
-                    .rounded(px(t.style.raised_row_radius()))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.card_hover))
-                    .when(i == selected, |d| d.bg(t.accent_fill))
                     .child(div().flex_none().text_color(t.text).child(format!("/{}", c.name)))
                     .when(!c.argument_hint.is_empty(), |d| {
                         d.child(line(c.argument_hint.clone()).text_color(t.text_faint))

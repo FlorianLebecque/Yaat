@@ -11,7 +11,7 @@ use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, 
 use yaat_agent::{StoredSession, acp, claude::history};
 use yaat_ui::{
     Theme,
-    components::{PLUS_ICON, ScrollArea, icon_button},
+    components::{PLUS_ICON, ScrollArea, icon_button, list_row},
     theme::{fonts, metrics, space},
 };
 
@@ -98,17 +98,8 @@ impl SessionsView {
 
     fn row(&self, id: ElementId, title: SharedString, detail: SharedString) -> gpui::Stateful<gpui::Div> {
         let t = self.theme;
-        div()
-            .id(id)
-            .h(px(t.style.row_h))
-            .mx(px(t.style.row_inset))
-            .px(px(metrics::GAP - t.style.row_inset))
-            .rounded(px(t.style.row_radius))
-            .flex()
-            .items_center()
+        list_row(&t, id, 0., false)
             .gap(px(space::S8))
-            .cursor_pointer()
-            .hover(|d| d.bg(t.card_hover))
             .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(title))
             .child(div().flex_none().text_color(t.text_faint).child(detail))
     }

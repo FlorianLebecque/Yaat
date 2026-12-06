@@ -55,7 +55,7 @@ impl Module for FileTreeModule {
 }
 use yaat_ui::{
     Theme,
-    components::line,
+    components::{line, list_row},
     scroll::SmoothScroll,
     scrollbar::ScrollBar,
     theme::{fonts, metrics, space},
@@ -348,7 +348,7 @@ impl Render for FileTreeView {
         let naming = self.naming.as_ref();
         let git = crate::git::Git::global(cx);
 
-        let row_shell = |id: ElementId, depth: usize| {
+        let row_shell = |id: ElementId, depth: usize, selected: bool| {
             let guides = (0..depth).map(|d| {
                 div()
                     .absolute()
@@ -358,17 +358,7 @@ impl Render for FileTreeView {
                     .w(px(1.))
                     .bg(t.hairline)
             });
-            div()
-                .id(id)
-                .relative()
-                .h(px(row_h))
-                .mx(px(pad))
-                .rounded(px(row_radius))
-                .flex()
-                .items_center()
-                .pl(px(left - pad + depth as f32 * INDENT))
-                .text_size(px(fonts::BODY))
-                .children(guides)
+            list_row(&t, id, depth as f32 * INDENT, selected).relative().text_size(px(fonts::BODY)).children(guides)
         };
         let chevron = |text: &'static str| {
             div().w(px(INDENT)).flex_none().text_size(px(fonts::MICRO)).text_color(t.text_faint).child(text)
@@ -396,7 +386,7 @@ impl Render for FileTreeView {
                     let n = naming.expect("a new row has a field");
                     let is_dir = matches!(n.naming, Naming::New { is_dir: true, .. });
                     let (svg, color) = if is_dir { (icons::FOLDER, t.text_muted) } else { (icons::FILE, t.text_faint) };
-                    return row_shell(ElementId::Name("tree-new".into()), depth)
+                    return row_shell(ElementId::Name("tree-new".into()), depth, false)
                         .child(chevron(""))
                         .child(icon(svg, color))
                         .child(field(n))
@@ -415,11 +405,9 @@ impl Render for FileTreeView {
                 Tint::Modified => t.ansi[3],
                 Tint::Conflicted => t.ansi[5],
             });
-            row_shell(ElementId::NamedInteger("tree-row".into(), ix as u64), row.depth)
-                .cursor_pointer()
+            row_shell(ElementId::NamedInteger("tree-row".into(), ix as u64), row.depth, selected)
                 .text_color(if row.entry.is_dir { t.text } else { t.text_muted })
-                .hover(|d| d.bg(t.card_hover))
-                .when(selected, |d| d.bg(t.accent_fill).text_color(t.text))
+                .when(selected, |d| d.text_color(t.text))
                 .when_some(tint, |d, c| d.text_color(c))
                 .child(chevron(match (row.entry.is_dir, row.expanded) {
                     (true, true) => "▾",

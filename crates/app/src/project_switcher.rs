@@ -23,7 +23,7 @@ use yaat_core::projects::{
 };
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, icon_button, line, Surfaces},
+    components::{ScrollArea, icon_button, line, Surfaces, list_row, list_row_base},
     theme::{fonts, metrics, space},
 };
 
@@ -573,16 +573,7 @@ impl ProjectsView {
 
     fn render_row(&self, ix: usize, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let row = &self.rows[ix];
-        let base = |depth: usize| {
-            div()
-                .h(px(t.style.row_h))
-                .mx(px(t.style.row_inset))
-                .pl(px(metrics::GAP - t.style.row_inset + depth as f32 * INDENT))
-                .pr(px(t.style.row_inset))
-                .rounded(px(t.style.row_radius))
-                .flex()
-                .items_center()
-        };
+        let base = |depth: usize| list_row_base(t, depth as f32 * INDENT);
         let lit = self.cursor == Some(ix);
         match row {
             Row::Header(label) => base(0)
@@ -595,12 +586,8 @@ impl ProjectsView {
             Row::Folder { path, name, depth, open } => {
                 let (path, open) = (path.clone(), *open);
                 let tip = Tip { title: name.clone(), path: path.clone(), fields: Vec::new() };
-                base(*depth)
-                    .id(("projects-row", ix))
-                    .cursor_pointer()
+                list_row(t, ("projects-row", ix), *depth as f32 * INDENT, lit)
                     .text_color(t.text)
-                    .hover(|d| d.bg(t.card_hover))
-                    .when(lit, |d| d.bg(t.accent_fill))
                     .child(
                         div()
                             .w(px(INDENT))
@@ -628,13 +615,9 @@ impl ProjectsView {
                 let tip = Tip::of(node);
                 let path = node.path.clone();
                 let (menu_path, window_path) = (path.clone(), path.clone());
-                base(*depth)
-                    .id(("projects-row", ix))
+                list_row(t, ("projects-row", ix), *depth as f32 * INDENT, lit)
                     .group(group.clone())
                     .gap(px(space::S6))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.card_hover))
-                    .when(lit, |d| d.bg(t.accent_fill))
                     // Projects in the tree line up with their folders' names.
                     .when(*depth > 0 || self.query.is_empty() && !self.tree.is_empty(), |d| {
                         d.child(div().w(px(INDENT - space::S6)).flex_none())

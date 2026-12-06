@@ -4,7 +4,7 @@
 use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, div, prelude::*, px};
 use yaat_ui::{
     Theme,
-    components::{PLUS_ICON, ScrollArea, icon_button},
+    components::{PLUS_ICON, ScrollArea, icon_button, list_row},
     theme::{fonts, metrics, space},
 };
 
@@ -69,17 +69,8 @@ impl Render for TerminalsView {
             .iter()
             .map(|term| {
                 let tab = term.tab;
-                div()
-                    .id(ElementId::NamedInteger("open-terminal".into(), tab))
-                    .h(px(t.style.row_h))
-                    .mx(px(t.style.row_inset))
-                    .px(px(metrics::GAP - t.style.row_inset))
-                    .rounded(px(t.style.row_radius))
-                    .flex()
-                    .items_center()
+                list_row(&t, ElementId::NamedInteger("open-terminal".into(), tab), 0., false)
                     .gap(px(space::S8))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.card_hover))
                     .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(term.title.clone()))
                     .child(div().flex_none().text_color(t.text_faint).child(term.place.clone()))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalsEvent::Focus(tab))))

@@ -23,7 +23,7 @@ use gpui::{
 
 use crate::{
     Theme,
-    components::{ScrollArea, Surfaces},
+    components::{ScrollArea, Surfaces, popover_row_base},
     motion,
     theme::{fonts, space},
 };
@@ -495,16 +495,9 @@ impl MenuStack {
         let chosen = phase == Phase::Closing { chosen: Some(ix) };
         let lit = l.highlighted == Some(ix) && row.enabled;
         let bounds = l.rows.clone();
-        div()
-            .id(ix)
+        popover_row_base(t, ix)
             .relative()
-            .h(px(t.style.row_h))
-            .px(px(space::S10))
-            .flex()
-            .items_center()
             .gap(px(space::S24))
-            // Concentric with the panel.
-            .rounded(px(t.style.raised_row_radius()))
             .text_color(if row.enabled { t.text } else { t.text_faint })
             .when(lit, |d| d.bg(t.accent_fill))
             .when(chosen, |d| d.bg(t.accent_fill_strong))

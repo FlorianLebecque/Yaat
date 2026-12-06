@@ -207,6 +207,53 @@ pub fn button(theme: &Theme, id: impl Into<ElementId>, kind: ButtonKind, size: B
     button_base(theme, id, kind, size).font_family(theme.style.font_label).child(theme.style.label(label).into_owned())
 }
 
+/// A row of a list in a panel (sessions, terminals, projects, files): a
+/// row tall, inset from the list's sides, its content from the panel's gap
+/// plus `indent`, the row radius, laid out in a row. Headings and notes use
+/// it as it is; rows to click on use [`list_row`].
+pub fn list_row_base(theme: &Theme, indent: f32) -> Div {
+    let s = &theme.style;
+    div()
+        .h(px(s.row_h))
+        .mx(px(s.row_inset))
+        .pl(px(metrics::GAP - s.row_inset + indent))
+        .pr(px(s.row_inset))
+        .rounded(px(s.row_radius))
+        .flex()
+        .items_center()
+}
+
+/// A list row to click on: the pointer, the hover fill, and the accent's
+/// fill while `selected` (the current one, or the keyboard's).
+pub fn list_row(theme: &Theme, id: impl Into<ElementId>, indent: f32, selected: bool) -> Stateful<Div> {
+    let t = *theme;
+    list_row_base(theme, indent)
+        .id(id)
+        .cursor_pointer()
+        .hover(move |d| d.bg(t.card_hover))
+        .when(selected, |d| d.bg(t.accent_fill))
+}
+
+/// A row in a raised surface's list (a menu, completions): a row tall,
+/// concentric with the surface, laid out in a row. The menu lights its own
+/// rows; other lists use [`popover_row`].
+pub fn popover_row_base(theme: &Theme, id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(theme.style.row_h))
+        .px(px(space::S10))
+        .flex()
+        .items_center()
+        .rounded(px(theme.style.raised_row_radius()))
+}
+
+/// A raised list's row to click on: the pointer, the hover fill, the
+/// accent's fill while `selected`.
+pub fn popover_row(theme: &Theme, id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+    let t = *theme;
+    popover_row_base(theme, id).cursor_pointer().hover(move |d| d.bg(t.card_hover)).when(selected, |d| d.bg(t.accent_fill))
+}
+
 /// The surfaces that float above the window's panels.
 pub trait Surfaces: Styled + Sized {
     /// A popover, tooltip, menu or modal: the raised fill, a hairline edge,
