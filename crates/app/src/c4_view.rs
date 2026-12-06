@@ -27,7 +27,7 @@ use yaat_c4::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ShadowSize, button, button_base, line, shadows, wrapped},
+    components::{ButtonKind, ButtonSize, button, button_base, line, wrapped, Surfaces},
     motion,
     theme::{fonts, metrics, space},
 };
@@ -616,11 +616,7 @@ impl C4View {
             .max_h(px(MENU_MAX_H))
             .overflow_y_scroll()
             .p(px(t.style.row_inset))
-            .rounded(px(t.style.raised_radius))
-            .bg(t.glass_raised)
-            .border(px(t.style.border_width))
-            .border_color(t.hairline)
-            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+            .raised(&t)
             .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

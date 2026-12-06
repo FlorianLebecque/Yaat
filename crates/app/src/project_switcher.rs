@@ -23,7 +23,7 @@ use yaat_core::projects::{
 };
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, ShadowSize, icon_button, line, shadows},
+    components::{ScrollArea, icon_button, line, Surfaces},
     theme::{fonts, metrics, space},
 };
 
@@ -802,11 +802,7 @@ impl Render for Tip {
             .flex()
             .flex_col()
             .gap(px(space::S4))
-            .rounded(px(t.style.row_radius))
-            .bg(t.glass_raised)
-            .border(px(t.style.border_width))
-            .border_color(t.hairline)
-            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+            .raised(&t)
             .font_family(t.style.font_ui)
             .text_size(px(fonts::SECONDARY))
             .text_color(t.text)

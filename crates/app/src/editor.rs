@@ -34,7 +34,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, button},
+    components::{ButtonKind, ButtonSize, button, Surfaces},
     motion::{self, Glide},
     scroll::SmoothScroll,
     scrollbar::{BarMark, ScrollBar},
@@ -1761,11 +1761,7 @@ impl Editor {
             .flex()
             .flex_col()
             .gap(px(space::S8))
-            .rounded(px(t.style.row_radius))
-            .bg(t.glass_raised)
-            .border(px(t.style.border_width))
-            .border_color(t.hairline)
-            .shadow(yaat_ui::components::shadows(&t, t.style.raised_shadow, yaat_ui::components::ShadowSize::Raised))
+            .raised(&t)
             .font_family(t.style.font_ui)
             .text_size(px(fonts::CAPTION))
             .children(problems)
@@ -2408,11 +2404,7 @@ impl Render for Editor {
                             .gap(px(space::S8))
                             .px(px(space::S10))
                             .py(px(space::S4))
-                            .rounded(px(t.style.row_radius))
-                            .bg(t.glass_raised)
-                            .border(px(t.style.border_width))
-                            .border_color(t.hairline)
-                            .shadow(yaat_ui::components::shadows(&t, t.style.raised_shadow, yaat_ui::components::ShadowSize::Raised))
+                            .raised(&t)
                             .font_family(t.style.font_ui)
                             .text_size(px(fonts::CAPTION))
                             .cursor_default()

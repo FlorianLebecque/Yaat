@@ -23,7 +23,7 @@ use gpui::{
 
 use crate::{
     Theme,
-    components::{ScrollArea, ShadowSize, shadows},
+    components::{ScrollArea, Surfaces},
     motion,
     theme::{fonts, space},
 };
@@ -463,11 +463,7 @@ impl MenuStack {
         let panel = div()
             .id(id.clone())
             .min_w(px(MIN_W))
-            .rounded(px(t.style.raised_radius))
-            .bg(t.glass_raised)
-            .border(px(border))
-            .border_color(t.hairline)
-            .shadow(shadows(t, t.style.raised_shadow, ShadowSize::Raised))
+            .raised(t)
             .font_family(t.style.font_ui)
             .text_size(px(fonts::BODY))
             // Clicks and hovers stop here instead of reaching what is under.

@@ -207,6 +207,22 @@ pub fn button(theme: &Theme, id: impl Into<ElementId>, kind: ButtonKind, size: B
     button_base(theme, id, kind, size).font_family(theme.style.font_label).child(theme.style.label(label).into_owned())
 }
 
+/// The surfaces that float above the window's panels.
+pub trait Surfaces: Styled + Sized {
+    /// A popover, tooltip, menu or modal: the raised fill, a hairline edge,
+    /// the raised radius and shadow (frosted: Stele
+    /// `architecture/raised-surfaces-are-frosted`).
+    fn raised(self, theme: &Theme) -> Self {
+        self.rounded(px(theme.style.raised_radius))
+            .bg(theme.glass_raised)
+            .border(px(theme.style.border_width))
+            .border_color(theme.hairline)
+            .shadow(shadows(theme, theme.style.raised_shadow, ShadowSize::Raised))
+    }
+}
+
+impl<E: Styled> Surfaces for E {}
+
 /// Lucide `plus` (ISC).
 pub const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;
 

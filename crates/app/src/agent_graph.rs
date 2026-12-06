@@ -22,7 +22,7 @@ use gpui::{
 use yaat_graph::{EdgePath, Graph, LayoutError, Rect};
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ShadowSize, button, button_base, line, shadows},
+    components::{ButtonKind, ButtonSize, button, button_base, line, Surfaces},
     motion::{self, Glide},
     theme::{fonts, metrics, space},
 };
@@ -842,11 +842,7 @@ fn shell(
         .h(viewport.height * 0.8)
         .flex()
         .flex_col()
-        .rounded(px(t.style.raised_radius))
-        .bg(t.glass_raised)
-        .border(px(t.style.border_width))
-        .border_color(t.hairline)
-        .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+        .raised(&t)
         .font_family(t.style.font_ui)
         .text_size(px(fonts::BODY))
         .child(

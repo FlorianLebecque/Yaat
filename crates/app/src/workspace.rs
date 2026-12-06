@@ -24,7 +24,7 @@ use gpui::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows},
+    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows, Surfaces},
     motion::{self, GLIDE_TAU, Glide},
     theme::{fonts, metrics, space},
 };
@@ -289,11 +289,8 @@ impl Render for TabChip {
             .px(px(space::S12))
             .flex()
             .items_center()
-            .rounded(px(t.style.row_radius))
-            .bg(t.glass_raised)
-            .border(px(t.style.border_width))
+            .raised(&t)
             .border_color(t.accent_fill_strong)
-            .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
             .font_family(t.style.font_label)
             .text_size(px(fonts::BODY))
             .text_color(t.text)

@@ -27,7 +27,7 @@ use yaat_agent::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, ShadowSize, button, button_base, disabled_button, line, shadows},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces},
     motion::{self, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -2722,11 +2722,7 @@ impl AgentView {
                 .p(px(t.style.row_inset))
                 .flex()
                 .flex_col()
-                .rounded(px(t.style.raised_radius))
-                .bg(t.glass_raised)
-                .border(px(t.style.border_width))
-                .border_color(t.hairline)
-                .shadow(shadows(&t, t.style.raised_shadow, ShadowSize::Raised))
+                .raised(&t)
                 .text_size(px(fonts::SECONDARY))
                 .children(rows),
         )
