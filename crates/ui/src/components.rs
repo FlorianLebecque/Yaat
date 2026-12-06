@@ -492,18 +492,39 @@ pub const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 /// or `Style::icon_button_small`; the icon scales with it. `lit`: active.
 pub fn icon_button(theme: &Theme, id: impl Into<ElementId>, icon: &'static [u8], size: f32, lit: bool) -> Stateful<Div> {
     let t = *theme;
-    div()
+    icon_button_base(theme, id, size, IconShape::Square, false)
+        .when(lit, |d| d.bg(t.accent_fill))
+        .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(if lit { t.text } else { t.text_muted }))
+}
+
+/// An icon button's outline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconShape {
+    /// A radius for its size (toolbars, a tab's close button).
+    Square,
+    /// A circle (the prompt's attach and send).
+    Round,
+}
+
+/// An icon button's shell, `size` square: its content centred (an icon, a
+/// glyph, a mark of one's own), the pointer, the hover fill; `primary` on
+/// the accent's fill. Add the content and `on_click`.
+pub fn icon_button_base(theme: &Theme, id: impl Into<ElementId>, size: f32, shape: IconShape, primary: bool) -> Stateful<Div> {
+    let t = *theme;
+    let d = div()
         .id(id)
         .size(px(size))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(t.style.row_radius.min(size / 3.)))
         .cursor_pointer()
-        .hover(move |d| d.bg(t.card_hover))
-        .when(lit, |d| d.bg(t.accent_fill))
-        .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(if lit { t.text } else { t.text_muted }))
+        .text_color(t.text_muted);
+    let d = match shape {
+        IconShape::Square => d.rounded(px(t.style.row_radius.min(size / 3.))),
+        IconShape::Round => d.rounded_full(),
+    };
+    if primary { d.bg(t.accent_fill_strong) } else { d.hover(move |d| d.bg(t.card_hover).text_color(t.text)) }
 }
 
 /// How big a soft shadow is: a panel's or a raised surface's.

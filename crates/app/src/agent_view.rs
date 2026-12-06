@@ -27,7 +27,7 @@ use yaat_agent::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row, Clickable, ChipTone, MarkKind, check_mark, chip, meter, step_slider},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, disabled_button, line, Surfaces, popover_row, Clickable, ChipTone, MarkKind, check_mark, chip, meter, step_slider, IconShape, icon_button_base},
     motion::{self, Enter, Reveal},
     theme::{fonts, metrics, space},
 };
@@ -274,20 +274,6 @@ fn send_stop_icon(t: f32, size: f32, color: Hsla) -> impl IntoElement {
         },
     )
     .size(px(size))
-}
-
-/// A round, bare icon button `size` across.
-fn icon_button(id: &'static str, icon: &'static [u8], color: Hsla, size: f32) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .cursor_pointer()
-        .child(gpui::svg().data(icon).size(px((size * metrics::ICON_SCALE).round())).text_color(color))
 }
 
 /// A choice's label line height: its mark is centred on the first line.
@@ -2506,22 +2492,13 @@ impl AgentView {
                             .gap(px(space::S4))
                             .pb(px(space::S6))
                             .child(
-                                icon_button("attach", ATTACH, t.text_muted, t.style.row_h)
-                                    .hover(|d| d.bg(t.card_hover))
+                                icon_button_base(&t, "attach", t.style.row_h, IconShape::Round, false)
+                                    .child(gpui::svg().data(ATTACH).size(px((t.style.row_h * metrics::ICON_SCALE).round())).text_color(t.text_muted))
                                     .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                             )
                             .child(div().flex_1())
                             .child(
-                                div()
-                                    .id("send-stop")
-                                    .flex_none()
-                                    .size(px(t.style.row_h))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .bg(t.accent_fill_strong)
+                                icon_button_base(&t, "send-stop", t.style.row_h, IconShape::Round, true)
                                     .child(send_stop_icon(self.morph.value, 15., t.text))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if this.stops() { this.stop(cx) } else { this.submit(cx) }

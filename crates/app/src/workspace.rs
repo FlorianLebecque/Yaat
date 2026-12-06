@@ -24,7 +24,7 @@ use gpui::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows, Surfaces, meter},
+    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows, Surfaces, meter, IconShape, icon_button_base},
     motion::{self, Enter, GLIDE_TAU, Glide},
     theme::{fonts, metrics, space},
 };
@@ -2249,17 +2249,9 @@ impl Workspace {
             .when(dragged, |d| d.opacity(0.35 * edge_dim))
             .child(t.style.label(&title).into_owned())
             .child(
-                div()
-                    .id(ElementId::NamedInteger("tab-close".into(), tab))
-                    .size(px(TAB_CLOSE))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                icon_button_base(&t, ElementId::NamedInteger("tab-close".into(), tab), TAB_CLOSE, IconShape::Square, false)
                     .relative()
-                    .rounded(px(t.style.small_radius))
                     .text_color(t.text_faint)
-                    .hover(|d| d.bg(t.card_hover).text_color(t.text))
                     // Unsaved: a dot in the close button's place, which the
                     // close button takes back on hover.
                     .child(
