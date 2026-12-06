@@ -254,6 +254,21 @@ pub fn popover_row(theme: &Theme, id: impl Into<ElementId>, selected: bool) -> S
     popover_row_base(theme, id).cursor_pointer().hover(move |d| d.bg(t.card_hover)).when(selected, |d| d.bg(t.accent_fill))
 }
 
+/// A text field's box (a setting, a search): the card fill, the row radius,
+/// a hairline edge that takes the accent while `focused`. Put the field's
+/// editor in it; the editor shows its own placeholder.
+pub fn field_box(theme: &Theme, focused: bool) -> Div {
+    let t = theme;
+    div()
+        .relative()
+        .px(px(space::S10))
+        .py(px(space::S4))
+        .rounded(px(t.style.row_radius))
+        .bg(t.card)
+        .border(px(t.style.border_width))
+        .border_color(if focused { t.accent_fill_strong } else { t.hairline })
+}
+
 /// The surfaces that float above the window's panels.
 pub trait Surfaces: Styled + Sized {
     /// A popover, tooltip, menu or modal: the raised fill, a hairline edge,

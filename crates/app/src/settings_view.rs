@@ -18,7 +18,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base},
+    components::{ButtonKind, ButtonSize, ScrollArea, button, button_base, field_box},
     motion::{self, Enter},
     theme::{fonts, metrics, space},
 };
@@ -383,8 +383,8 @@ impl SettingsView {
                 // Typed in its field; empty, it shows what the layers under say.
                 let placeholder = under.as_f64().map_or("Auto".into(), number);
                 let editor = self.input(ns, f.key, &set.clone().unwrap_or(Value::Null), window, cx);
+                editor.update(cx, |e, cx| e.set_placeholder(placeholder, cx));
                 let focused = editor.read(cx).focus_handle().is_focused(window);
-                let empty = editor.read(cx).text(cx).is_empty();
                 div()
                     .flex()
                     .items_center()
@@ -401,8 +401,7 @@ impl SettingsView {
                             .rounded(px(t.style.inner_radius()))
                             .border(px(t.style.border_width))
                             .border_color(if focused { t.accent_fill_strong } else { gpui::transparent_black() })
-                            .child(editor)
-                            .when(empty, |d| d.child(placeholder_text(placeholder, space::S6, space::S2, t.text_faint))),
+                            .child(editor),
                     )
                     .child(button("more", "+", more, n.is_none() || more > at))
                     .into_any_element()
@@ -416,20 +415,9 @@ impl SettingsView {
                     _ => String::new(),
                 };
                 let editor = self.input(ns, f.key, &set.clone().unwrap_or(Value::Null), window, cx);
+                editor.update(cx, |e, cx| e.set_placeholder(placeholder, cx));
                 let focused = editor.read(cx).focus_handle().is_focused(window);
-                let empty = editor.read(cx).text(cx).is_empty();
-                div()
-                    .w(px(CONTROL_W))
-                    .relative()
-                    .px(px(space::S10))
-                    .py(px(space::S4))
-                    .rounded(px(t.style.row_radius))
-                    .bg(t.card)
-                    .border(px(t.style.border_width))
-                    .border_color(if focused { t.accent_fill_strong } else { t.hairline })
-                    .child(editor)
-                    .when(empty, |d| d.child(placeholder_text(placeholder, space::S10, space::S4, t.text_faint)))
-                    .into_any_element()
+                field_box(&t, focused).w(px(CONTROL_W)).child(editor).into_any_element()
             }
         };
 
@@ -485,20 +473,6 @@ impl SettingsView {
                 None => d.into_any_element(),
             })
     }
-}
-
-/// What an empty field shows, over it, inset as its text is (`x`, `y`).
-fn placeholder_text(text: String, x: f32, y: f32, color: gpui::Hsla) -> gpui::Div {
-    div()
-        .absolute()
-        .left(px(x))
-        .right(px(x))
-        .top(px(y))
-        .bottom(px(y))
-        .flex()
-        .items_center()
-        .text_color(color)
-        .child(div().truncate().child(text))
 }
 
 /// The field `ns.key` as registered.

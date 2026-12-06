@@ -23,8 +23,8 @@ use yaat_core::projects::{
 };
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, icon_button, line, Surfaces, list_row, list_row_base},
-    theme::{fonts, metrics, space},
+    components::{ScrollArea, icon_button, line, Surfaces, list_row, list_row_base, field_box},
+    theme::{fonts, space},
 };
 
 use crate::{
@@ -306,7 +306,7 @@ impl EventEmitter<ProjectsEvent> for ProjectsView {}
 
 impl ProjectsView {
     pub fn new(current: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| Editor::new_field(theme, cx));
+        let field = cx.new(|cx| Editor::new_field(theme, cx).with_placeholder("Search projects…"));
         let subscriptions = vec![
             cx.observe(&field, |this, _, cx| this.refilter(cx)),
             cx.subscribe(&field, |this, field, event, cx| match event {
@@ -674,25 +674,8 @@ impl Render for ProjectsView {
         let t = *cx.global::<Theme>();
         self.scroll.tick(window, cx);
         let rows: Vec<_> = (0..self.rows.len()).map(|ix| self.render_row(ix, &t, cx)).collect();
-        let field = div()
-            .flex_1()
-            .min_w_0()
-            .relative()
-            .px(px(metrics::GAP - t.style.row_inset))
-            .py(px(space::S6))
-            .rounded(px(t.style.row_radius))
-            .bg(t.card)
-            .child(self.field.clone())
-            .when(self.query.is_empty(), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(metrics::GAP - t.style.row_inset))
-                        .top(px(space::S6))
-                        .text_color(t.text_faint)
-                        .child("Search projects…"),
-                )
-            });
+        let focused = self.field.read(cx).focus_handle().is_focused(window);
+        let field = field_box(&t, focused).flex_1().min_w_0().child(self.field.clone());
         let top = div()
             .flex_none()
             .flex()

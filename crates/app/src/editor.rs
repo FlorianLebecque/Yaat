@@ -34,7 +34,7 @@ use yaat_core::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, button, Surfaces},
+    components::{ButtonKind, ButtonSize, Surfaces, button, line},
     motion::{self, Enter, Glide},
     scroll::SmoothScroll,
     scrollbar::{BarMark, ScrollBar},
@@ -642,9 +642,14 @@ impl Editor {
         self
     }
 
+    /// What it shows while empty. Owners may call it every frame: it redraws
+    /// only on a change.
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.placeholder = text.into();
-        cx.notify();
+        let text = text.into();
+        if text != self.placeholder {
+            self.placeholder = text;
+            cx.notify();
+        }
     }
 
     pub fn buffer(&self) -> &Entity<FileBuffer> {
@@ -1946,7 +1951,8 @@ impl Render for Editor {
             self.set_rows(rows, cx);
         }
         let line_h = self.line_h;
-        let empty_prompt = self.mode == Mode::Prompt && self.lines.iter().all(|l| l.is_empty());
+        // An empty prompt or field shows what it is for.
+        let empty_prompt = self.mode != Mode::File && self.lines.iter().all(|l| l.is_empty());
         let unreadable: Option<SharedString> = self.unreadable(cx).map(|why| format!("{why} It is not shown, and Yaat will not save over it.").into());
         // The scroll bars' drags and clicks, before the glides move.
         if self.vbar.apply(&mut self.scroll) | self.hbar.apply(&mut self.hscroll) {
@@ -2472,12 +2478,13 @@ impl Render for Editor {
                             div()
                                 .absolute()
                                 .left(px(0.))
+                                .right(px(0.))
                                 .top(px(pad))
                                 .h(px(line_h))
                                 .flex()
                                 .items_center()
                                 .text_color(t.text_faint)
-                                .child(self.placeholder.clone())
+                                .child(line(self.placeholder.clone()))
                                 .with_animation(
                                     "prompt-placeholder",
                                     gpui::Animation::new(motion::TEXT_IN.mul_f32(self.motion_scale.max(0.01))).with_easing(motion::standard()),
