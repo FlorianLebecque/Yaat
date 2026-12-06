@@ -114,6 +114,8 @@ pub struct EditorSettings {
     pub guides: Guides,
     /// The file's outline down the right edge of a file tab.
     pub minimap: bool,
+    /// Ctrl S formats the file with its language server first.
+    pub format_on_save: bool,
 }
 
 /// Which blocks `editor.guides` draws a guide down.
@@ -145,7 +147,7 @@ pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true }
+        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true, format_on_save: false }
     }
 }
 
@@ -196,6 +198,12 @@ impl yaat_core::settings::Settings for EditorSettings {
                 key: "minimap",
                 title: "Minimap",
                 help: "The file's outline down the right edge of a file tab, the part on screen as a band; click or drag it to scroll.",
+                kind: Kind::Toggle,
+            },
+            Field {
+                key: "format_on_save",
+                title: "Format on save",
+                help: "Saving formats the file first, as its language server would (Format Document, Ctrl Shift I).",
                 kind: Kind::Toggle,
             },
         ]
@@ -282,7 +290,11 @@ impl Module for EditorModule {
         edit_command(r, "edit.undo", "Undo", "ctrl-z", |e, _, cx| e.undo(false, cx));
         edit_command(r, "edit.redo", "Redo", "ctrl-shift-z", |e, _, cx| e.undo(true, cx));
         edit_command(r, "edit.redo_alt", "Redo", "ctrl-y", |e, _, cx| e.undo(true, cx));
-        edit_command(r, "file.save", "Save", "ctrl-s", |e, _, cx| e.save(cx));
+        edit_command(r, "file.save", "Save", "ctrl-s", |e, _, cx| {
+            let settings: EditorSettings = registry::settings(cx, e.language);
+            if settings.format_on_save { e.format(true, cx) } else { e.save(cx) }
+        });
+        edit_command(r, "edit.format", "Format Document", "ctrl-shift-i", |e, _, cx| e.format(false, cx));
         // From the keyboard in a file, or a click on the caret's position in the status bar.
         r.command("edit.go_to_line", "Go to Line", |_, window, cx| {
             let editor = focused(window, cx).filter(|e| e.read(cx).mode == Mode::File).or_else(|| active(cx));
@@ -1037,6 +1049,51 @@ impl Editor {
             }
             cx.notify();
         });
+    }
+
+    /// Formats the file as its language server would, as one undo step,
+    /// then saves when `save`. No server, or one that cannot format: just
+    /// the save. Typing before the answer comes drops it.
+    pub fn format(&mut self, save: bool, cx: &mut Context<Self>) {
+        let path = self.buffer.read(cx).path.clone();
+        let client = Lsp::global(cx).and_then(|lsp| lsp.read(cx).client(&path));
+        let (Some(client), Mode::File, None) = (client, self.mode, self.unreadable(cx)) else {
+            if save {
+                self.save(cx);
+            }
+            return;
+        };
+        let b = &self.buffer.read(cx).buffer;
+        let (text, version) = (b.text(), b.version());
+        let spaces = !text.lines().any(|l| l.starts_with('\t'));
+        cx.spawn(async move |this, cx| {
+            let edits = client.formatting(&path, 4, spaces).await;
+            this.update(cx, |e, cx| {
+                match edits {
+                    Ok(edits) if !edits.is_empty() && e.buffer.read(cx).buffer.version() == version => {
+                        let formatted = yaat_lsp::apply_edits(&text, &edits, client.encoding());
+                        // The smallest change, so carets and review hunks stay put.
+                        let changes = yaat_core::buffer::diff_changes(&text, &formatted);
+                        let buffer = e.buffer.clone();
+                        buffer.update(cx, |f, cx| {
+                            if let Err(err) = f.buffer.edit(Author::User, changes) {
+                                eprintln!("scroll: format failed: {err}");
+                            }
+                            cx.notify();
+                        });
+                        e.edit.sync(&e.buffer.read(cx).buffer);
+                    }
+                    Ok(_) => {}
+                    Err(err) => eprintln!("scroll: cannot format {}: {err:#}", path.display()),
+                }
+                if save {
+                    e.save(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Enter: a new line indented like the current one.

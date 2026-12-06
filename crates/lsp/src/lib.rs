@@ -74,6 +74,13 @@ pub struct Location {
     pub range: Range,
 }
 
+/// A change a server asks for: `range` becomes `new_text`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextEdit {
+    pub range: Range,
+    pub new_text: String,
+}
+
 type Pending = Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>>;
 
 /// One running language server.
@@ -146,6 +153,7 @@ impl Client {
                             "publishDiagnostics": {},
                             "hover": { "contentFormat": ["markdown", "plaintext"] },
                             "definition": { "linkSupport": true },
+                            "formatting": {},
                         },
                     },
                 }),
@@ -211,6 +219,18 @@ impl Client {
         let result =
             self.request("textDocument/definition", position_params(path, at)).recv().await?.map_err(|e| anyhow!(e))?;
         Ok(locations(&result))
+    }
+
+    /// How the server would format the whole file, indenting by
+    /// `tab_size` spaces (or tabs). Ranges are against the text it was last sent.
+    pub async fn formatting(&self, path: &Path, tab_size: u32, insert_spaces: bool) -> anyhow::Result<Vec<TextEdit>> {
+        let params = json!({
+            "textDocument": { "uri": path_to_uri(path) },
+            "options": { "tabSize": tab_size, "insertSpaces": insert_spaces },
+        });
+        let result = self.request("textDocument/formatting", params).recv().await?.map_err(|e| anyhow!(e))?;
+        let edit = |v: &Value| Some(TextEdit { range: range(&v["range"])?, new_text: v["newText"].as_str()?.to_string() });
+        Ok(result.as_array().map(|all| all.iter().filter_map(edit).collect()).unwrap_or_default())
     }
 
     fn send(&self, message: &Value) {
@@ -353,6 +373,25 @@ fn hover_markdown(v: &Value) -> Option<String> {
     }
 }
 
+/// `text` with `edits` made (they do not overlap, as LSP requires).
+pub fn apply_edits(text: &str, edits: &[TextEdit], encoding: Encoding) -> String {
+    let mut spans: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|e| (to_offset(text, e.range.start, encoding), to_offset(text, e.range.end, encoding), e.new_text.as_str()))
+        .collect();
+    spans.sort_by_key(|&(start, end, _)| (start, end));
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end, new) in spans {
+        let start = start.max(at);
+        out.push_str(&text[at..start]);
+        out.push_str(new);
+        at = end.max(start);
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 /// `file://` and the path, with what URIs cannot hold percent-encoded.
 pub fn path_to_uri(path: &Path) -> String {
     let mut out = String::from("file://");
@@ -422,6 +461,16 @@ pub fn to_offset(text: &str, at: Position, encoding: Encoding) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_apply_together() {
+        let at = |line, character| Position { line, character };
+        let edit = |s, e, t: &str| TextEdit { range: Range { start: s, end: e }, new_text: t.into() };
+        let text = "fn a(){\nlet x=1;\n}\n";
+        // Given out of order, against the original text.
+        let edits = [edit(at(1, 0), at(1, 0), "    "), edit(at(0, 6), at(0, 6), " "), edit(at(1, 5), at(1, 6), " = ")];
+        assert_eq!(apply_edits(text, &edits, Encoding::Utf16), "fn a() {\n    let x = 1;\n}\n");
+    }
 
     #[test]
     fn frames_are_read_one_by_one() {
