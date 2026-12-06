@@ -225,13 +225,15 @@ impl IssueCard {
 
 /// Lines of the body the card shows.
 const CARD_LINES: usize = 8;
+/// The issue card's width.
+const CARD_W: f32 = 420.;
 
 impl Render for IssueCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<Theme>();
         let fetched = issue(self.number, cx);
         let card = div()
-            .w(px(420.))
+            .w(px(CARD_W))
             .p(px(space::S10))
             .flex()
             .flex_col()
