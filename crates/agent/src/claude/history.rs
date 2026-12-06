@@ -58,6 +58,37 @@ fn prompt(m: &Value) -> Option<String> {
     (!text.is_empty() && !text.starts_with('<')).then(|| text.to_string())
 }
 
+/// The folder a session file says it last worked in: every line records
+/// the session's `cwd`, which follows it into a worktree and back. Read
+/// from the file's end; a window of only one long line tries a wider one.
+fn last_cwd(path: &Path) -> Option<PathBuf> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    for window in [64 * 1024, 1024 * 1024] {
+        let from = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail).ok()?;
+        let tail = String::from_utf8_lossy(&tail);
+        // The window's first line may be cut, unless it starts the file.
+        let whole = tail.lines().skip(usize::from(from > 0));
+        let cwd = whole.collect::<Vec<_>>().into_iter().rev().find_map(|l| {
+            let m: Value = serde_json::from_str(l).ok()?;
+            (m["isSidechain"] != true).then(|| m["cwd"].as_str().map(PathBuf::from)).flatten()
+        });
+        if cwd.is_some() || from == 0 {
+            return cwd;
+        }
+    }
+    None
+}
+
+/// Where session `id` of the project at `cwd` last worked.
+pub fn session_cwd(cwd: &Path, id: &str) -> Option<PathBuf> {
+    last_cwd(&dir(cwd)?.join(format!("{id}.jsonl")))
+}
+
 /// The project's sessions with at least one prompt, newest first.
 pub fn sessions(cwd: &Path) -> Vec<StoredSession> {
     let Some(entries) = dir(cwd).and_then(|d| std::fs::read_dir(d).ok()) else { return Vec::new() };
@@ -73,6 +104,7 @@ pub fn sessions(cwd: &Path) -> Vec<StoredSession> {
                 id: path.file_stem()?.to_string_lossy().into_owned(),
                 title,
                 modified: e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH),
+                cwd: last_cwd(&path),
             })
         })
         .collect();
@@ -120,5 +152,19 @@ mod tests {
         assert!(prompt(&json!({"type":"user","message":{"content":"<command-name>/clear</command-name>"}})).is_none());
         assert!(prompt(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}})).is_none());
         assert!(prompt(&json!({"type":"assistant","message":{"content":"x"}})).is_none());
+    }
+
+    #[test]
+    fn last_cwd_follows_the_session_past_a_long_line() {
+        let path = std::env::temp_dir().join(format!("yaat-cwd-{}.jsonl", std::process::id()));
+        let line = |cwd: &str, side: bool| json!({"type":"user","cwd":cwd,"isSidechain":side}).to_string();
+        // The worktree it moved to, then a line longer than the first window, then a subagent's.
+        let long = json!({"type":"user","cwd":"/p/.claude/worktrees/x","pad":"z".repeat(100_000)}).to_string();
+        let text = [line("/p", false), line("/p/.claude/worktrees/x", false), long, line("/elsewhere", true)].join("\n");
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(last_cwd(&path), Some(PathBuf::from("/p/.claude/worktrees/x")));
+        std::fs::write(&path, line("/p", false)).unwrap();
+        assert_eq!(last_cwd(&path), Some(PathBuf::from("/p")));
+        std::fs::remove_file(&path).ok();
     }
 }

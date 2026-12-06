@@ -1,9 +1,11 @@
 //! The Agents tab: the open agent sessions, then the project's past ones,
 //! Claude Code's and OpenCode's, newest first. A past one reopens in a new
-//! agent tab.
+//! agent tab. A session working in another worktree than the project's
+//! own shows that worktree's name.
 
 use std::{
-    path::PathBuf,
+    collections::HashMap,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -11,11 +13,15 @@ use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, 
 use yaat_agent::{StoredSession, acp, claude::history};
 use yaat_ui::{
     Theme,
-    components::{PLUS_ICON, ScrollArea, icon_button, list_row, section_header},
+    components::{ChipTone, PLUS_ICON, ScrollArea, chip, icon_button, line, list_row, section_header, tip},
     theme::{fonts, metrics, space},
 };
 
-use crate::{agent_view::Backend, layout::TabId};
+use crate::{agent_view::Backend, git::Git, layout::TabId};
+
+/// How often the open agents' folders are read again: an agent can move
+/// to a worktree in the middle of a turn.
+const CWD_EVERY: Duration = Duration::from_secs(3);
 
 /// An agent tab, as the workspace sees it.
 #[derive(Clone, PartialEq)]
@@ -36,6 +42,8 @@ pub struct SessionsView {
     open: Vec<OpenAgent>,
     /// Keyed as saved (`agent_view::Backend::key`).
     stored: Vec<StoredSession>,
+    /// Where each open agent works now, by session key.
+    cwds: HashMap<String, PathBuf>,
     scroll: ScrollArea,
     theme: Theme,
 }
@@ -44,8 +52,16 @@ impl EventEmitter<SessionsEvent> for SessionsView {}
 
 impl SessionsView {
     pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
-        let mut view = Self { root, open: Vec::new(), stored: Vec::new(), scroll: ScrollArea::new(theme.style.row_h), theme };
+        let mut view = Self {
+            root,
+            open: Vec::new(),
+            stored: Vec::new(),
+            cwds: HashMap::new(),
+            scroll: ScrollArea::new(theme.style.row_h),
+            theme,
+        };
         view.reload(cx);
+        view.watch_cwds(cx);
         view
     }
 
@@ -81,12 +97,105 @@ impl SessionsView {
         .detach();
     }
 
-    fn row(&self, id: ElementId, title: SharedString, detail: SharedString) -> gpui::Stateful<gpui::Div> {
+    /// Reads the open Claude agents' folders every `CWD_EVERY`, off the UI
+    /// thread, for as long as the view lives.
+    fn watch_cwds(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok((root, ids)) = this.update(cx, |this, _| {
+                    let ids: Vec<String> = this
+                        .open
+                        .iter()
+                        .filter_map(|a| a.session.clone())
+                        .filter(|k| Backend::from_key(k).0 == Backend::Claude)
+                        .collect();
+                    (this.root.clone(), ids)
+                }) else {
+                    return;
+                };
+                let cwds = cx
+                    .background_spawn(async move {
+                        ids.into_iter().filter_map(|id| Some((id.clone(), history::session_cwd(&root, &id)?))).collect()
+                    })
+                    .await;
+                let Ok(()) = this.update(cx, |this, cx| {
+                    if this.cwds != cwds {
+                        this.cwds = cwds;
+                        cx.notify();
+                    }
+                }) else {
+                    return;
+                };
+                cx.background_executor().timer(CWD_EVERY).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Where session `key` works, when it is not the project's own folder:
+    /// the worktree's name, its branch and folder for the tooltip, and
+    /// whether that worktree is gone.
+    fn worktree(&self, key: &str, cx: &gpui::App) -> Option<(String, String, bool)> {
+        let cwd = self.cwds.get(key).or_else(|| self.stored.iter().find(|s| s.id == key)?.cwd.as_ref())?;
+        let git = Git::global(cx);
+        let trees = git.as_ref().map(|g| g.read(cx).repos.iter().flat_map(|r| r.worktrees.clone()).collect::<Vec<_>>());
+        worktree_of(cwd, &self.root, &trees.unwrap_or_default())
+    }
+
+    fn row(
+        &self,
+        id: ElementId,
+        title: SharedString,
+        worktree: Option<(String, String, bool)>,
+        detail: SharedString,
+    ) -> gpui::Stateful<gpui::Div> {
         let t = self.theme;
-        list_row(&t, id, 0., false)
+        list_row(&t, id.clone(), 0., false)
             .gap(px(space::S8))
             .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(title))
+            .children(worktree.map(|(name, about, gone)| {
+                div()
+                    .id(ElementId::Name(format!("{id}-worktree").into()))
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .max_w(px(WORKTREE_MAX_W))
+                    .tooltip(tip(about))
+                    .child(
+                        chip(&t, if gone { ChipTone::Neutral } else { ChipTone::Accent })
+                            .text_size(px(fonts::CAPTION))
+                            .when(gone, |d| d.text_color(t.text_faint))
+                            .child(line(SharedString::from(name))),
+                    )
+            }))
             .child(div().flex_none().text_color(t.text_faint).child(detail))
+    }
+}
+
+/// A worktree chip's widest: the title keeps most of the row.
+const WORKTREE_MAX_W: f32 = 140.;
+
+/// The worktree `cwd` is in, unless it is the project's own folder (or one
+/// below it outside any worktree): its name (the folder's, as
+/// `.claude/worktrees/<name>`), a tooltip with its branch and folder, and
+/// whether it is gone (no longer among `trees`, yet under the project's
+/// `.claude/worktrees`).
+fn worktree_of(cwd: &Path, root: &Path, trees: &[yaat_core::git::Worktree]) -> Option<(String, String, bool)> {
+    let tree = trees.iter().filter(|w| cwd.starts_with(&w.path)).max_by_key(|w| w.path.components().count());
+    match tree {
+        // The project's own checkout, or a folder in it, unless that is a
+        // removed worktree's folder (inside the checkout, but no checkout of its own).
+        Some(w) if root.starts_with(&w.path) && !cwd.starts_with(root.join(".claude").join("worktrees")) => None,
+        Some(w) if !root.starts_with(&w.path) => {
+            let name = w.path.file_name()?.to_string_lossy().into_owned();
+            let branch = w.branch.clone().unwrap_or_else(|| "detached".into());
+            Some((name, format!("Working in {} on {branch}", w.path.display()), false))
+        }
+        _ => {
+            let gone = root.join(".claude").join("worktrees");
+            let name = cwd.strip_prefix(&gone).ok()?.components().next()?.as_os_str().to_string_lossy().into_owned();
+            let about = format!("Worked in {}, since removed", gone.join(&name).display());
+            Some((name, about, true))
+        }
     }
 }
 
@@ -107,7 +216,8 @@ impl Render for SessionsView {
         self.scroll.tick(window, cx);
         let open = self.open.iter().map(|a| {
             let tab = a.tab;
-            self.row(ElementId::NamedInteger("open-agent".into(), tab), a.title.clone(), "open".into())
+            let worktree = a.session.as_deref().and_then(|k| self.worktree(k, cx));
+            self.row(ElementId::NamedInteger("open-agent".into(), tab), a.title.clone(), worktree, "open".into())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SessionsEvent::Focus(tab))))
         });
         let past = self.stored.iter().filter(|s| !self.open.iter().any(|a| a.session.as_ref() == Some(&s.id)));
@@ -118,7 +228,8 @@ impl Render for SessionsView {
                 Backend::Claude => ago(s.modified),
                 b => format!("{} · {}", b.name(), ago(s.modified)),
             };
-            self.row(ElementId::Name(format!("stored-{id}").into()), title.into(), detail.into())
+            let worktree = self.worktree(&id, cx);
+            self.row(ElementId::Name(format!("stored-{id}").into()), title.into(), worktree, detail.into())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SessionsEvent::Reopen(id.clone()))))
         });
         let past: Vec<_> = past.collect();
@@ -162,5 +273,24 @@ mod tests {
         assert_eq!(ago(now - Duration::from_secs(300)), "5m");
         assert_eq!(ago(now - Duration::from_secs(7200)), "2h");
         assert_eq!(ago(now - Duration::from_secs(3 * 86400)), "3d");
+    }
+
+    #[test]
+    fn worktree_names_only_other_checkouts() {
+        let root = Path::new("/p");
+        let tree = |path: &str, branch: &str, main: bool| yaat_core::git::Worktree {
+            path: path.into(),
+            branch: Some(branch.into()),
+            main,
+        };
+        let trees = [tree("/p", "main", true), tree("/p/.claude/worktrees/scm", "feat/scm", false)];
+        // The project itself, or a folder in it: nothing to say.
+        assert_eq!(worktree_of(Path::new("/p"), root, &trees), None);
+        assert_eq!(worktree_of(Path::new("/p/crates/app"), root, &trees), None);
+        let (name, about, gone) = worktree_of(Path::new("/p/.claude/worktrees/scm/crates"), root, &trees).unwrap();
+        assert_eq!((name.as_str(), gone), ("scm", false));
+        assert!(about.contains("feat/scm"));
+        // Removed since: still named, marked gone.
+        assert_eq!(worktree_of(Path::new("/p/.claude/worktrees/old"), root, &trees).map(|w| (w.0, w.2)), Some(("old".into(), true)));
     }
 }

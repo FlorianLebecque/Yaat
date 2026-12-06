@@ -50,7 +50,7 @@ fn sessions(rows: &str) -> Vec<StoredSession> {
             let id = s["id"].as_str()?.to_string();
             let title = s["first"].as_str().or(s["title"].as_str()).unwrap_or_default().to_string();
             let modified = SystemTime::UNIX_EPOCH + Duration::from_millis(s["updated"].as_u64().unwrap_or(0));
-            Some(StoredSession { id, title, modified })
+            Some(StoredSession { id, title, modified, cwd: None })
         })
         .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.modified));

@@ -33,6 +33,8 @@ pub struct StoredSession {
     /// The first prompt.
     pub title: String,
     pub modified: std::time::SystemTime,
+    /// The folder it last worked in (a worktree it moved to), when known.
+    pub cwd: Option<std::path::PathBuf>,
 }
 
 /// One running agent session, whatever the backend.
