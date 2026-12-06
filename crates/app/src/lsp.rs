@@ -9,11 +9,14 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, AppContext, Context, Entity, Global, div, prelude::*, px};
+use gpui::{App, AppContext, Context, Entity, Global, SharedString, div, prelude::*, px};
 use serde::{Deserialize, Serialize};
 use yaat_core::syntax::Language;
 use yaat_lsp::{Client, Diagnostic, ServerEvent, servers};
-use yaat_ui::theme::{metrics, space};
+use yaat_ui::{
+    components::tip,
+    theme::{metrics, space},
+};
 
 use crate::registry::{self, Module, Registry, StatusSide};
 
@@ -80,19 +83,24 @@ impl Module for LspModule {
                     .flex()
                     .items_center()
                     .gap(px(space::S10))
-                    .children(states.into_iter().map(|(name, state)| {
+                    .children(states.into_iter().map(|(name, state, why)| {
                         // Starting: faint; ready: like the text around; not running: red.
                         let color = match state {
                             ServerState::Starting => t.text_faint,
                             ServerState::Ready => t.text_muted,
                             ServerState::Failed => t.ansi[1],
                         };
-                        div()
+                        let item = div()
+                            .id(SharedString::from(name.clone()))
                             .flex()
                             .items_center()
                             .gap(px(space::S4))
                             .child(div().size(px(metrics::DOT)).rounded_full().bg(color))
-                            .child(name)
+                            .child(name);
+                        match why {
+                            Some(why) => item.tooltip(tip(why)),
+                            None => item,
+                        }
                     }))
                     .into_any_element(),
             )
@@ -113,8 +121,8 @@ enum Server {
     /// Started, still in its handshake: files opened meanwhile wait.
     Starting(Vec<PathBuf>),
     Ready(Arc<Client>),
-    /// Not found, or stopped: not tried again until the project reopens.
-    Failed,
+    /// Not found, or stopped (why): not tried again until the project reopens.
+    Failed(String),
 }
 
 /// A file a server was told about.
@@ -146,18 +154,18 @@ impl Lsp {
         lsp
     }
 
-    /// Each server started, by program name, and how it is doing.
-    pub fn states(&self) -> Vec<(String, ServerState)> {
-        let mut out: Vec<(String, ServerState)> = self
+    /// Each server started, by program name, how it is doing, and why it failed.
+    pub fn states(&self) -> Vec<(String, ServerState, Option<String>)> {
+        let mut out: Vec<(String, ServerState, Option<String>)> = self
             .servers
             .iter()
             .map(|(key, server)| {
-                let state = match server {
-                    Server::Starting(_) => ServerState::Starting,
-                    Server::Ready(_) => ServerState::Ready,
-                    Server::Failed => ServerState::Failed,
+                let (state, why) = match server {
+                    Server::Starting(_) => (ServerState::Starting, None),
+                    Server::Ready(_) => (ServerState::Ready, None),
+                    Server::Failed(why) => (ServerState::Failed, Some(why.clone())),
                 };
-                (key.clone(), state)
+                (key.clone(), state, why)
             })
             .collect();
         out.sort();
@@ -213,7 +221,7 @@ impl Lsp {
         match self.servers.get_mut(&key) {
             Some(Server::Ready(client)) => client.did_open(path, doc.language_id, version as i64, &doc.text),
             Some(Server::Starting(waiting)) => waiting.push(path.to_path_buf()),
-            Some(Server::Failed) => {}
+            Some(Server::Failed(_)) => {}
             None => {
                 self.servers.insert(key.clone(), Server::Starting(vec![path.to_path_buf()]));
                 self.start(key, server.command, cx);
@@ -250,8 +258,9 @@ impl Lsp {
         let (client, events) = match Client::spawn(&command, &self.root) {
             Ok(started) => started,
             Err(e) => {
-                eprintln!("yaat: language server {}: {e:#}", command.join(" "));
-                self.servers.insert(key, Server::Failed);
+                let why = format!("{}: {e:#}. Install it, or set lsp.servers in settings.", command.join(" "));
+                eprintln!("yaat: language server {why}");
+                self.servers.insert(key, Server::Failed(why));
                 return;
             }
         };
@@ -266,7 +275,8 @@ impl Lsp {
                 };
                 if let Err(e) = ready {
                     eprintln!("yaat: language server {k}: {e:#}");
-                    lsp.servers.insert(k, Server::Failed);
+                    let why = format!("{k}: {e:#}");
+                    lsp.servers.insert(k, Server::Failed(why));
                     return;
                 }
                 for path in waiting {
@@ -288,7 +298,7 @@ impl Lsp {
                         }
                         ServerEvent::Exited => {
                             eprintln!("yaat: language server {key} stopped");
-                            lsp.servers.insert(key.clone(), Server::Failed);
+                            lsp.servers.insert(key.clone(), Server::Failed(format!("{key} stopped. Click to restart.")));
                             cx.notify();
                         }
                     })

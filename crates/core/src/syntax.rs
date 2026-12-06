@@ -137,6 +137,16 @@ impl Language {
         }
     }
 
+    /// What starts a line comment (Ctrl /). None where only block comments exist.
+    pub fn line_comment(self) -> Option<&'static str> {
+        match self {
+            Self::Rust | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Go | Self::CSharp | Self::Php => Some("//"),
+            Self::Python | Self::Bash | Self::Toml | Self::Yaml | Self::Cmake => Some("#"),
+            Self::Sql => Some("--"),
+            Self::Json | Self::Xml | Self::Html | Self::Css => None,
+        }
+    }
+
     pub fn for_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
         Some(match ext {

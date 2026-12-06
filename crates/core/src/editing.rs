@@ -446,10 +446,98 @@ impl EditState {
         Ok(id)
     }
 
+    /// Whether a selection spans more than one line (Tab then indents).
+    pub fn spans_lines(&self, buffer: &Buffer) -> bool {
+        self.selections.iter().any(|s| buffer.line_of(s.range().start) != buffer.line_of(s.range().end))
+    }
+
+    /// Tab on a selection: `unit` before every selected line but blank ones.
+    pub fn indent(&mut self, buffer: &mut Buffer, author: Author, unit: &str) -> Result<Option<TxId>, EditError> {
+        self.edit_lines(buffer, author, |b, lines| {
+            lines.iter().filter(|&&l| !line_text(b, l).trim().is_empty()).map(|&l| Change::insert(b.line_start(l), unit)).collect()
+        })
+    }
+
+    /// Shift Tab: one level less on every selected line (a tab, or up to
+    /// `width` spaces).
+    pub fn outdent(&mut self, buffer: &mut Buffer, author: Author, width: usize) -> Result<Option<TxId>, EditError> {
+        self.edit_lines(buffer, author, |b, lines| {
+            lines
+                .iter()
+                .filter_map(|&l| {
+                    let text = line_text(b, l);
+                    let n = if text.starts_with('\t') { 1 } else { text.bytes().take(width).take_while(|c| *c == b' ').count() };
+                    let start = b.line_start(l);
+                    (n > 0).then(|| Change::delete(start..start + n))
+                })
+                .collect()
+        })
+    }
+
+    /// Ctrl /: comments the selected lines out with `prefix` (at their least
+    /// indentation), or back in when every non-blank one already is.
+    pub fn toggle_comment(&mut self, buffer: &mut Buffer, author: Author, prefix: &str) -> Result<Option<TxId>, EditError> {
+        self.edit_lines(buffer, author, |b, lines| {
+            let code: Vec<(usize, String)> =
+                lines.iter().map(|&l| (l, line_text(b, l))).filter(|(_, t)| !t.trim().is_empty()).collect();
+            let lead = |t: &str| t.len() - t.trim_start().len();
+            if code.iter().all(|(_, t)| t.trim_start().starts_with(prefix)) {
+                return code
+                    .iter()
+                    .map(|(l, t)| {
+                        let at = b.line_start(*l) + lead(t);
+                        let space = t[lead(t) + prefix.len()..].starts_with(' ') as usize;
+                        Change::delete(at..at + prefix.len() + space)
+                    })
+                    .collect();
+            }
+            let column = code.iter().map(|(_, t)| lead(t)).min().unwrap_or(0);
+            code.iter().map(|(l, _)| Change::insert(b.line_start(*l) + column, format!("{prefix} "))).collect()
+        })
+    }
+
+    /// One undo step of `changes(buffer, lines)` over the lines the
+    /// selections cover (a selection ending at a line's start leaves that
+    /// line out); the selections follow the text.
+    fn edit_lines(
+        &mut self,
+        buffer: &mut Buffer,
+        author: Author,
+        changes: impl FnOnce(&Buffer, &[usize]) -> Vec<Change>,
+    ) -> Result<Option<TxId>, EditError> {
+        self.sync(buffer);
+        self.run = None;
+        let mut lines: Vec<usize> = Vec::new();
+        for s in &self.selections {
+            let r = s.range();
+            let first = buffer.line_of(r.start);
+            let mut last = buffer.line_of(r.end);
+            if last > first && buffer.line_start(last) == r.end {
+                last -= 1;
+            }
+            lines.extend(first..=last);
+        }
+        lines.dedup();
+        let changes = changes(buffer, &lines);
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let group = buffer.new_group();
+        let id = buffer.edit_in_group(author, changes, group)?;
+        self.sync(buffer);
+        self.run = None;
+        Ok(Some(id))
+    }
+
     /// The selected text of every selection, joined by newlines (for copy).
     pub fn selected_text(&self, buffer: &Buffer) -> String {
         self.selections.iter().filter(|s| !s.is_empty()).map(|s| buffer.slice(s.range())).collect::<Vec<_>>().join("\n")
     }
+}
+
+/// Line `line` without its line break.
+fn line_text(b: &Buffer, line: usize) -> String {
+    b.slice(b.line_start(line)..b.line_end(line))
 }
 
 /// Where `motion` takes the head of `s`, and the goal column to keep. A head
@@ -824,5 +912,26 @@ mod tests {
         st.motion(&b, Motion::Left, false);
         assert_eq!(st.selections().len(), 1);
         assert_eq!(show(&b, &st), "|abc");
+    }
+
+    #[test]
+    fn indent_outdent_and_comment_lines() {
+        let (mut b, mut st) = parse("[a\n\n  b\n]c");
+        st.indent(&mut b, Author::User, "    ").unwrap();
+        assert_eq!(b.text(), "    a\n\n      b\nc");
+        st.outdent(&mut b, Author::User, 4).unwrap();
+        st.outdent(&mut b, Author::User, 4).unwrap();
+        assert_eq!(b.text(), "a\n\nb\nc");
+        st.undo(&mut b, &Author::User).unwrap();
+        assert_eq!(b.text(), "a\n\n  b\nc");
+
+        let (mut b, mut st) = parse("  a|\n    b\n");
+        st.toggle_comment(&mut b, Author::User, "//").unwrap();
+        assert_eq!(show(&b, &st), "  // a|\n    b\n");
+        let (mut b, mut st) = parse("  [a\n    b]\n");
+        st.toggle_comment(&mut b, Author::User, "//").unwrap();
+        assert_eq!(b.text(), "  // a\n  //   b\n");
+        st.toggle_comment(&mut b, Author::User, "//").unwrap();
+        assert_eq!(b.text(), "  a\n    b\n");
     }
 }

@@ -261,12 +261,8 @@ impl Module for EditorModule {
         edit_command(r, "edit.newline_always", "New Line", "shift-enter", |e, _, cx| e.newline(cx));
         edit_command(r, "edit.cancel", "Cancel", "escape", |e, _, cx| e.escape(cx));
         edit_command(r, "edit.tab", "Indent", "tab", |e, window, cx| e.tab(window, cx));
-        // Shift Tab: back to the previous field (files and prompts take no outdent yet).
-        edit_command(r, "edit.tab_back", "Previous Field", "shift-tab", |e, window, cx| {
-            if e.mode == Mode::Field {
-                window.focus_prev(cx);
-            }
-        });
+        edit_command(r, "edit.tab_back", "Outdent", "shift-tab", |e, window, cx| e.tab_back(window, cx));
+        edit_command(r, "edit.toggle_comment", "Toggle Line Comment", "ctrl-/", |e, _, cx| e.toggle_comment(cx));
         edit_command(r, "edit.copy", "Copy", "ctrl-c", |e, _, cx| e.copy(false, cx));
         edit_command(r, "edit.cut", "Cut", "ctrl-x", |e, _, cx| e.copy(true, cx));
         edit_command(r, "edit.paste", "Paste", "ctrl-v", |e, _, cx| e.paste(cx));
@@ -1067,7 +1063,46 @@ impl Editor {
         let b = &self.buffer.read(cx).buffer;
         let start = b.line_start(b.line_of(self.edit.primary().head));
         let unit = if b.char_at(start) == Some('\t') { "\t" } else { "    " };
+        if self.edit.spans_lines(b) {
+            return self.edit_lines(cx, |e, b| e.indent(b, Author::User, unit));
+        }
         self.insert(unit, cx);
+    }
+
+    /// Shift Tab: the selected lines one level out. In a field, the previous field.
+    pub fn tab_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Field {
+            return window.focus_prev(cx);
+        }
+        self.edit_lines(cx, |e, b| e.outdent(b, Author::User, 4));
+    }
+
+    /// Ctrl /: the selected lines commented out, or back in.
+    pub fn toggle_comment(&mut self, cx: &mut Context<Self>) {
+        let Some(prefix) = Language::for_path(&self.buffer.read(cx).path).and_then(Language::line_comment) else {
+            return;
+        };
+        self.edit_lines(cx, |e, b| e.toggle_comment(b, Author::User, prefix));
+    }
+
+    /// Runs a whole-line edit of the selections as the user.
+    fn edit_lines(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut EditState, &mut yaat_core::buffer::Buffer) -> Result<Option<yaat_core::buffer::TxId>, yaat_core::buffer::EditError>,
+    ) {
+        if self.mode == Mode::Field || self.unreadable(cx).is_some() {
+            return;
+        }
+        let buffer = self.buffer.clone();
+        buffer.update(cx, |f, cx| {
+            if let Err(e) = run(&mut self.edit, &mut f.buffer) {
+                eprintln!("scroll: edit failed: {e}");
+            }
+            cx.notify();
+        });
+        self.reveal_caret(cx);
+        cx.notify();
     }
 
     /// Ctrl G: a field over the file's top right takes a line (or
