@@ -61,6 +61,25 @@ pub fn samples(tune: Tune, voice: usize) -> Vec<f32> {
     out
 }
 
+/// Plays `tune` as agent `voice` at `volume` (0..1), on a thread of its own
+/// so the UI never waits on the sound device. No device: nothing plays.
+// ponytail: opens the device per tune; keep one open on an audio thread if tunes get frequent.
+pub fn play(tune: Tune, voice: usize, volume: f32) {
+    let data: Vec<f32> = samples(tune, voice).into_iter().map(|x| x * volume.clamp(0., 1.)).collect();
+    let length = std::time::Duration::from_secs_f32(data.len() as f32 / SAMPLE_RATE as f32);
+    std::thread::spawn(move || {
+        let mut sink = match rodio::DeviceSinkBuilder::open_default_sink() {
+            Ok(sink) => sink,
+            Err(e) => return eprintln!("agent sound: no audio output: {e}"),
+        };
+        sink.log_on_drop(false);
+        let rate = std::num::NonZero::new(SAMPLE_RATE).unwrap();
+        sink.mixer().add(rodio::buffer::SamplesBuffer::new(std::num::NonZero::<u16>::MIN, rate, data));
+        // The device's buffer plays out after the last sample is handed over.
+        std::thread::sleep(length + std::time::Duration::from_millis(250));
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,5 +105,18 @@ mod tests {
         offsets.dedup();
         assert_eq!(offsets.len(), VOICES.len());
         assert_eq!(voice_offset(VOICES.len()), voice_offset(0));
+    }
+
+    /// Listen: `cargo test -p yaat agent_sounds -- --ignored`.
+    #[test]
+    #[ignore = "plays sound"]
+    fn play_every_tune_for_three_agents() {
+        for voice in 0..3 {
+            for tune in [Tune::Finished, Tune::NeedsYou] {
+                play(tune, voice, 0.8);
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }

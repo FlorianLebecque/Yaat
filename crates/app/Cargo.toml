@@ -24,3 +24,4 @@ encoding_rs = "0.8"
 trash = "5.4.0"
 notify = "9"
 async-channel = "2"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
