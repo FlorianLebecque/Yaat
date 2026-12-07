@@ -879,8 +879,9 @@ impl Workspace {
                                 Tune::NeedsYou => "needs you",
                             };
                             cx.show_system_notification(gpui::SystemNotification {
-                                // A newer word from the same agent replaces the last.
-                                tag: format!("agent-{}-{tab}", this.root.display()).into(),
+                                // A newer word from the same agent replaces the last;
+                            // clicking it brings the tab (`on_notification_click`).
+                                tag: notification_tag(cx.entity_id(), tab).into(),
                                 title: this.tab_title(tab, &TabKind::Agent),
                                 body: format!("The agent {what}, in {project}.").into(),
                                 actions: Vec::new(),
@@ -2823,6 +2824,27 @@ impl Workspace {
                 })
                 .into_any_element(),
         )
+    }
+}
+
+/// An agent notification's tag: the workspace and the tab it brings back.
+fn notification_tag(workspace: gpui::EntityId, tab: TabId) -> String {
+    format!("agent-{}-{tab}", workspace.as_u64())
+}
+
+/// A click on an agent notification: its window comes forward, showing the tab.
+pub fn on_notification_click(response: gpui::SystemNotificationResponse, cx: &mut App) {
+    for handle in cx.windows() {
+        let Some(handle) = handle.downcast::<Workspace>() else { continue };
+        let _ = handle.update(cx, |this, window, cx| {
+            let entity = cx.entity_id();
+            let Some(&tab) = this.layout.tabs.keys().find(|&&tab| response.tag.as_ref() == notification_tag(entity, tab)) else {
+                return;
+            };
+            window.activate_window();
+            this.origin = Origin::User;
+            this.activate_tab(tab, cx);
+        });
     }
 }
 

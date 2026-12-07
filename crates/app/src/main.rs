@@ -89,6 +89,8 @@ fn main() {
             cx,
         );
 
+        cx.on_system_notification_response(workspace::on_notification_click);
+
         let root = std::env::args()
             .nth(1)
             .map(std::path::PathBuf::from)
