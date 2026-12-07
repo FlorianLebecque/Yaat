@@ -35,6 +35,38 @@ fn frequency(semitones: i32) -> f32 {
     440. * 2f32.powf(semitones as f32 / 12.)
 }
 
+/// The voices taken by open agents.
+static TAKEN: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+
+/// An open agent's voice: the lowest one free when it opened, so the agents
+/// on screen keep the pitches they started with; given back when dropped.
+pub struct Voice(usize);
+
+impl Voice {
+    pub fn take() -> Self {
+        let mut taken = TAKEN.lock().unwrap();
+        let ix = taken.iter().position(|t| !t).unwrap_or(taken.len());
+        if ix == taken.len() {
+            taken.push(true);
+        } else {
+            taken[ix] = true;
+        }
+        Voice(ix)
+    }
+
+    pub fn play(&self, tune: Tune, volume: f32) {
+        if volume > 0. {
+            play(tune, self.0, volume);
+        }
+    }
+}
+
+impl Drop for Voice {
+    fn drop(&mut self) {
+        TAKEN.lock().unwrap()[self.0] = false;
+    }
+}
+
 /// The pitch move of agent `voice`, in semitones.
 pub fn voice_offset(voice: usize) -> i32 {
     VOICES[voice % VOICES.len()]
@@ -105,6 +137,16 @@ mod tests {
         offsets.dedup();
         assert_eq!(offsets.len(), VOICES.len());
         assert_eq!(voice_offset(VOICES.len()), voice_offset(0));
+    }
+
+    #[test]
+    fn an_agent_takes_the_lowest_free_voice() {
+        let a = Voice::take();
+        let b = Voice::take();
+        assert_ne!(a.0, b.0);
+        let freed = a.0;
+        drop(a);
+        assert_eq!(Voice::take().0, freed);
     }
 
     /// Listen: `cargo test -p yaat agent_sounds -- --ignored`.

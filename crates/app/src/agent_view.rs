@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    agent_sounds::{self, Tune},
     agent_graph,
     agent_tasks::{self, Task, TaskStatus},
     ask,
@@ -65,6 +66,9 @@ pub struct AgentSettings {
     /// `opencode/big-pickle`). Empty: Claude's current models (its aliases)
     /// and every OpenCode model.
     pub models: Vec<String>,
+    /// How loud an agent's tunes play (finished, needs you), 0 to 1; 0: no
+    /// sound. Unset: 0.6.
+    pub sound_volume: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -104,9 +108,18 @@ impl yaat_core::settings::Settings for AgentSettings {
                 help: "New and reopened agents open in the right dock, or a split shared by later agents.",
                 kind: Kind::Choice(&["right_dock", "split"]),
             },
+            Field {
+                key: "sound_volume",
+                title: "Sound volume",
+                help: "An agent plays a short tune when it finishes and when it needs you, each agent at its own pitch. 0: no sound.",
+                kind: Kind::Number { min: 0., max: 1., step: 0.1, from: SOUND_VOLUME as f64 },
+            },
         ]
     };
 }
+
+/// `sound_volume` when unset.
+const SOUND_VOLUME: f32 = 0.6;
 
 pub struct AgentModule;
 
@@ -524,6 +537,8 @@ struct Entry {
 
 pub struct AgentView {
     root: PathBuf,
+    /// The pitch its tunes play at, its own among the open agents.
+    voice: agent_sounds::Voice,
     backend: Backend,
     /// The model a new session starts with; `None`: the backend's default.
     start_model: Option<String>,
@@ -671,6 +686,7 @@ impl AgentView {
         cx.default_global::<AgentViews>().0.push(me);
         Self {
             root,
+            voice: agent_sounds::Voice::take(),
             backend: Backend::Claude,
             start_model: None,
             efforts: EFFORTS.iter().map(|e| e.to_string()).collect(),
@@ -1531,6 +1547,16 @@ impl AgentView {
         cx.notify();
     }
 
+    /// Tells the user the agent finished or needs them.
+    fn alert(&mut self, tune: Tune, cx: &mut Context<Self>) {
+        // A reopened session replays its past: it played then.
+        if self.replaying {
+            return;
+        }
+        let volume = registry::settings::<AgentSettings>(cx, None).sound_volume.unwrap_or(SOUND_VOLUME);
+        self.voice.play(tune, volume);
+    }
+
     fn on_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
         // What the main thread is up to; a subagent's work shows in its own entries.
         let doing: Option<SharedString> = match &event {
@@ -1545,6 +1571,14 @@ impl AgentView {
             AgentEvent::Status(Some(s)) => Some(capitalize(s).into()),
             _ => None,
         };
+        let tune = match &event {
+            AgentEvent::TurnFinished(_) => Some(Tune::Finished),
+            AgentEvent::PermissionRequest(_) => Some(Tune::NeedsYou),
+            _ => None,
+        };
+        if let Some(tune) = tune {
+            self.alert(tune, cx);
+        }
         if let Some(doing) = doing {
             self.activity = doing;
             // Background work can start a turn on its own; a status can come between turns.
