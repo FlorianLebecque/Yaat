@@ -871,6 +871,21 @@ impl Workspace {
                             this.marks.insert(tab, *tune);
                             cx.notify();
                         }
+                        // Yaat in the background: the desktop says it.
+                        if cx.active_window().is_none() && registry::settings::<AgentSettings>(cx, None).notifications {
+                            let project = this.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let what = match tune {
+                                Tune::Finished => "finished",
+                                Tune::NeedsYou => "needs you",
+                            };
+                            cx.show_system_notification(gpui::SystemNotification {
+                                // A newer word from the same agent replaces the last.
+                                tag: format!("agent-{}-{tab}", this.root.display()).into(),
+                                title: this.tab_title(tab, &TabKind::Agent),
+                                body: format!("The agent {what}, in {project}.").into(),
+                                actions: Vec::new(),
+                            });
+                        }
                     }
                     AgentViewEvent::Session(id) => {
                         if this.layout.sessions.get(&tab) != Some(id) {

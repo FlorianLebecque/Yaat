@@ -50,7 +50,7 @@ use yaat_core::markdown::{self as md, Doc};
 mod model_picker;
 
 /// `"agent"` settings.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {
     /// The permission mode a new agent starts in: `"default"` (ask),
@@ -69,6 +69,22 @@ pub struct AgentSettings {
     /// How loud an agent's pop plays (finished, needs you), 0 to 1; 0: no
     /// sound. Unset: 0.6.
     pub sound_volume: Option<f32>,
+    /// A desktop notification when an agent finishes or needs you while no
+    /// Yaat window has the focus.
+    pub notifications: bool,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self {
+            permission_mode: None,
+            effort: None,
+            open_in: OpenIn::default(),
+            models: Vec::new(),
+            sound_volume: None,
+            notifications: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -113,6 +129,12 @@ impl yaat_core::settings::Settings for AgentSettings {
                 title: "Sound volume",
                 help: "An agent pops when it finishes and when it needs you, each agent at its own pitch. 0: no sound.",
                 kind: Kind::Number { min: 0., max: 1., step: 0.1, from: SOUND_VOLUME as f64 },
+            },
+            Field {
+                key: "notifications",
+                title: "Desktop notifications",
+                help: "When an agent finishes or needs you while Yaat is in the background.",
+                kind: Kind::Toggle,
             },
         ]
     };

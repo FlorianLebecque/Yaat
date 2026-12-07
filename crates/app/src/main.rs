@@ -76,6 +76,8 @@ const WINDOW_H: f32 = 800.;
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        // The name desktop notifications carry; the windows' app id.
+        cx.set_app_identity("yaat", "Yaat");
         // Before any window, so the first frame finds the themes' fonts.
         if let Err(e) = cx.text_system().add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect()) {
             eprintln!("scroll: cannot load the bundled fonts: {e:#}");
