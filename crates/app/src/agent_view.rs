@@ -443,6 +443,8 @@ pub enum AgentViewEvent {
     Titled(SharedString),
     /// The Claude Code session the tab shows: started or reopened.
     Session(String),
+    /// The agent finished or needs the user.
+    Alert(Tune),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1555,6 +1557,7 @@ impl AgentView {
         }
         let volume = registry::settings::<AgentSettings>(cx, None).sound_volume.unwrap_or(SOUND_VOLUME);
         self.voice.play(tune, volume);
+        cx.emit(AgentViewEvent::Alert(tune));
     }
 
     fn on_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {

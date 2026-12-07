@@ -30,6 +30,7 @@ use yaat_ui::{
 };
 
 use crate::{
+    agent_sounds::Tune,
     agent_view::{AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
     appearance::{self, ThemeChoice},
     buffers::FileBuffer,
@@ -435,6 +436,8 @@ pub struct Workspace {
     items: HashMap<TabId, Item>,
     /// Agent tab titles: the session's first prompt, shortened.
     tab_titles: HashMap<TabId, SharedString>,
+    /// Agent tabs that finished or need the user while not on screen, until shown.
+    marks: HashMap<TabId, Tune>,
     /// Open files, shared by their editor tabs and agent writes.
     buffers: HashMap<PathBuf, Entity<FileBuffer>>,
     /// Watches each buffer for changes not yet on disk.
@@ -521,6 +524,7 @@ impl Workspace {
             layout,
             items: HashMap::new(),
             tab_titles: HashMap::new(),
+            marks: HashMap::new(),
             buffers: HashMap::new(),
             buffer_subscriptions: HashMap::new(),
             unsaved: HashMap::new(),
@@ -861,6 +865,12 @@ impl Workspace {
                         let short = if short.len() < line.len() { format!("{short}…") } else { short };
                         this.tab_titles.insert(tab, short.into());
                         cx.notify();
+                    }
+                    AgentViewEvent::Alert(tune) => {
+                        if !this.layout.shows(tab) {
+                            this.marks.insert(tab, *tune);
+                            cx.notify();
+                        }
                     }
                     AgentViewEvent::Session(id) => {
                         if this.layout.sessions.get(&tab) != Some(id) {
@@ -2277,6 +2287,10 @@ impl Workspace {
         let strip_w = self.strip_widths.borrow().get(&pane).copied().unwrap_or(f32::MAX);
         let shown_w = (x + width).min(strip_w) - x.max(0.);
         let edge_dim = (0.4 + 0.6 * (shown_w / width.max(1.)).clamp(0., 1.)) * arrive;
+        // An agent that finished or needs the user while not shown: a dot in
+        // the agent's colour, and a tint over the tab when it waits on them.
+        let mark = self.marks.get(&tab).copied();
+        let agent = t.origin.agent;
         div()
             .id(ElementId::NamedInteger("tab".into(), tab))
             .group(group.clone())
@@ -2299,8 +2313,10 @@ impl Workspace {
             .overflow_hidden()
             .text_color(if active { t.text } else { t.text_muted })
             .when(!active && !dragged, |d| d.hover(|d| d.bg(t.card_hover)))
+            .when(mark == Some(Tune::NeedsYou), |d| d.bg(gpui::Hsla { a: agent.a * 0.2, ..agent }))
             .when_some(flash, |d, c| d.bg(c))
             .when(dragged, |d| d.opacity(0.35 * edge_dim))
+            .when(mark.is_some(), |d| d.child(div().flex_none().size(px(UNSAVED_DOT)).rounded_full().bg(agent)))
             .child(t.style.label(&title).into_owned())
             .child(
                 icon_button_base(&t, ElementId::NamedInteger("tab-close".into(), tab), TAB_CLOSE, IconShape::Square, false)
@@ -2799,6 +2815,9 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         appearance::step(window, cx);
         self.theme = *cx.global::<Theme>();
+        // A marked tab shown (or closed) is seen.
+        let l = &self.layout;
+        self.marks.retain(|tab, _| l.tabs.contains_key(tab) && !l.shows(*tab));
         self.refresh_menu_keys(cx);
         let t = self.theme;
         // Status items read the file shown in the editor area.

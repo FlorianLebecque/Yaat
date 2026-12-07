@@ -292,6 +292,13 @@ impl Layout {
         self.dock(side).open && !self.dock_is_empty(side)
     }
 
+    /// On screen: the active tab of its pane, in the editor area or an open dock.
+    pub fn shows(&self, tab: TabId) -> bool {
+        self.pane_of(tab).is_some_and(|p| {
+            self.panes[&p].active_tab() == Some(tab) && self.dock_of(p).is_none_or(|side| self.dock_visible(side))
+        })
+    }
+
     pub fn pane_of(&self, tab: TabId) -> Option<PaneId> {
         self.panes.iter().find(|(_, p)| p.tabs.contains(&tab)).map(|(id, _)| *id)
     }
@@ -656,6 +663,18 @@ mod tests {
         assert_eq!(handles.len(), 2);
         assert_eq!((handles[0].axis, handles[0].at), (Axis::Row, 0.5));
         assert_eq!((handles[1].path.clone(), handles[1].at), (vec![1], 0.5));
+    }
+
+    #[test]
+    fn a_tab_shows_when_active_in_an_open_dock_or_the_editor_area() {
+        let mut l = Layout::default();
+        let a = file(&mut l, "a.rs");
+        let b = file(&mut l, "b.rs");
+        assert!(l.shows(b) && !l.shows(a));
+        l.move_tab(b, Target::Dock(DockSide::Right));
+        assert!(l.shows(a) && l.shows(b));
+        l.dock_mut(DockSide::Right).open = false;
+        assert!(!l.shows(b));
     }
 
     #[test]
