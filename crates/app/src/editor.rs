@@ -8,6 +8,7 @@
 //! one-text-edit-widget): selections from `core::editing`, a caret, mouse
 //! selection.
 
+mod completion;
 mod minimap;
 
 use std::{
@@ -330,6 +331,7 @@ impl Module for EditorModule {
             let at = e.edit.primary().head;
             e.rename_at(at, window, cx)
         });
+        edit_command(r, "edit.complete", "Suggest Completions", "ctrl-space", |e, _, cx| e.request_completion(None, cx));
         edit_command(r, "edit.find_references", "Find References", "shift-f12", |e, _, cx| {
             let at = e.edit.primary().head;
             e.references_at(at, cx)
@@ -648,6 +650,9 @@ pub struct Editor {
     hover: Option<HoverCard>,
     hover_gen: u64,
     rename: Option<RenameBox>,
+    /// The completion list, and which request it answers.
+    completion: Option<completion::Popup>,
+    completion_gen: u64,
     _observe: Subscription,
 }
 
@@ -704,6 +709,9 @@ impl Editor {
 
     /// Enter: a prompt sends, a field commits, a file gets a new line.
     pub fn enter(&mut self, cx: &mut Context<Self>) {
+        if self.completion_key("enter", cx) {
+            return;
+        }
         match self.mode {
             Mode::Prompt | Mode::Field => cx.emit(EditorEvent::Submit),
             Mode::File => self.newline(cx),
@@ -713,6 +721,9 @@ impl Editor {
     /// Escape: collapses a selection, else tells a prompt's owner. A field's
     /// owner is told at once, to put its value back.
     pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.completion_key("escape", cx) {
+            return;
+        }
         if self.mode == Mode::Field {
             cx.emit(EditorEvent::Cancel);
         } else if self.edit.selections().len() > 1 || !self.edit.primary().is_empty() {
@@ -782,6 +793,8 @@ impl Editor {
             hover: None,
             hover_gen: 0,
             rename: None,
+            completion: None,
+            completion_gen: 0,
             _observe: observe,
         };
         // New diagnostics redraw the file.
@@ -921,12 +934,16 @@ impl Editor {
     }
 
     pub fn motion(&mut self, m: Motion, extend: bool, cx: &mut Context<Self>) {
+        if !extend && matches!(m, Motion::Up | Motion::Down) && self.completion_key(if m == Motion::Up { "up" } else { "down" }, cx) {
+            return;
+        }
         let m = match m {
             Motion::PageUp(_) => Motion::PageUp(self.page_lines()),
             Motion::PageDown(_) => Motion::PageDown(self.page_lines()),
             m => m,
         };
         self.edit.motion(&self.buffer.read(cx).buffer, m, extend);
+        self.close_completion(cx);
         self.marked = None;
         self.reveal_caret(cx);
         cx.notify();
@@ -950,6 +967,7 @@ impl Editor {
             }
             cx.notify();
         });
+        self.refilter(cx);
         self.reveal_caret(cx);
         cx.notify();
     }
@@ -965,6 +983,7 @@ impl Editor {
             }
             cx.notify();
         });
+        self.refilter(cx);
         self.marked = None;
         self.reveal_caret(cx);
         cx.notify();
@@ -1066,6 +1085,7 @@ impl Editor {
             }
             cx.notify();
         });
+        self.close_completion(cx);
         self.marked = None;
         self.reveal_caret(cx);
         cx.notify();
@@ -1143,6 +1163,9 @@ impl Editor {
     /// Tab: indents with what the line already uses (a tab, else four
     /// spaces). In a field it moves to the next field.
     pub fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.completion_key("tab", cx) {
+            return;
+        }
         if self.mode == Mode::Field {
             return window.focus_next(cx);
         }
@@ -1673,6 +1696,7 @@ impl Editor {
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.hide_hover(cx);
+        self.close_completion(cx);
         let at = self.offset_at(e.position, window, cx);
         // Ctrl click goes to the definition of what is clicked.
         if e.modifiers.control && self.mode == Mode::File && e.click_count == 1 {
@@ -2638,6 +2662,7 @@ impl Render for Editor {
         let area = self.area.clone();
         let focus = self.focus.clone();
         let entity = cx.entity();
+        let completion = self.render_completion(window, cx);
         div()
             .id("editor")
             .key_context("TextEdit")
@@ -2694,6 +2719,7 @@ impl Render for Editor {
                             .child(div().flex_none().text_color(t.text_faint).child("line:col"))
                     }))
                     .children(self.render_rename())
+                    .children(completion)
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                     // Records where the lines area is, for hit tests.
@@ -3226,6 +3252,7 @@ impl EntityInputHandler for Editor {
         self.select_for_input(range, cx);
         self.marked = None;
         self.insert(text, cx);
+        self.completion_typed(text, cx);
     }
 
     fn replace_and_mark_text_in_range(

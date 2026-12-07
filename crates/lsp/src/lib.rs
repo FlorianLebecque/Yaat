@@ -12,6 +12,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
+        OnceLock,
         atomic::{AtomicBool, AtomicI64, Ordering},
     },
 };
@@ -98,6 +99,34 @@ pub enum Renamable {
     No,
 }
 
+/// One thing the server offers to type at a place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompletionItem {
+    pub label: String,
+    /// LSP's `CompletionItemKind` (3 function, 6 variable, 14 keyword…).
+    pub kind: Option<u8>,
+    /// A signature or a type, shown beside the label.
+    pub detail: Option<String>,
+    /// What the typed word is matched against, and the server's order.
+    pub filter_text: String,
+    pub sort_text: String,
+    /// The text put in, over `range` (None: the word before the caret).
+    pub insert_text: String,
+    pub range: Option<Range>,
+    /// Elsewhere in the file, an import it needs; a server may only give
+    /// them when the item is resolved.
+    pub additional_edits: Vec<TextEdit>,
+    /// The item as sent, to resolve it.
+    pub raw: Value,
+}
+
+/// A completion answer; `incomplete`: ask again as the word grows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Completions {
+    pub items: Vec<CompletionItem>,
+    pub incomplete: bool,
+}
+
 type Pending = Arc<Mutex<HashMap<i64, Sender<Result<Value, String>>>>>;
 
 /// One running language server.
@@ -107,6 +136,8 @@ pub struct Client {
     next_id: AtomicI64,
     pending: Pending,
     utf8: AtomicBool,
+    /// Set when the server completes: the characters that ask it at once.
+    completion: OnceLock<Vec<char>>,
 }
 
 impl Client {
@@ -131,6 +162,7 @@ impl Client {
             next_id: AtomicI64::new(1),
             pending: Arc::default(),
             utf8: AtomicBool::new(false),
+            completion: OnceLock::new(),
         });
         let reader = Arc::downgrade(&client);
         let pending = client.pending.clone();
@@ -177,6 +209,13 @@ impl Client {
                             "formatting": {},
                             "references": {},
                             "rename": { "prepareSupport": true },
+                            // No snippets: what is inserted is plain text.
+                            // Imports are asked for once an item is picked (rust-analyzer
+                            // completes from crates not imported only then).
+                            "completion": { "completionItem": {
+                                "snippetSupport": false,
+                                "resolveSupport": { "properties": ["additionalTextEdits"] },
+                            } },
                         },
                     },
                 }),
@@ -186,6 +225,11 @@ impl Client {
             .map_err(|e| anyhow!("initialize: {e}"))?;
         let utf8 = result["capabilities"]["positionEncoding"] == "utf-8";
         self.utf8.store(utf8, Ordering::Relaxed);
+        let provider = &result["capabilities"]["completionProvider"];
+        if provider.is_object() {
+            let triggers = provider["triggerCharacters"].as_array().into_iter().flatten();
+            let _ = self.completion.set(triggers.filter_map(|c| c.as_str()?.chars().next()).collect());
+        }
         self.notify("initialized", json!({}));
         Ok(())
     }
@@ -242,6 +286,33 @@ impl Client {
     pub async fn hover(&self, path: &Path, at: Position) -> anyhow::Result<Option<String>> {
         let result = self.request("textDocument/hover", position_params(path, at)).recv().await?.map_err(|e| anyhow!(e))?;
         Ok(hover_markdown(&result["contents"]).filter(|s| !s.trim().is_empty()))
+    }
+
+    /// The characters that ask for completion as they are typed; None when
+    /// the server does not complete.
+    pub fn completion_triggers(&self) -> Option<&[char]> {
+        self.completion.get().map(Vec::as_slice)
+    }
+
+    /// What could be typed at `at`; `trigger`: the character just typed
+    /// that asked (None: the user asked, or a word is being typed).
+    pub async fn completion(&self, path: &Path, at: Position, trigger: Option<char>) -> anyhow::Result<Completions> {
+        let mut params = position_params(path, at);
+        params["context"] = match trigger {
+            Some(c) => json!({ "triggerKind": 2, "triggerCharacter": c.to_string() }),
+            None => json!({ "triggerKind": 1 }),
+        };
+        let result = self.request("textDocument/completion", params).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(completions(&result))
+    }
+
+    /// The imports `item` needs, when the server left them to be asked for.
+    pub async fn completion_imports(&self, item: &CompletionItem) -> anyhow::Result<Vec<TextEdit>> {
+        if !item.additional_edits.is_empty() || item.raw.get("data").is_none() {
+            return Ok(item.additional_edits.clone());
+        }
+        let result = self.request("completionItem/resolve", item.raw.clone()).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(completions(&json!([result])).items.pop().map(|i| i.additional_edits).unwrap_or_default())
     }
 
     /// Where the symbol at `at` is defined.
@@ -411,6 +482,38 @@ fn locations(v: &Value) -> Vec<Location> {
         Value::Object(_) => one(v).into_iter().collect(),
         _ => Vec::new(),
     }
+}
+
+/// A completion result: a list of items, or a `CompletionList`.
+fn completions(v: &Value) -> Completions {
+    let (items, incomplete) = match v {
+        Value::Array(items) => (items.as_slice(), false),
+        _ => (v["items"].as_array().map_or(&[][..], Vec::as_slice), v["isIncomplete"].as_bool() == Some(true)),
+    };
+    let item = |v: &Value| {
+        let label = v["label"].as_str()?.to_string();
+        let edit = &v["textEdit"];
+        // A `TextEdit`, or an `InsertReplaceEdit`, of which the insert range.
+        let over = range(&edit["range"]).or_else(|| range(&edit["insert"]));
+        let text = |key: &str| v[key].as_str().map(str::to_string);
+        Some(CompletionItem {
+            kind: v["kind"].as_u64().map(|k| k as u8),
+            detail: text("detail").filter(|d| !d.is_empty()),
+            filter_text: text("filterText").unwrap_or_else(|| label.clone()),
+            sort_text: text("sortText").unwrap_or_else(|| label.clone()),
+            insert_text: edit["newText"].as_str().map(str::to_string).or_else(|| text("insertText")).unwrap_or_else(|| label.clone()),
+            range: over,
+            additional_edits: v["additionalTextEdits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some(TextEdit { range: range(&e["range"])?, new_text: e["newText"].as_str()?.to_string() }))
+                .collect(),
+            label,
+            raw: v.clone(),
+        })
+    };
+    Completions { items: items.iter().filter_map(item).collect(), incomplete }
 }
 
 fn renamable(v: &Value) -> Renamable {
@@ -654,6 +757,16 @@ mod tests {
         assert_eq!(renamable(&json!({ "defaultBehavior": true })), Renamable::Word);
         assert_eq!(renamable(&json!({ "range": at, "placeholder": "p" })), Renamable::Range { range: range(&at).unwrap(), placeholder: Some("p".into()) });
         assert!(matches!(renamable(&at), Renamable::Range { placeholder: None, .. }));
+        let list = completions(&json!({ "isIncomplete": true, "items": [
+            { "label": "push", "kind": 2, "textEdit": { "range": at, "newText": "push" }, "additionalTextEdits": [edit("use x;")] },
+            { "label": "len", "insertText": "len()", "sortText": "0" },
+            { "label": "map", "textEdit": { "insert": at, "replace": at, "newText": "map" } },
+        ] }));
+        assert!(list.incomplete);
+        assert_eq!((list.items[0].kind, list.items[0].additional_edits.len()), (Some(2), 1));
+        assert_eq!((list.items[1].insert_text.as_str(), list.items[1].range), ("len()", None));
+        assert_eq!(list.items[2].range, range(&at));
+        assert_eq!(completions(&json!([{ "label": "a" }])).items[0].filter_text, "a");
         let d = diagnostic(&json!({ "range": at, "message": "bad", "severity": 2 })).unwrap();
         assert_eq!((d.severity, d.message.as_str()), (Severity::Warning, "bad"));
     }

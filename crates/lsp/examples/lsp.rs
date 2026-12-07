@@ -2,7 +2,8 @@
 //! `cargo run -p yaat-lsp --example lsp -- <language> <root> <file> <line> <column>`
 //! (1-based line and column, in characters). Prints the file's diagnostics,
 //! then the hover, the definition, the references and what renaming it
-//! would change at that place (nothing is written), then the file formatted.
+//! would change at that place (nothing is written), the first completions
+//! there, then the file formatted.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -71,6 +72,12 @@ fn main() -> anyhow::Result<()> {
     println!("· rename: {:?}", pollster::block_on(client.prepare_rename(&file, at))?);
     for file in pollster::block_on(client.rename(&file, at, "renamed")).unwrap_or_default() {
         println!("· rename edits {} in {}", file.edits.len(), file.path.display());
+    }
+    let list = pollster::block_on(client.completion(&file, at, None))?;
+    println!("· {} completions{}, triggered by {:?}", list.items.len(), if list.incomplete { " (incomplete)" } else { "" }, client.completion_triggers());
+    for item in list.items.iter().take(8) {
+        let imports = pollster::block_on(client.completion_imports(item)).unwrap_or_default();
+        println!("  {} [{:?}] {:?} {:?} +{:?}", item.label, item.kind, item.detail, item.insert_text, imports.iter().map(|e| &e.new_text).collect::<Vec<_>>());
     }
     let edits = pollster::block_on(client.formatting(&file, 4, true))?;
     println!("· formatted ({} edits)\n{}", edits.len(), yaat_lsp::apply_edits(&text, &edits, client.encoding()));
