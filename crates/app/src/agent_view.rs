@@ -66,7 +66,7 @@ pub struct AgentSettings {
     /// `opencode/big-pickle`). Empty: Claude's current models (its aliases)
     /// and every OpenCode model.
     pub models: Vec<String>,
-    /// How loud an agent's tunes play (finished, needs you), 0 to 1; 0: no
+    /// How loud an agent's pop plays (finished, needs you), 0 to 1; 0: no
     /// sound. Unset: 0.6.
     pub sound_volume: Option<f32>,
 }
@@ -111,7 +111,7 @@ impl yaat_core::settings::Settings for AgentSettings {
             Field {
                 key: "sound_volume",
                 title: "Sound volume",
-                help: "An agent plays a short tune when it finishes and when it needs you, each agent at its own pitch. 0: no sound.",
+                help: "An agent pops when it finishes and when it needs you, each agent at its own pitch. 0: no sound.",
                 kind: Kind::Number { min: 0., max: 1., step: 0.1, from: SOUND_VOLUME as f64 },
             },
         ]
