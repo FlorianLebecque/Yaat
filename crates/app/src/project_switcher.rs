@@ -13,7 +13,7 @@ use std::{
 };
 
 use gpui::{
-    App, Context, Entity, EventEmitter, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    App, ClickEvent, Context, Entity, EventEmitter, Hsla, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels, Point,
     ScrollEvent, SharedString, Subscription, Window, div, hsla, prelude::*, px,
 };
 use serde::{Deserialize, Serialize};
@@ -48,16 +48,36 @@ const TIP_W: f32 = 420.;
 const REFRESH_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>"#;
 const NEW_WINDOW_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/></svg>"#;
 
-/// What clicking a project does.
+/// What clicking a project does. Ctrl or Shift click (and Ctrl or Shift
+/// Enter) opens it the other way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClickAction {
-    /// Opens it in this window, in place of the current project.
+    /// In a new window when this window shows a project, else here.
     #[default]
+    Auto,
+    /// Opens it in this window, in place of the current project.
     CurrentWindow,
     NewWindow,
     /// Only selects it: Enter, its button and its menu open it.
     None,
+}
+
+impl ClickAction {
+    /// Whether a project opens in a new window (None: only selected), from
+    /// a window showing a project or not, clicked or with Enter, `other`
+    /// (Ctrl or Shift) or not.
+    fn new_window(self, in_project: bool, click: bool, other: bool) -> Option<bool> {
+        let new_window = match self {
+            ClickAction::Auto => in_project,
+            ClickAction::CurrentWindow => false,
+            ClickAction::NewWindow => true,
+            // Only selects: Ctrl click opens it in a new window, Enter here.
+            ClickAction::None if click => return other.then_some(true),
+            ClickAction::None => false,
+        };
+        Some(new_window != other)
+    }
 }
 
 /// `"projects"` settings.
@@ -91,7 +111,7 @@ impl Default for ProjectsSettings {
             show_hidden: false,
             disabled_detectors: Vec::new(),
             custom_detectors: Vec::new(),
-            click: ClickAction::CurrentWindow,
+            click: ClickAction::Auto,
             title_bar_tint: true,
         }
     }
@@ -156,8 +176,9 @@ impl yaat_core::settings::Settings for ProjectsSettings {
             Field {
                 key: "click",
                 title: "Clicking a project",
-                help: "Opens it here, in a new window, or only selects it.",
-                kind: Kind::Choice(&["current_window", "new_window", "none"]),
+                help: "Opens it here, in a new window, or only selects it. Auto: a new window when this one \
+                       shows a project, else here. Ctrl or Shift click opens it the other way.",
+                kind: Kind::Choice(&["auto", "current_window", "new_window", "none"]),
             },
             Field {
                 key: "title_bar_tint",
@@ -278,6 +299,9 @@ impl Row {
 pub struct ProjectsView {
     /// The project this window shows.
     current: PathBuf,
+    /// Whether `current` is a project, not just a folder: projects then
+    /// open in a new window by default.
+    in_project: bool,
     field: Entity<Editor>,
     /// The filter last applied, so redraws of the field keep the cursor.
     query: String,
@@ -311,7 +335,7 @@ impl ProjectsView {
         let subscriptions = vec![
             cx.observe(&field, |this, _, cx| this.refilter(cx)),
             cx.subscribe(&field, |this, field, event, cx| match event {
-                EditorEvent::Submit => this.activate(cx),
+                EditorEvent::Submit => this.activate(false, cx),
                 EditorEvent::Cancel if field.read(cx).text(cx).is_empty() => cx.emit(ProjectsEvent::Dismiss),
                 EditorEvent::Cancel => field.update(cx, |f, cx| f.clear(cx)),
                 _ => {}
@@ -329,7 +353,11 @@ impl ProjectsView {
         let recent: Vec<PathBuf> =
             recent_path().map(|f| projects::load_recent(&f)).unwrap_or_default().into_iter().filter(|p| *p != current).collect();
         let collapsed = collapsed_path().map(|f| projects::load_recent(&f).into_iter().collect()).unwrap_or_default();
+        let settings = registry::settings::<ProjectsSettings>(cx, None);
+        let detectors = detect::detectors(&settings.custom_detectors, &settings.disabled_detectors);
+        let in_project = projects::inspect(&current, &detectors).is_some();
         let mut this = Self {
+            in_project,
             current,
             field,
             query: String::new(),
@@ -551,27 +579,34 @@ impl ProjectsView {
         }
     }
 
-    /// Enter: opens the project under the cursor here, or folds its folder.
-    fn activate(&mut self, cx: &mut Context<Self>) {
+    /// Whether a project opens in a new window (None: it is only selected),
+    /// clicked or with Enter; `other`: with Ctrl or Shift, the other way.
+    fn new_window(&self, click: bool, other: bool, cx: &App) -> Option<bool> {
+        registry::settings::<ProjectsSettings>(cx, None).click.new_window(self.in_project, click, other)
+    }
+
+    /// Enter: opens the project under the cursor as a click would (`other`:
+    /// Ctrl or Shift Enter, the other way), or folds its folder.
+    fn activate(&mut self, other: bool, cx: &mut Context<Self>) {
         match self.cursor.and_then(|i| self.rows.get(i)).cloned() {
-            Some(Row::Project { node, .. }) => cx.emit(ProjectsEvent::Open { path: node.path, new_window: false }),
+            Some(Row::Project { node, .. }) => {
+                if let Some(new_window) = self.new_window(false, other, cx) {
+                    cx.emit(ProjectsEvent::Open { path: node.path, new_window });
+                }
+            }
             Some(Row::Folder { path, open, .. }) => self.toggle(&path, !open, cx),
             _ => {}
         }
     }
 
-    fn click(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn click(&mut self, ix: usize, other: bool, cx: &mut Context<Self>) {
         self.cursor = Some(ix);
         match self.rows.get(ix).cloned() {
             Some(Row::Folder { path, open, .. }) => self.toggle(&path, !open, cx),
-            Some(Row::Project { node, .. }) => {
-                let action = registry::settings::<ProjectsSettings>(cx, None).click;
-                match action {
-                    ClickAction::CurrentWindow => cx.emit(ProjectsEvent::Open { path: node.path, new_window: false }),
-                    ClickAction::NewWindow => cx.emit(ProjectsEvent::Open { path: node.path, new_window: true }),
-                    ClickAction::None => cx.notify(),
-                }
-            }
+            Some(Row::Project { node, .. }) => match self.new_window(true, other, cx) {
+                Some(new_window) => cx.emit(ProjectsEvent::Open { path: node.path, new_window }),
+                None => cx.notify(),
+            },
             _ => {}
         }
     }
@@ -592,7 +627,7 @@ impl ProjectsView {
                     .child(disclosure(t, INDENT, self.unfold.turn(&path, open)))
                     .child(line(name.clone()))
                     .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| this.click(ix, other(e.modifiers()), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |_, e: &MouseDownEvent, _, cx| {
@@ -641,7 +676,7 @@ impl ProjectsView {
                             })),
                     )
                     .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| this.click(ix, other(e.modifiers()), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |_, e: &MouseDownEvent, _, cx| {
@@ -717,13 +752,27 @@ impl Render for ProjectsView {
                     "edit.move_page_down" => this.move_cursor(PAGE, cx),
                     "edit.move_left" if this.query.is_empty() => fold(this, false, cx),
                     "edit.move_right" if this.query.is_empty() => fold(this, true, cx),
+                    "edit.newline_always" => this.activate(true, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
             }))
+            // Ctrl Enter, which nothing in the field takes (Shift Enter
+            // comes as a command, above).
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "enter" && e.keystroke.modifiers.control {
+                    this.activate(true, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(top)
             .child(list)
     }
+}
+
+/// Ctrl or Shift held: open a project the other way.
+fn other(m: Modifiers) -> bool {
+    m.control || m.shift
 }
 
 /// A row's details on hover: name, path, then what is known of the project.
@@ -795,6 +844,20 @@ mod tests {
         assert!(light.l > dark.l);
         // "a" is 97: hue 97.
         assert!((title_tint(Path::new("/a"), false, true).0.h - 97. / 360.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn auto_opens_a_new_window_from_a_project_and_modifiers_flip_it() {
+        let auto = ClickAction::Auto;
+        assert_eq!(auto.new_window(true, true, false), Some(true));
+        assert_eq!(auto.new_window(true, true, true), Some(false));
+        assert_eq!(auto.new_window(false, true, false), Some(false));
+        assert_eq!(auto.new_window(false, false, true), Some(true));
+        assert_eq!(ClickAction::CurrentWindow.new_window(true, true, true), Some(true));
+        // Only selecting: a click selects, Ctrl click opens a new window, Enter here.
+        assert_eq!(ClickAction::None.new_window(true, true, false), None);
+        assert_eq!(ClickAction::None.new_window(true, true, true), Some(true));
+        assert_eq!(ClickAction::None.new_window(true, false, false), Some(false));
     }
 
     #[test]
