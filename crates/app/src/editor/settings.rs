@@ -31,6 +31,8 @@ pub struct EditorSettings {
     /// Columns between tab stops: Tab goes to the next, Shift Tab takes
     /// back as many spaces, the formatter indents by it.
     pub tab_size: f64,
+    /// Who last changed a line, faint after its text.
+    pub inline_blame: InlineBlame,
 }
 
 impl EditorSettings {
@@ -61,6 +63,18 @@ pub enum LineHighlight {
     All,
 }
 
+/// Which line `editor.inline_blame` shows the blame of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InlineBlame {
+    Off,
+    /// The main caret's, once the text has rested.
+    #[default]
+    Caret,
+    /// The one under the pointer.
+    Hover,
+}
+
 /// How long text motion takes, from `editor.motion`: 0 with reduced motion.
 pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
     if cx.reduce_motion() { 0. } else { settings.motion.clamp(0., 4.) }
@@ -68,7 +82,7 @@ pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true, format_on_save: false, inlay_hints: true, tab_size: 4. }
+        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true, format_on_save: false, inlay_hints: true, tab_size: 4., inline_blame: InlineBlame::Caret }
     }
 }
 
@@ -138,6 +152,12 @@ impl yaat_core::settings::Settings for EditorSettings {
                 title: "Inlay hints",
                 help: "Types and parameter names from the language server, faint inside the code.",
                 kind: Kind::Toggle,
+            },
+            Field {
+                key: "inline_blame",
+                title: "Inline blame",
+                help: "Who last changed a line and why, faint after its text: the caret's line once typing rests, the line under the pointer, or none. The status bar shows the caret's line either way.",
+                kind: Kind::Choice(&["caret", "hover", "off"]),
             },
         ]
     };

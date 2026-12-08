@@ -28,7 +28,7 @@ pub mod encoding;
 use std::{
     cell::Cell,
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -65,7 +65,7 @@ use crate::{
 pub use commands::{EditorModule, FILE};
 pub(crate) use language::severity_color;
 pub(crate) use render::highlight_style;
-pub use settings::{EditorSettings, Guides, LineHighlight, motion_scale};
+pub use settings::{EditorSettings, Guides, InlineBlame, LineHighlight, motion_scale};
 use go_to_line::GoToLine;
 use language::{HoverCard, RenameBox};
 
@@ -84,6 +84,8 @@ pub enum Mode {
 }
 
 const PROMPT_MAX_ROWS: usize = 8;
+/// How long the text rests after a change before the caret's blame shows.
+const BLAME_REST: Duration = Duration::from_millis(1000);
 /// Room kept right of a prompt's wrapped text for the caret.
 const CARET_ROOM: f32 = 4.;
 /// Room kept beside a caret scrolled into view sideways, in font sizes
@@ -304,6 +306,9 @@ pub struct Editor {
     aim_gen: u64,
     /// The line under the pointer, whose blame shows after its text.
     pointer_line: Option<usize>,
+    /// The text has not changed for `BLAME_REST`: the caret's blame shows.
+    blame_resting: bool,
+    blame_gen: u64,
     /// The focus of the last hover card, to give back to the editor when
     /// the card goes while holding it.
     hover_focus: Option<FocusHandle>,
@@ -455,6 +460,8 @@ impl Editor {
             hover_gen: 0,
             aim_gen: 0,
             pointer_line: None,
+            blame_resting: false,
+            blame_gen: 0,
             hover_focus: None,
             rename: None,
             completion: None,
@@ -899,6 +906,23 @@ impl Editor {
         }
         self.set_rows(rows, cx);
 
+        if self.parsed_version != Some(version) {
+            // Typing hides the caret's blame until the text rests.
+            self.blame_resting = false;
+            self.blame_gen += 1;
+            let generation = self.blame_gen;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BLAME_REST).await;
+                this.update(cx, |e, cx| {
+                    if e.blame_gen == generation {
+                        e.blame_resting = true;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         if self.parsed_version != Some(version) || retyped {
             self.parsed_version = Some(version);
             if let Some(language) = language {

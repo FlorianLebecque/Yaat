@@ -19,7 +19,7 @@ use yaat_ui::{
 };
 
 use super::{
-    CARET_ROOM, CARET_W, Editor, EditorSettings, Guides, LineHighlight, Mode, PROMPT_MAX_ROWS, Row, SIDE_MARGIN, minimap, now_secs,
+    CARET_ROOM, CARET_W, Editor, EditorSettings, Guides, InlineBlame, LineHighlight, Mode, PROMPT_MAX_ROWS, Row, SIDE_MARGIN, minimap, now_secs,
     git::git_mark,
     go_to_line::GO_TO_W,
     language::severity_color,
@@ -195,9 +195,14 @@ impl Render for Editor {
         } else {
             Default::default()
         };
-        // Who last changed the line under the pointer, faint after its
-        // text; nothing on a line not committed yet.
-        let blame_line = self.pointer_line.filter(|_| self.mode == Mode::File);
+        // Who last changed the caret's line (or the pointer's), faint after
+        // its text; nothing on a line not committed yet.
+        let blame_line = match settings.inline_blame {
+            _ if self.mode != Mode::File => None,
+            InlineBlame::Off => None,
+            InlineBlame::Caret => self.blame_resting.then(|| b.line_of(self.edit.primary().head)),
+            InlineBlame::Hover => self.pointer_line,
+        };
         let blame_text = blame_line
             .and_then(|line| self.blame_of(line))
             .flatten()
