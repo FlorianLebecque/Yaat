@@ -146,6 +146,15 @@ pub struct EditorSettings {
     pub format_on_save: bool,
     /// The language server's labels inside the code: types, parameter names.
     pub inlay_hints: bool,
+    /// Columns between tab stops: Tab goes to the next, Shift Tab takes
+    /// back as many spaces, the formatter indents by it.
+    pub tab_size: f64,
+}
+
+impl EditorSettings {
+    pub fn tab_width(&self) -> usize {
+        self.tab_size.round().clamp(1., 16.) as usize
+    }
 }
 
 /// Which blocks `editor.guides` draws a guide down.
@@ -177,7 +186,7 @@ pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true, format_on_save: false, inlay_hints: true }
+        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true, format_on_save: false, inlay_hints: true, tab_size: 4. }
     }
 }
 
@@ -235,6 +244,12 @@ impl yaat_core::settings::Settings for EditorSettings {
                 title: "Format on save",
                 help: "Saving formats the file first, as its language server would (Format Document, Ctrl Shift I).",
                 kind: Kind::Toggle,
+            },
+            Field {
+                key: "tab_size",
+                title: "Tab size",
+                help: "Columns between tab stops: Tab lines text up on them, from anywhere in a line.",
+                kind: Kind::Number { min: 1., max: 16., step: 1., from: 4. },
             },
             Field {
                 key: "inlay_hints",
@@ -1164,8 +1179,9 @@ impl Editor {
         let b = &self.buffer.read(cx).buffer;
         let (text, version) = (b.text(), b.version());
         let spaces = !text.lines().any(|l| l.starts_with('\t'));
+        let width = registry::settings::<EditorSettings>(cx, self.language).tab_width() as u32;
         cx.spawn(async move |this, cx| {
-            let edits = client.formatting(&path, 4, spaces).await;
+            let edits = client.formatting(&path, width, spaces).await;
             this.update(cx, |e, cx| {
                 match edits {
                     Ok(edits) if !edits.is_empty() && e.buffer.read(cx).buffer.version() == version => {
@@ -1218,13 +1234,27 @@ impl Editor {
         if self.mode == Mode::Field {
             return window.focus_next(cx);
         }
+        let width = registry::settings::<EditorSettings>(cx, self.language).tab_width();
         let b = &self.buffer.read(cx).buffer;
         let start = b.line_start(b.line_of(self.edit.primary().head));
-        let unit = if b.char_at(start) == Some('\t') { "\t" } else { "    " };
+        // A file indented with tabs keeps getting tabs.
+        let tabs = b.char_at(start) == Some('\t');
         if self.edit.spans_lines(b) {
-            return self.edit_lines(cx, |e, b| e.indent(b, Author::User, unit));
+            let unit = if tabs { "\t".to_string() } else { " ".repeat(width) };
+            return self.edit_lines(cx, move |e, b| e.indent(b, Author::User, &unit));
         }
-        self.insert(unit, cx);
+        if self.unreadable(cx).is_some() {
+            return;
+        }
+        let buffer = self.buffer.clone();
+        buffer.update(cx, |f, cx| {
+            if let Err(e) = self.edit.tab_to_stop(&mut f.buffer, Author::User, width, tabs) {
+                eprintln!("yaat: edit failed: {e}");
+            }
+            cx.notify();
+        });
+        self.reveal_caret(cx);
+        cx.notify();
     }
 
     /// Shift Tab: the selected lines one level out. In a field, the previous field.
@@ -1232,7 +1262,8 @@ impl Editor {
         if self.mode == Mode::Field {
             return window.focus_prev(cx);
         }
-        self.edit_lines(cx, |e, b| e.outdent(b, Author::User, 4));
+        let width = registry::settings::<EditorSettings>(cx, self.language).tab_width();
+        self.edit_lines(cx, move |e, b| e.outdent(b, Author::User, width));
     }
 
     /// Ctrl /: the selected lines commented out, or back in.

@@ -251,6 +251,30 @@ impl EditState {
         Ok(id)
     }
 
+    /// Tab without a selection spanning lines: at each caret (over its
+    /// selection), spaces up to the next tab stop, every `width` columns
+    /// from the line's start (a tab character counting to the next stop), so
+    /// text lines up wherever Tab is pressed; `tabs`: a tab character instead.
+    pub fn tab_to_stop(&mut self, buffer: &mut Buffer, author: Author, width: usize, tabs: bool) -> Result<TxId, EditError> {
+        self.sync(buffer);
+        let width = width.max(1);
+        let group = buffer.new_group();
+        let changes: Vec<Change> = self
+            .selections
+            .iter()
+            .map(|s| {
+                let at = s.range().start;
+                let line_start = buffer.line_start(buffer.line_of(at));
+                let column = display_column(&buffer.slice(line_start..at), width);
+                let text = if tabs { "\t".to_string() } else { " ".repeat(width - column % width) };
+                Change::new(s.range(), text)
+            })
+            .collect();
+        let id = self.apply(buffer, author, changes, group, |start, inserted| start + inserted)?;
+        self.run = None;
+        Ok(id)
+    }
+
     pub fn delete(&mut self, buffer: &mut Buffer, author: Author, what: Delete) -> Result<Option<TxId>, EditError> {
         self.sync(buffer);
         let changes: Vec<Change> = self
@@ -628,9 +652,27 @@ fn word_right(b: &Buffer, mut at: usize) -> usize {
     at
 }
 
+/// The column `text` (the start of a line) ends at: a character counts
+/// one, a tab to the next multiple of `width`.
+fn display_column(text: &str, width: usize) -> usize {
+    text.chars().fold(0, |col, c| if c == '\t' { (col / width + 1) * width } else { col + 1 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_goes_to_the_next_stop_from_each_caret() {
+        let (mut b, mut st) = parse("ab|\nabcd|\n\tx|\n[sel]");
+        st.tab_to_stop(&mut b, Author::User, 4, false).unwrap();
+        // From column 2, 4, 5 (after a tab) and over a selection at 0.
+        assert_eq!(show(&b, &st), "ab  |\nabcd    |\n\tx   |\n    |");
+        let (mut b, mut st) = parse("  |x");
+        st.tab_to_stop(&mut b, Author::User, 4, true).unwrap();
+        assert_eq!(show(&b, &st), "  \t|x");
+        assert_eq!(display_column("a\tb", 4), 5);
+    }
 
     /// Text with `|` marking carets and `[`..`]` selections (anchor at `[`).
     fn parse(marked: &str) -> (Buffer, EditState) {
