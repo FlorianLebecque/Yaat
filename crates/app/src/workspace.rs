@@ -775,6 +775,16 @@ impl Workspace {
         }
     }
 
+    /// The Projects panel's menu: edits its project's tags.
+    pub fn edit_project_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menus::MenuTarget::Project { path, .. }) = self.menus.target.clone() else { return };
+        for item in self.items.values() {
+            if let Item::Projects(view) = item {
+                view.update(cx, |view, cx| view.edit_tags(&path, window, cx));
+            }
+        }
+    }
+
     /// Searches the project folders again.
     pub fn refresh_projects(&mut self, cx: &mut Context<Self>) {
         for item in self.items.values() {

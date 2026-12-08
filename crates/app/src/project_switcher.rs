@@ -20,10 +20,11 @@ use serde::{Deserialize, Serialize};
 use yaat_core::projects::{
     self, Candidate, Node, ScanOptions,
     detect::{self, Exclude, Rule},
+    tags::{self, Tags},
 };
 use yaat_ui::{
     Theme,
-    components::{ScrollArea, disclosure, entering, icon_button, line, Surfaces, list_row, list_row_base, field_box, section_header},
+    components::{ChipTone, ScrollArea, chip, disclosure, entering, icon_button, line, Surfaces, list_row, list_row_base, field_box, section_header},
     theme::{fonts, space},
 };
 
@@ -205,6 +206,9 @@ impl Module for ProjectsModule {
             .when("project.path");
         r.menu_command("projects.entry", "projects.open").group("1_open").order(0);
         r.menu_command("projects.entry", "projects.open_new_window").group("1_open").order(1);
+        r.command("projects.edit_tags", "Tags…", |w, window, cx| w.edit_project_tags(window, cx))
+            .when("project.path && project.is_project");
+        r.menu_command("projects.entry", "projects.edit_tags").group("1_tags");
         r.menu_command("projects.entry", "file.reveal_in_file_manager").group("2_reveal");
         r.menu_command("projects.entry", "file.copy_path").group("3_path");
     }
@@ -231,6 +235,11 @@ pub fn remember(root: &Path) {
     if let Err(e) = projects::save_recent(&file, &recent) {
         eprintln!("yaat: cannot save the recent projects: {e}");
     }
+}
+
+/// Where the projects' tags are kept.
+fn tags_path() -> Option<PathBuf> {
+    state_file("project-tags.json")
 }
 
 /// The folders folded in the tree, kept for every window and project.
@@ -323,8 +332,18 @@ pub struct ProjectsView {
     rows: Vec<Row>,
     /// The row Enter acts on.
     cursor: Option<usize>,
+    /// Each project's tags, and the field editing one's.
+    tags: Tags,
+    tagging: Option<TagField>,
     scroll: ScrollArea,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The field under a project's row that edits its tags.
+struct TagField {
+    path: PathBuf,
+    field: Entity<Editor>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<ProjectsEvent> for ProjectsView {}
@@ -373,6 +392,8 @@ impl ProjectsView {
             shown: Vec::new(),
             rows: Vec::new(),
             cursor: None,
+            tags: tags_path().map(|f| Tags::load(&f)).unwrap_or_default(),
+            tagging: None,
             scroll: ScrollArea::new(theme.style.row_h),
             _subscriptions: subscriptions,
         };
@@ -448,6 +469,58 @@ impl ProjectsView {
         }
     }
 
+    /// Opens the field editing `path`'s tags under its row, focused.
+    pub fn edit_tags(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let text = tags::join(self.tags.of(path));
+        let field = cx.new(|cx| {
+            let mut field = Editor::new_field(*cx.global::<Theme>(), cx).with_placeholder("Tags, separated by commas");
+            field.insert(&text, cx);
+            field.select_range(0..text.len(), cx);
+            field
+        });
+        let events = cx.subscribe(&field, |this, field, event, cx| match event {
+            EditorEvent::Submit => {
+                let text = field.read(cx).text(cx);
+                this.commit_tags(&text, cx);
+            }
+            EditorEvent::Cancel => this.close_tags(cx),
+            _ => {}
+        });
+        // A click away drops the field, as Escape does.
+        let blur = cx.on_blur(&field.read(cx).focus_handle(), window, |this, _, cx| this.close_tags(cx));
+        window.focus(&field.read(cx).focus_handle(), cx);
+        self.tagging = Some(TagField { path: path.to_path_buf(), field, _subscriptions: [events, blur] });
+        cx.notify();
+    }
+
+    fn commit_tags(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(tagging) = self.tagging.take() else { return };
+        self.tags.set(&tagging.path, tags::parse(text));
+        if let Some(file) = tags_path()
+            && let Err(e) = self.tags.save(&file)
+        {
+            eprintln!("yaat: cannot save the project tags: {e}");
+        }
+        self.rebuild(cx);
+    }
+
+    fn close_tags(&mut self, cx: &mut Context<Self>) {
+        if self.tagging.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// A tag chip over the list: filters by it, or stops.
+    fn toggle_tag(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let query = tags::toggle_in_query(&self.field.read(cx).text(cx), tag);
+        let query = if query.is_empty() { query } else { format!("{query} ") };
+        self.field.update(cx, |f, cx| {
+            f.clear(cx);
+            f.insert(&query, cx);
+        });
+        window.focus(&self.field.read(cx).focus_handle(), cx);
+    }
+
     /// Filters again when the field's text changed.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.field.read(cx).text(cx);
@@ -478,7 +551,10 @@ impl ProjectsView {
         self.candidates = projects::candidates(&self.recent, &scanned);
         let mut rows = Vec::new();
         if !self.query.is_empty() {
-            self.shown = projects::filter(&self.candidates, &self.query);
+            // `#work` words keep the projects tagged so; the rest filters as typed.
+            let (wanted, text) = tags::split_query(&self.query);
+            self.shown = projects::filter(&self.candidates, &text);
+            self.shown.retain(|&i| tags::has_all(self.tags.of(&self.candidates[i].path), &wanted));
             let home = std::env::var("HOME").unwrap_or_default();
             for &i in &self.shown {
                 let node = self.node(&self.candidates[i].path);
@@ -660,6 +736,9 @@ impl ProjectsView {
                             .text_color(if current { t.accent } else { t.text_faint }),
                     )
                     .child(line(node.name.clone()).flex_none().max_w_full().text_color(t.text))
+                    .children(self.tags.of(&node.path).iter().map(|tag| {
+                        chip(t, ChipTone::Neutral).flex_none().text_size(px(fonts::CAPTION)).child(tag.clone())
+                    }))
                     .child(
                         line(detail.clone().unwrap_or_default())
                             .flex_1()
@@ -706,7 +785,47 @@ impl Render for ProjectsView {
         if self.unfold.running() {
             window.request_animation_frame();
         }
-        let rows: Vec<_> = (0..self.rows.len()).map(|ix| self.render_row(ix, &t, cx)).collect();
+        let mut rows: Vec<_> = (0..self.rows.len()).map(|ix| self.render_row(ix, &t, cx)).collect();
+        // The tags being edited: a field under the project's (first) row.
+        if let Some(tagging) = &self.tagging
+            && let Some(ix) = self.rows.iter().position(|r| matches!(r, Row::Project { node, .. } if node.path == tagging.path))
+        {
+            let focused = tagging.field.read(cx).focus_handle().is_focused(window);
+            let depth = match &self.rows[ix] {
+                Row::Project { depth, .. } => *depth,
+                _ => 0,
+            };
+            rows.insert(
+                ix + 1,
+                div()
+                    .pl(px(t.style.row_inset + (depth + 1) as f32 * INDENT))
+                    .pr(px(t.style.row_inset))
+                    .py(px(space::S2))
+                    .child(field_box(&t, focused).child(tagging.field.clone()))
+                    .into_any_element(),
+            );
+        }
+        // Every tag in use, to filter by with a click.
+        let (wanted, _) = tags::split_query(&self.query);
+        let all = self.tags.all();
+        let tag_bar = (!all.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .gap(px(space::S4))
+                .mx(px(t.style.row_inset))
+                .mb(px(t.style.row_inset))
+                .text_size(px(fonts::CAPTION))
+                .children(all.into_iter().enumerate().map(|(i, tag)| {
+                    let on = wanted.iter().any(|w| w.eq_ignore_ascii_case(&tag));
+                    chip(&t, if on { ChipTone::Accent } else { ChipTone::Neutral })
+                        .id(("projects-tag", i))
+                        .cursor_pointer()
+                        .child(tag.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| this.toggle_tag(&tag, window, cx)))
+                }))
+        });
         let focused = self.field.read(cx).focus_handle().is_focused(window);
         let field = field_box(&t, focused).flex_1().min_w_0().child(self.field.clone());
         let top = div()
@@ -739,7 +858,11 @@ impl Render for ProjectsView {
             // The field's moves, before the editor runs them (keys arrive
             // as commands): up and down go through the list; with no
             // filter, left and right fold and unfold.
-            .capture_action(cx.listener(|this, action: &RunCommand, _, cx| {
+            .capture_action(cx.listener(|this, action: &RunCommand, window, cx| {
+                // Keys in the tags field are its own.
+                if !this.field.read(cx).focus_handle().is_focused(window) {
+                    return;
+                }
                 let fold = |this: &mut Self, open: bool, cx: &mut Context<Self>| {
                     if let Some(Row::Folder { path, .. }) = this.cursor.and_then(|i| this.rows.get(i)).cloned() {
                         this.toggle(&path, open, cx);
@@ -759,13 +882,17 @@ impl Render for ProjectsView {
             }))
             // Ctrl Enter, which nothing in the field takes (Shift Enter
             // comes as a command, above).
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "enter" && e.keystroke.modifiers.control {
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "enter"
+                    && e.keystroke.modifiers.control
+                    && this.field.read(cx).focus_handle().is_focused(window)
+                {
                     this.activate(true, cx);
                     cx.stop_propagation();
                 }
             }))
             .child(top)
+            .children(tag_bar)
             .child(list)
     }
 }

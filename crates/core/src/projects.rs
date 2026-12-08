@@ -4,6 +4,7 @@
 
 pub mod detect;
 pub mod metadata;
+pub mod tags;
 
 use std::{
     cmp::Ordering,
