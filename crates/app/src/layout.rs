@@ -30,6 +30,8 @@ pub enum TabKind {
     Projects,
     /// Where the last symbol searched for is used.
     References,
+    /// The project's problems, as its language servers report them.
+    Problems,
     /// A file in a viewer (Stele: project/yaat/architecture/viewer-tabs):
     /// the viewer's registered id, the path relative to the project root.
     Viewer { viewer: String, path: PathBuf },

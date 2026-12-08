@@ -611,6 +611,7 @@ impl Workspace {
                 TabKind::Terminals => "terminals",
                 TabKind::Projects => "projects",
                 TabKind::References => "references",
+                TabKind::Problems => "problems",
                 TabKind::Viewer { .. } => "viewer",
                 TabKind::GitDiff { .. } => "git_diff",
                 TabKind::SourceControl => "source_control",
@@ -1024,6 +1025,14 @@ impl Workspace {
                 self.subscriptions.insert(tab, sub);
                 Item::References(view)
             }
+            TabKind::Problems => {
+                let view = cx.new(|cx| crate::problems::ProblemsView::new(self.root.clone(), theme, cx));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    crate::problems::ProblemsEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
+                });
+                self.subscriptions.insert(tab, sub);
+                Item::Viewer(view.into())
+            }
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
                 let (weak, full) = (workspace.clone(), self.root.join(path));
@@ -1125,6 +1134,17 @@ impl Workspace {
             editor.update(cx, |e, cx| e.go_to_position(at, encoding, cx));
         }
         self.focus_tab = Some(tab);
+        self.changed(cx);
+    }
+
+    /// Shows the Problems tab, in the bottom dock unless it was moved.
+    pub fn show_problems(&mut self, cx: &mut Context<Self>) {
+        let tab = match self.layout.find_tab(&TabKind::Problems) {
+            Some(tab) => tab,
+            None => self.layout.add_tab(TabKind::Problems, self.layout.dock_pane(DockSide::Bottom)),
+        };
+        self.layout.activate(tab);
+        self.ensure_item(tab, &TabKind::Problems, cx);
         self.changed(cx);
     }
 
@@ -1698,6 +1718,7 @@ impl Workspace {
                 .into()
             }
             TabKind::References => "References".into(),
+            TabKind::Problems => "Problems".into(),
             // A viewer names its tab; until then, the file name.
             TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
                 path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()

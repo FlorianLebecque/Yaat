@@ -12,7 +12,7 @@ use std::{
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, div, prelude::*, px};
 use serde::{Deserialize, Serialize};
 use yaat_core::syntax::Language;
-use yaat_lsp::{Client, Diagnostic, ServerEvent, servers};
+use yaat_lsp::{Client, Diagnostic, Encoding, ServerEvent, Severity, servers};
 use yaat_ui::{
     components::tip,
     theme::{metrics, space},
@@ -106,6 +106,36 @@ impl Module for LspModule {
             )
         })
         .command("lsp.restart");
+        r.command("lsp.problems", "Show Problems", |w, _, cx| w.show_problems(cx)).key("ctrl-shift-m");
+        // The project's errors and warnings; a click lists them.
+        r.status_item("lsp.problems", StatusSide::Left, |s, cx| {
+            let lsp = Lsp::global(cx)?;
+            let lsp = lsp.read(cx);
+            if lsp.servers.is_empty() {
+                return None;
+            }
+            let (errors, warnings) = lsp.counts();
+            let t = s.theme;
+            let count = |n: usize, color| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S4))
+                    .child(div().size(px(metrics::DOT)).rounded_full().bg(if n > 0 { color } else { t.text_faint }))
+                    .child(n.to_string())
+            };
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S10))
+                    .child(count(errors, t.ansi[1]))
+                    .child(count(warnings, t.warning))
+                    .into_any_element(),
+            )
+        })
+        .order(3)
+        .command("lsp.problems");
     }
 }
 
@@ -138,7 +168,8 @@ pub struct Lsp {
     root: PathBuf,
     servers: HashMap<String, Server>,
     docs: HashMap<PathBuf, Doc>,
-    diagnostics: HashMap<PathBuf, Vec<Diagnostic>>,
+    /// Each file's problems, with how its server counts characters.
+    diagnostics: HashMap<PathBuf, (Encoding, Vec<Diagnostic>)>,
 }
 
 struct LspGlobal(Entity<Lsp>);
@@ -178,7 +209,25 @@ impl Lsp {
 
     /// The problems a server reported in `path`.
     pub fn diagnostics(&self, path: &Path) -> &[Diagnostic] {
-        self.diagnostics.get(path).map_or(&[], Vec::as_slice)
+        self.diagnostics.get(path).map_or(&[], |(_, d)| d.as_slice())
+    }
+
+    /// Every file's problems, by path, with its server's encoding.
+    pub fn all_diagnostics(&self) -> Vec<(&Path, Encoding, &[Diagnostic])> {
+        let mut out: Vec<_> =
+            self.diagnostics.iter().filter(|(_, (_, d))| !d.is_empty()).map(|(p, (e, d))| (p.as_path(), *e, d.as_slice())).collect();
+        out.sort_by_key(|(p, ..)| *p);
+        out
+    }
+
+    /// How many errors and warnings the project has.
+    pub fn counts(&self) -> (usize, usize) {
+        let all = self.diagnostics.values().flat_map(|(_, d)| d);
+        all.fold((0, 0), |(e, w), d| match d.severity {
+            Severity::Error => (e + 1, w),
+            Severity::Warning => (e, w + 1),
+            _ => (e, w),
+        })
     }
 
     /// The ready server holding `path`.
@@ -276,6 +325,7 @@ impl Lsp {
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
             let ready = client.initialize(&root).await;
+            let encoding = client.encoding();
             let k = key.clone();
             this.update(cx, |lsp, cx| {
                 let waiting = match lsp.servers.remove(&k) {
@@ -302,7 +352,7 @@ impl Lsp {
                 let gone = this
                     .update(cx, |lsp, cx| match event {
                         ServerEvent::Diagnostics { path, diagnostics } => {
-                            lsp.diagnostics.insert(path, diagnostics);
+                            lsp.diagnostics.insert(path, (encoding, diagnostics));
                             cx.notify();
                         }
                         ServerEvent::Exited => {

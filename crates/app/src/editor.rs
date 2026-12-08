@@ -114,7 +114,7 @@ type LineProblems = std::collections::HashMap<usize, (Severity, Vec<(std::ops::R
 
 /// A problem's colour: errors in the theme's red, warnings in its warning
 /// hue, the rest faint.
-fn severity_color(t: &Theme, s: Severity) -> Hsla {
+pub(crate) fn severity_color(t: &Theme, s: Severity) -> Hsla {
     match s {
         Severity::Error => t.ansi[1],
         Severity::Warning => t.warning,

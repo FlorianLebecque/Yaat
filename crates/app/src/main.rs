@@ -27,6 +27,7 @@ mod markdown;
 mod markdown_view;
 mod project_icons;
 mod project_switcher;
+mod problems;
 mod references;
 mod terminal_view;
 mod terminals_view;
