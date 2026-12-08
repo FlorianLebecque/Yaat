@@ -165,13 +165,12 @@ impl Module for GitModule {
             cx.set_global(RevealBranches(repo));
             w.reveal_view(TabKind::SourceControl, cx);
         });
-        // Who last changed the caret's line, and when.
+        // Who last changed the caret's line, and when; nothing on a line
+        // not committed yet.
         r.status_item("git.blame", StatusSide::Left, |s, cx| {
             let editor = crate::editor::active(cx)?;
-            let text = match editor.read(cx).caret_blame(cx)? {
-                Some(c) => format!("{}, {}", c.author, git::ago(c.time, crate::editor::now_secs())),
-                None => "Not committed yet".to_string(),
-            };
+            let c = editor.read(cx).caret_blame(cx)??;
+            let text = format!("{}, {}", c.author, git::ago(c.time, crate::editor::now_secs()));
             Some(div().text_color(s.theme.text_faint).child(text).into_any_element())
         })
         .order(2);

@@ -2470,12 +2470,13 @@ impl Render for Editor {
         } else {
             Default::default()
         };
-        // Who last changed the caret's line, faint after its text.
+        // Who last changed the caret's line, faint after its text; nothing
+        // on a line not committed yet.
         let blame_line = (self.mode == Mode::File).then(|| b.line_of(self.edit.primary().head));
-        let blame_text = self.caret_blame(cx).map(|c| match c {
-            Some(c) => format!("{}, {} • {}", c.author, core_git::ago(c.time, now_secs()), c.summary),
-            None => "Not committed yet".to_string(),
-        });
+        let blame_text = self
+            .caret_blame(cx)
+            .flatten()
+            .map(|c| format!("{}, {} • {}", c.author, core_git::ago(c.time, now_secs()), c.summary));
         let band = (self.mode == Mode::File).then_some(settings.line_highlight).filter(|h| *h != LineHighlight::None);
         let mut band_ys: Vec<(usize, f32)> = if !carets.is_empty() {
             carets.iter().map(|g| ((g[1].target / line_h).round() as usize, g[1].value)).collect()
