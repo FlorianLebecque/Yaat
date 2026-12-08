@@ -60,6 +60,21 @@ pub enum DiffOf {
 }
 
 impl TabKind {
+    /// A panel every project has once (the file tree, the Terminals list):
+    /// where it sits in the docks is shared by every project.
+    pub fn is_panel(&self) -> bool {
+        matches!(
+            self,
+            TabKind::FileTree
+                | TabKind::Agents
+                | TabKind::Terminals
+                | TabKind::Projects
+                | TabKind::References
+                | TabKind::Problems
+                | TabKind::SourceControl
+        )
+    }
+
     /// The project file the tab shows, relative to the root.
     pub fn file(&self) -> Option<&Path> {
         match self {
@@ -481,6 +496,153 @@ impl Layout {
     }
 }
 
+/// The docks as every project shares them (Florian, 2026-12-08): their
+/// splits, sizes and whether they are open, and in each pane its panels
+/// (`TabKind::is_panel`). A project's own tabs in the docks (an agent's
+/// session, a terminal, a file) are not in it; they stay with the project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SharedDocks {
+    pub left: SharedDock,
+    pub right: SharedDock,
+    pub bottom: SharedDock,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SharedDock {
+    pub root: SharedNode,
+    pub size: f32,
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SharedNode {
+    /// A pane's panels, in order, and the one shown (an index among them).
+    Pane { panels: Vec<TabKind>, active: usize },
+    Split { axis: Axis, children: Vec<SharedNode>, sizes: Vec<f32> },
+}
+
+impl SharedDocks {
+    fn dock(&self, side: DockSide) -> &SharedDock {
+        match side {
+            DockSide::Left => &self.left,
+            DockSide::Right => &self.right,
+            DockSide::Bottom => &self.bottom,
+        }
+    }
+}
+
+impl Layout {
+    /// The docks' arrangement to share with every project.
+    pub fn shared_docks(&self) -> SharedDocks {
+        let node = |n: &Node| self.shared_node(n);
+        let dock = |side: DockSide| {
+            let d = self.dock(side);
+            SharedDock { root: node(&d.root), size: d.size, open: d.open }
+        };
+        SharedDocks { left: dock(DockSide::Left), right: dock(DockSide::Right), bottom: dock(DockSide::Bottom) }
+    }
+
+    fn shared_node(&self, node: &Node) -> SharedNode {
+        match node {
+            Node::Pane(id) => {
+                let pane = &self.panes[id];
+                let panels: Vec<TabKind> = pane.tabs.iter().map(|t| self.tabs[t].clone()).filter(TabKind::is_panel).collect();
+                // The shown tab, if a panel; else the first.
+                let active = pane
+                    .active_tab()
+                    .and_then(|t| panels.iter().position(|k| *k == self.tabs[&t]))
+                    .unwrap_or(0);
+                SharedNode::Pane { panels, active }
+            }
+            Node::Split { axis, children, sizes } => SharedNode::Split {
+                axis: *axis,
+                children: children.iter().map(|c| self.shared_node(c)).collect(),
+                sizes: sizes.clone(),
+            },
+        }
+    }
+
+    /// Arranges the docks as `shared` says. Panels come from wherever they
+    /// were in the docks (keeping their tab, so their state); a panel the
+    /// editor area holds stays there. The project's own dock tabs go back to
+    /// the pane at the same place in their dock (the n-th pane, else the last).
+    pub fn apply_shared_docks(&mut self, shared: &SharedDocks) {
+        let in_center: Vec<TabKind> =
+            self.center_panes().iter().flat_map(|p| self.panes[p].tabs.iter().map(|t| self.tabs[t].clone())).collect();
+        // Panels anywhere in the docks, by kind; the project's own tabs, by dock and pane.
+        let mut panels: Vec<(TabKind, TabId)> = Vec::new();
+        let mut own: Vec<(DockSide, usize, Vec<TabId>)> = Vec::new();
+        for side in DockSide::ALL {
+            for (i, pane) in self.panes_in(Region::Dock(side)).into_iter().enumerate() {
+                let tabs = self.panes.remove(&pane).unwrap_or_default().tabs;
+                let (mine, theirs): (Vec<TabId>, Vec<TabId>) = tabs.into_iter().partition(|t| self.tabs[t].is_panel());
+                panels.extend(mine.into_iter().map(|t| (self.tabs[&t].clone(), t)));
+                own.push((side, i, theirs));
+            }
+        }
+        // Panels the shared arrangement leaves out are closed.
+        let placed: Vec<TabKind> = DockSide::ALL.iter().flat_map(|s| shared_panels(&shared.dock(*s).root)).collect();
+        for (kind, tab) in &panels {
+            if !placed.contains(kind) || in_center.contains(kind) {
+                self.tabs.remove(tab);
+            }
+        }
+        for side in DockSide::ALL {
+            let d = shared.dock(side);
+            let mut panes = Vec::new();
+            let root = self.build_shared(&d.root, &mut panels, &in_center, &mut panes);
+            let dock = self.dock_mut(side);
+            dock.root = root;
+            dock.size = d.size;
+            dock.open = d.open;
+            for (s, i, tabs) in own.iter().filter(|(s, ..)| *s == side) {
+                debug_assert_eq!(*s, side);
+                let pane = panes[(*i).min(panes.len() - 1)];
+                self.panes.get_mut(&pane).unwrap().tabs.extend(tabs);
+            }
+        }
+        // Dropping panels may leave a dock's pane empty.
+        self.cleanup();
+    }
+
+    fn build_shared(&mut self, node: &SharedNode, panels: &mut Vec<(TabKind, TabId)>, in_center: &[TabKind], panes: &mut Vec<PaneId>) -> Node {
+        match node {
+            SharedNode::Pane { panels: kinds, active } => {
+                let pane = self.new_pane();
+                panes.push(pane);
+                let mut tabs = Vec::new();
+                for kind in kinds.iter().filter(|k| !in_center.contains(k)) {
+                    let tab = match panels.iter().position(|(k, _)| k == kind) {
+                        Some(i) => panels.remove(i).1,
+                        None => {
+                            let tab = self.next();
+                            self.tabs.insert(tab, kind.clone());
+                            tab
+                        }
+                    };
+                    tabs.push(tab);
+                }
+                let p = self.panes.get_mut(&pane).unwrap();
+                p.active = (*active).min(tabs.len().saturating_sub(1));
+                p.tabs = tabs;
+                Node::Pane(pane)
+            }
+            SharedNode::Split { axis, children, sizes } => Node::Split {
+                axis: *axis,
+                children: children.iter().map(|c| self.build_shared(c, panels, in_center, panes)).collect(),
+                sizes: sizes.clone(),
+            },
+        }
+    }
+}
+
+fn shared_panels(node: &SharedNode) -> Vec<TabKind> {
+    match node {
+        SharedNode::Pane { panels, .. } => panels.clone(),
+        SharedNode::Split { children, .. } => children.iter().flat_map(shared_panels).collect(),
+    }
+}
+
 /// A rectangle. In the editor area's unit space (0..1 on both axes) for pane
 /// geometry; in pixels for hit-testing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -647,6 +809,59 @@ mod tests {
 
     fn file(layout: &mut Layout, name: &str) -> TabId {
         layout.open(TabKind::File(name.into()))
+    }
+
+    fn kinds(l: &Layout, side: DockSide) -> Vec<Vec<TabKind>> {
+        l.panes_in(Region::Dock(side)).iter().map(|p| l.panes[p].tabs.iter().map(|t| l.tabs[t].clone()).collect()).collect()
+    }
+
+    #[test]
+    fn docks_arranged_in_one_project_arrange_every_other() {
+        // Project A: Terminals in the right dock, Projects under the file tree, wider docks.
+        let mut a = Layout::default();
+        let terminals = a.add_tab(TabKind::Terminals, a.dock_pane(DockSide::Right));
+        let projects = a.add_tab(TabKind::Projects, a.dock_pane(DockSide::Left));
+        a.move_tab(projects, Target::Split { pane: a.dock_pane(DockSide::Left), edge: Edge::Bottom });
+        a.left.size = 300.;
+        a.right.open = true;
+        a.activate(terminals);
+        let shared = a.shared_docks();
+        // Its agent session is its own: not shared.
+        assert_eq!(shared.right.root, SharedNode::Pane { panels: vec![TabKind::Terminals], active: 0 });
+
+        // Project B: its own agent in the right dock, a file open, Terminals in the bottom dock.
+        let mut b = Layout::default();
+        let agent = b.find_tab(&TabKind::Agent).unwrap();
+        let file = b.open(TabKind::File("main.rs".into()));
+        let old_terminals = b.add_tab(TabKind::Terminals, b.dock_pane(DockSide::Bottom));
+        let tree = b.find_tab(&TabKind::FileTree).unwrap();
+        b.apply_shared_docks(&shared);
+        assert_eq!(kinds(&b, DockSide::Left), [vec![TabKind::FileTree], vec![TabKind::Projects]]);
+        assert_eq!(kinds(&b, DockSide::Right), [vec![TabKind::Terminals, TabKind::Agent]]);
+        assert_eq!(kinds(&b, DockSide::Bottom), [Vec::<TabKind>::new()]);
+        // Panels keep their tab (and so their state), the agent its session, the file its pane.
+        assert_eq!(b.find_tab(&TabKind::Terminals), Some(old_terminals));
+        assert_eq!(b.find_tab(&TabKind::FileTree), Some(tree));
+        assert!(b.pane_of(agent).is_some() && b.center_panes().contains(&b.pane_of(file).unwrap()));
+        assert_eq!((b.left.size, b.right.open), (300., true));
+        // The right pane shows the panel that was shown.
+        let right = b.dock_pane(DockSide::Right);
+        assert_eq!(b.panes[&right].active_tab(), Some(old_terminals));
+        // Saved and read back, it is the same.
+        let json = serde_json::to_string(&shared).unwrap();
+        assert_eq!(serde_json::from_str::<SharedDocks>(&json).unwrap(), shared);
+    }
+
+    #[test]
+    fn a_panel_the_editor_area_holds_stays_there() {
+        let mut a = Layout::default();
+        a.add_tab(TabKind::Problems, a.dock_pane(DockSide::Bottom));
+        let shared = a.shared_docks();
+        let mut b = Layout::default();
+        let problems = b.open(TabKind::Problems);
+        b.apply_shared_docks(&shared);
+        assert_eq!(b.tabs.values().filter(|k| **k == TabKind::Problems).count(), 1);
+        assert!(b.center_panes().contains(&b.pane_of(problems).unwrap()));
     }
 
     #[test]
