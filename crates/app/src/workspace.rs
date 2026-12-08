@@ -24,7 +24,7 @@ use gpui::{
 };
 use yaat_ui::{
     Theme,
-    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows, Surfaces, meter, IconShape, icon_button_base},
+    components::{ButtonKind, ButtonSize, ShadowSize, button_base, glass, icon_button, line, shadows, Surfaces, meter, IconShape, icon_button_base, tip},
     motion::{self, Enter, GLIDE_TAU, Glide},
     theme::{fonts, metrics, space},
 };
@@ -2274,10 +2274,9 @@ impl Workspace {
         let tint = registry::settings::<project_switcher::ProjectsSettings>(cx, None)
             .title_bar_tint
             .then(|| project_switcher::title_tint(&self.root, t.is_dark, window.is_window_active()));
-        let title = match self.active_file() {
-            Some(path) => path.strip_prefix(&self.root).unwrap_or(&path).display().to_string(),
-            None => "Yaat".to_string(),
-        };
+        let project = self.root.file_name().map_or_else(|| self.root.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let file = self.active_file().map(|path| path.strip_prefix(&self.root).unwrap_or(&path).display().to_string());
+        let title_color = tint.map_or(t.text_muted, |(_, fg)| fg);
         div()
             .id("titlebar")
             .h(px(TITLEBAR_H))
@@ -2295,11 +2294,28 @@ impl Workspace {
             .child(self.render_menu_bar(cx))
             .child(div().flex_1())
             .child(
-                line(title)
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
                     .font_family(t.style.font_display)
                     .text_size(px(fonts::BODY))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(tint.map_or(t.text_muted, |(_, fg)| fg)),
+                    .text_color(title_color)
+                    // The project's name opens the Projects panel to switch.
+                    .child(
+                        button_base(&t, "titlebar-project", ButtonKind::Ghost, ButtonSize::Medium)
+                            .flex_none()
+                            .text_color(title_color)
+                            .child(line(project))
+                            .tooltip(tip("Switch Project… (Ctrl Alt P)"))
+                            // Keep the window from starting a move under the button.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| this.show_projects(cx))),
+                    )
+                    .when_some(file, |d, file| {
+                        d.child(div().flex_none().opacity(0.5).child("/")).child(line(file).ml(px(space::S6)))
+                    }),
             )
             .child(div().flex_1())
             .children(cx.try_global::<AccountLimits>().map(|AccountLimits(l)| {
