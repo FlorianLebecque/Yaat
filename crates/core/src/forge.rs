@@ -1,6 +1,6 @@
 //! Issue trackers ("forges": Gitea, GitHub, GitLab, …) behind one trait, so
 //! a new one is a type and one registration. Each runs its own command line
-//! tool (`tea`, `gh`, `glab`), which holds the sign-in, as `git.rs` runs `git`.
+//! tool (`gt` or `tea`, `gh`, `glab`), which holds the sign-in, as `git.rs` runs `git`.
 
 use std::{
     path::{Path, PathBuf},
@@ -102,16 +102,29 @@ impl Forge for Gitea {
         "Gitea"
     }
 
-    /// The hosts `tea` is signed in to.
+    /// The hosts `gt` or `tea` is signed in to.
     fn serves(&self, host: &str) -> bool {
-        config_names("tea/config.yml", host)
+        gitea_cli(host).is_some()
     }
 
     fn issue(&self, repo: &Path, remote: &Remote, number: u64) -> Result<Issue, String> {
+        let tool = gitea_cli(&remote.host).unwrap_or("gt");
         let at = format!("repos/{}/issues/{number}", remote.path);
-        let issue = cli(repo, "tea", &["api", &at])?;
-        let comments = cli(repo, "tea", &["api", &format!("{at}/comments")])?;
+        let issue = cli(repo, tool, &["api", &at])?;
+        let comments = cli(repo, tool, &["api", &format!("{at}/comments")])?;
         Ok(github_shaped(&issue, &comments))
+    }
+}
+
+/// The Gitea command line tool signed in to `host`: `gt` (gitea-cli), or
+/// `tea`, which it replaces.
+fn gitea_cli(host: &str) -> Option<&'static str> {
+    if config_names("gitea-cli/hosts.yml", host) {
+        Some("gt")
+    } else if config_names("tea/config.yml", host) {
+        Some("tea")
+    } else {
+        None
     }
 }
 
