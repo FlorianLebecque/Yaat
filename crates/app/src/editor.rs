@@ -667,6 +667,8 @@ pub struct Editor {
     hover_gen: u64,
     /// A pointer rest in the hover card's safe zone, waiting for AIM_DELAY.
     aim_gen: u64,
+    /// The line under the pointer, whose blame shows after its text.
+    pointer_line: Option<usize>,
     /// The focus of the last hover card, to give back to the editor when
     /// the card goes while holding it.
     hover_focus: Option<FocusHandle>,
@@ -816,6 +818,7 @@ impl Editor {
             hover: None,
             hover_gen: 0,
             aim_gen: 0,
+            pointer_line: None,
             hover_focus: None,
             rename: None,
             completion: None,
@@ -896,8 +899,13 @@ impl Editor {
     /// Who last changed the line holding the caret: Some(None) when it
     /// changed since HEAD; None without a blame.
     pub fn caret_blame(&self, cx: &App) -> Option<Option<&core_git::Commit>> {
+        self.blame_of(self.buffer.read(cx).buffer.line_of(self.edit.primary().head))
+    }
+
+    /// Who last changed `line` (None inside: not committed yet); None when
+    /// the file has no blame.
+    fn blame_of(&self, line: usize) -> Option<Option<&core_git::Commit>> {
         let blame = self.blame.as_ref()?;
-        let line = self.buffer.read(cx).buffer.line_of(self.edit.primary().head);
         Some(self.line_blame.get(line).copied().flatten().map(|i| &blame.commits[i]))
     }
 
@@ -1825,6 +1833,11 @@ impl Editor {
             return;
         }
         let at = self.offset_at(p, window, cx);
+        let line = Some(self.buffer.read(cx).buffer.line_of(at));
+        if self.pointer_line != line {
+            self.pointer_line = line;
+            cx.notify();
+        }
         if let Some(h) = self.hover.as_mut() {
             if h.word.start <= at && at < h.word.end.max(h.word.start + 1) {
                 h.aim_from = Some(p);
@@ -2496,11 +2509,11 @@ impl Render for Editor {
         } else {
             Default::default()
         };
-        // Who last changed the caret's line, faint after its text; nothing
-        // on a line not committed yet.
-        let blame_line = (self.mode == Mode::File).then(|| b.line_of(self.edit.primary().head));
-        let blame_text = self
-            .caret_blame(cx)
+        // Who last changed the line under the pointer, faint after its
+        // text; nothing on a line not committed yet.
+        let blame_line = self.pointer_line.filter(|_| self.mode == Mode::File);
+        let blame_text = blame_line
+            .and_then(|line| self.blame_of(line))
             .flatten()
             .map(|c| format!("{}, {} • {}", c.author, core_git::ago(c.time, now_secs()), c.summary));
         let band = (self.mode == Mode::File).then_some(settings.line_highlight).filter(|h| *h != LineHighlight::None);
@@ -2833,6 +2846,9 @@ impl Render for Editor {
                         let on_card = this.hover.as_ref().and_then(|h| h.bounds.get()).is_some_and(|b| b.contains(&window.mouse_position()));
                         if !*hovered && !on_card {
                             this.hide_hover(cx);
+                        }
+                        if !*hovered && this.pointer_line.take().is_some() {
+                            cx.notify();
                         }
                     }))
                     .children(self.render_hover(window, cx))
