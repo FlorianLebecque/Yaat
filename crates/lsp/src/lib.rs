@@ -70,6 +70,9 @@ pub struct Diagnostic {
     pub message: String,
     /// Who found it (`rustc`, `intelephense`), when the server says.
     pub source: Option<String>,
+    /// Its code (`E0433`, `2322`), and the page explaining it.
+    pub code: Option<String>,
+    pub href: Option<String>,
     /// As sent: a code action request gives it back to the server.
     pub raw: Value,
 }
@@ -533,8 +536,133 @@ fn diagnostic(v: &Value) -> Option<Diagnostic> {
         },
         message: v["message"].as_str()?.to_string(),
         source: v["source"].as_str().map(str::to_string),
+        code: match &v["code"] {
+            Value::String(c) => Some(c.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        },
+        href: v["codeDescription"]["href"].as_str().map(str::to_string),
         raw: v.clone(),
     })
+}
+
+/// A quoted name or type at least this long goes on its own lines, as a
+/// code block.
+const LONG_CODE: usize = 48;
+
+/// A problem's message as Markdown that reads well (after VS Code's Pretty
+/// TypeScript Errors): each line of it kept, names and types the server
+/// quotes (`'string'`, `"x"`, `` `Vec<u8>` ``) shown as code, long ones as
+/// blocks, the rest escaped; then who found it and its code, linked to the
+/// page explaining it when the server gives one.
+pub fn readable(d: &Diagnostic) -> String {
+    // A code span the server ends with blank lines (rust-analyzer's
+    // `use x;\n\n`) closes on its own line.
+    let message = if d.message.matches('`').count().is_multiple_of(2) {
+        d.message.split('`').enumerate().map(|(i, part)| if i % 2 == 1 { part.trim_end() } else { part }).collect::<Vec<_>>().join("`")
+    } else {
+        d.message.clone()
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for line in message.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()) {
+        lines.extend(readable_line(line));
+    }
+    let mut out = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        let block = line.starts_with("```");
+        let prev_block = i > 0 && lines[i - 1].starts_with("```");
+        if i > 0 {
+            // Lines of one message break, not new paragraphs; blocks stand apart.
+            out.push_str(if block || prev_block { "\n\n" } else { "\\\n" });
+        }
+        out.push_str(line);
+    }
+    let code = d.code.as_deref().map(|c| match &d.href {
+        Some(href) => format!("[{}]({href})", escape(c)),
+        None => escape(c),
+    });
+    let by = match (d.source.as_deref(), code) {
+        (Some(s), Some(c)) => Some(format!("{}({c})", escape(s))),
+        (Some(s), None) => Some(escape(s)),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    };
+    if let Some(by) = by {
+        out.push_str(&format!("\n\n*{by}*"));
+    }
+    out
+}
+
+/// One line of a message: its text escaped and its quoted parts as code; a
+/// long quoted part splits it, as a code block between the text around it.
+fn readable_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (at, c) = chars[i];
+        if let Some(end) = quoted_end(line, &chars, i) {
+            let inner = &line[at + c.len_utf8()..chars[end].0];
+            if inner.chars().count() >= LONG_CODE {
+                if !text.trim().is_empty() {
+                    out.push(text.trim_end().to_string());
+                }
+                text.clear();
+                out.push(format!("```\n{inner}\n```"));
+            } else {
+                text.push_str(&code_span(inner));
+            }
+            i = end + 1;
+            continue;
+        }
+        text.push_str(&escape(&c.to_string()));
+        i += 1;
+    }
+    if !text.trim().is_empty() || out.is_empty() {
+        out.push(text.trim().to_string());
+    }
+    out
+}
+
+/// Where a quote opening at `chars[i]` closes: a quote (`'`, `"`, or a
+/// backtick) after the line's start, a space or an opening bracket, closed
+/// by the same quote before its end, a space or punctuation. An apostrophe
+/// inside a word (`can't`) opens nothing.
+fn quoted_end(line: &str, chars: &[(usize, char)], i: usize) -> Option<usize> {
+    let q = chars[i].1;
+    if !matches!(q, '\'' | '"' | '`') {
+        return None;
+    }
+    if i > 0 && !matches!(chars[i - 1].1, ' ' | '(' | '[' | '{' | ':' | ',') {
+        return None;
+    }
+    let end = (i + 1..chars.len()).find(|&j| {
+        chars[j].1 == q && chars.get(j + 1).is_none_or(|&(_, n)| n.is_whitespace() || ".,;:)]}!?".contains(n))
+    })?;
+    // Nothing inside, or a sentence rather than a name: leave it be.
+    let inner = &line[chars[i].0 + 1..chars[end].0];
+    (end > i + 1 && !inner.contains(". ")).then_some(end)
+}
+
+/// `text` as inline code, fenced with enough backticks to hold its own.
+fn code_span(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') { " " } else { "" };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// `text` with Markdown's punctuation escaped, to read as written.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\`*_[]<>#|~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn range_json(r: Range) -> Value {
@@ -876,5 +1004,42 @@ mod tests {
         let off = code_action(&json!({ "title": "Extract", "disabled": { "reason": "No selection" } })).unwrap();
         assert_eq!(off.disabled.as_deref(), Some("No selection"));
         assert!(code_action(&json!({ "kind": "quickfix" })).is_none());
+    }
+
+    fn problem(message: &str, source: Option<&str>, code: Value, href: Option<&str>) -> Diagnostic {
+        let at = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        let mut v = json!({ "range": at, "message": message, "code": code });
+        if let Some(s) = source {
+            v["source"] = json!(s);
+        }
+        if let Some(h) = href {
+            v["codeDescription"] = json!({ "href": h });
+        }
+        diagnostic(&v).unwrap()
+    }
+
+    #[test]
+    fn messages_read_with_their_names_as_code() {
+        // TypeScript quotes types in single quotes; an apostrophe stays one.
+        let ts = problem("Type 'string' is not assignable to type 'number'. It can't be.", Some("ts"), json!(2322), None);
+        assert_eq!(readable(&ts), "Type `string` is not assignable to type `number`. It can't be.\n\n*ts(2322)*");
+        // rust-analyzer's backticks stay code; lines break; the code links.
+        let rust = problem("cannot find type `HashMap<K, V>` in this scope\nuse of undeclared type", Some("rustc"), json!("E0433"), Some("https://doc.rust-lang.org/error_codes/E0433.html"));
+        assert_eq!(
+            readable(&rust),
+            "cannot find type `HashMap<K, V>` in this scope\\\nuse of undeclared type\n\n*rustc([E0433](https://doc.rust-lang.org/error_codes/E0433.html))*"
+        );
+        // Markdown's punctuation outside code reads as written.
+        assert_eq!(readable(&problem("__init__ is *not* <defined>", None, Value::Null, None)), "\\_\\_init\\_\\_ is \\*not\\* \\<defined\\>");
+        let hint = problem("consider importing this struct: `use std::collections::HashMap;\n\n`", None, Value::Null, None);
+        assert_eq!(readable(&hint), "consider importing this struct: `use std::collections::HashMap;`");
+    }
+
+    #[test]
+    fn long_types_stand_as_blocks() {
+        let long = "{ name: string; age: number; email: string; address: string }";
+        let d = problem(&format!("Type '{long}' is missing 'id'."), None, Value::Null, None);
+        assert_eq!(readable(&d), format!("Type\n\n```\n{long}\n```\n\nis missing `id`."));
+        assert_eq!(code_span("a`b"), "``a`b``");
     }
 }

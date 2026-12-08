@@ -42,6 +42,14 @@ pub fn group(all: Vec<(&Path, Encoding, &[Diagnostic])>, root: &Path) -> Vec<Fil
     files
 }
 
+/// Who found a problem, and its code: `rustc(E0433)`.
+fn by(d: &Diagnostic) -> Option<String> {
+    match (&d.source, &d.code) {
+        (Some(s), Some(c)) => Some(format!("{s}({c})")),
+        (s, c) => s.clone().or_else(|| c.clone()),
+    }
+}
+
 fn worst(f: &FileProblems) -> Severity {
     f.problems.iter().map(|d| d.severity).min().unwrap_or(Severity::Hint)
 }
@@ -155,7 +163,7 @@ impl Render for ProblemsView {
                         .pl(px(metrics::GAP - t.style.row_inset + space::S10 + space::S8))
                         .child(div().flex_none().size(px(metrics::DOT)).rounded_full().bg(severity_color(&t, d.severity)))
                         .child(div().flex_1().min_w_0().truncate().text_color(t.text_muted).child(message))
-                        .children(d.source.clone().map(|s| div().flex_none().text_color(t.text_faint).child(s)))
+                        .children(by(d).map(|s| div().flex_none().text_color(t.text_faint).child(s)))
                         .child(
                             div()
                                 .flex_none()
@@ -189,7 +197,7 @@ mod tests {
 
     fn problem(severity: Severity, line: u32) -> Diagnostic {
         let p = Position { line, character: 0 };
-        Diagnostic { range: Range { start: p, end: p }, severity, message: format!("{severity:?} {line}"), source: None, raw: serde_json::Value::Null }
+        Diagnostic { range: Range { start: p, end: p }, severity, message: format!("{severity:?} {line}"), source: None, code: None, href: None, raw: serde_json::Value::Null }
     }
 
     #[test]

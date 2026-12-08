@@ -34,6 +34,7 @@ fn main() -> anyhow::Result<()> {
                 println!("· {} diagnostics", diagnostics.len());
                 for d in &diagnostics {
                     println!("  {:?} {}:{} {}", d.severity, d.range.start.line + 1, d.range.start.character + 1, d.message);
+                    println!("    readable: {:?}", yaat_lsp::readable(d));
                 }
                 problems = diagnostics;
                 break;

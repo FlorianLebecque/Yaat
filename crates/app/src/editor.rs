@@ -33,7 +33,6 @@ use yaat_core::{
     review::Hunk,
     text_file,
     syntax::{self, Block, Kind, Language, LineSpans},
-    text_select::Break,
 };
 use yaat_ui::{
     Theme,
@@ -86,7 +85,8 @@ struct HoverCard {
     /// The word it is about (byte range in the text), and where the pointer was.
     word: std::ops::Range<usize>,
     at: gpui::Point<Pixels>,
-    problems: Vec<(Severity, String)>,
+    /// Each problem's severity and readable message (Markdown, parsed).
+    problems: Vec<(Severity, String, yaat_core::markdown::Doc)>,
     doc: Option<(String, yaat_core::markdown::Doc)>,
     /// Its text, selectable to copy.
     select: Selectable,
@@ -1756,7 +1756,7 @@ impl Editor {
     }
 
     /// The problems the language server reports in this file, as byte
-    /// ranges in its text, with their severity and message.
+    /// ranges in its text, with their severity and readable message (Markdown).
     fn problems(&self, cx: &App) -> Vec<(std::ops::Range<usize>, Severity, String)> {
         let Some(lsp) = Lsp::global(cx).filter(|_| self.mode == Mode::File) else { return Vec::new() };
         let lsp = lsp.read(cx);
@@ -1774,7 +1774,7 @@ impl Editor {
             }
             None => b.len(),
         };
-        diagnostics.iter().map(|d| (offset(d.range.start)..offset(d.range.end), d.severity, d.message.clone())).collect()
+        diagnostics.iter().map(|d| (offset(d.range.start)..offset(d.range.end), d.severity, yaat_lsp::readable(d))).collect()
     }
 
     /// The problems cut per line: byte ranges within each line, an empty one
@@ -1880,11 +1880,14 @@ impl Editor {
     /// word there when it answers.
     fn show_hover(&mut self, at: usize, p: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let word = self.word_at(at, cx);
-        let problems: Vec<(Severity, String)> = self
+        let problems: Vec<(Severity, String, yaat_core::markdown::Doc)> = self
             .problems(cx)
             .into_iter()
             .filter(|(r, ..)| r.start <= at && at <= r.end.max(r.start + 1))
-            .map(|(_, s, m)| (s, m))
+            .map(|(_, s, m)| {
+                let doc = yaat_core::markdown::parse(&m);
+                (s, m, doc)
+            })
             .collect();
         if word.is_empty() && problems.is_empty() {
             return;
@@ -2122,12 +2125,26 @@ impl Editor {
         let problems: Vec<_> = h
             .problems
             .iter()
-            .map(|(s, message)| {
+            .enumerate()
+            .map(|(i, (s, src, doc))| {
+                let message = md_view::render(
+                    &Markdown {
+                        src,
+                        doc,
+                        theme: t,
+                        size: fonts::CAPTION,
+                        reveal: None,
+                        id: format!("hover-problem-{i}").into(),
+                        select: Some(&pieces),
+                        base: None,
+                    },
+                    cx,
+                );
                 div()
                     .flex()
                     .gap(px(space::S6))
                     .child(div().flex_none().mt(px(space::S6)).size(px(metrics::DOT)).rounded_full().bg(severity_color(&t, *s)))
-                    .child(div().min_w_0().text_color(t.text).child(pieces.text(message.clone(), Break::Block)))
+                    .child(div().min_w_0().text_color(t.text).child(message))
             })
             .collect();
         let doc = h.doc.as_ref().map(|(src, doc)| {
