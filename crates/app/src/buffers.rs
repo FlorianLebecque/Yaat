@@ -1,11 +1,14 @@
 //! Open files as shared `core::Buffer`s: every view of a file and every agent
 //! write go through the same buffer, so reviews and undo see one history.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use yaat_core::{
-    buffer::{Author, Buffer, EditError},
+    buffer::{Author, Buffer, EditError, diff_changes},
     text_file::{self, Format},
 };
 
@@ -116,6 +119,74 @@ impl FileBuffer {
         self.buffer.mark_saved();
         Ok(())
     }
+
+    /// Puts back unsaved text kept from a session that closed: one user
+    /// edit over the file's text, so it shows unsaved and undo goes back to
+    /// what is on disk.
+    pub fn restore(&mut self, text: &str) {
+        if self.unreadable.is_some() {
+            return;
+        }
+        let current = self.buffer.text();
+        if current != text {
+            let _ = self.buffer.edit(Author::User, diff_changes(&current, text));
+        }
+    }
+}
+
+/// The unsaved text of a project's files, kept so closing Yaat (or a crash)
+/// loses nothing (Florian, 2026-12-08): written a moment after each change,
+/// and on quit; read when the project opens, each file's put back when its
+/// buffer is first loaded.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Backups(pub BTreeMap<PathBuf, String>);
+
+impl Backups {
+    /// Where `root`'s are kept, in Yaat's state folder.
+    pub fn path(root: &Path) -> Option<PathBuf> {
+        let name = root.to_string_lossy().replace('/', "%");
+        Some(crate::workspace::state_dir()?.join("unsaved").join(format!("{name}.json")))
+    }
+
+    pub fn load(file: &Path) -> Self {
+        std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Writes them, or removes the file when nothing is unsaved.
+    pub fn save(&self, file: &Path) -> std::io::Result<()> {
+        if self.0.is_empty() {
+            return match std::fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(file, serde_json::to_vec(&self.0)?)
+    }
+}
+
+#[test]
+fn unsaved_text_comes_back_as_an_edit_to_undo() {
+    let dir = std::env::temp_dir().join(format!("yaat-backups-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.rs");
+    std::fs::write(&path, "fn a() {}\n").unwrap();
+    let kept = dir.join("unsaved/p.json");
+    let mut backups = Backups::default();
+    backups.0.insert(path.clone(), "fn a() { b() }\n".into());
+    backups.save(&kept).unwrap();
+    let mut file = FileBuffer::load(&path, encoding_rs::WINDOWS_1252);
+    file.restore(&Backups::load(&kept).0[&path]);
+    assert_eq!(file.buffer.text(), "fn a() { b() }\n");
+    assert!(file.buffer.is_dirty());
+    file.buffer.undo(&Author::User).unwrap();
+    assert_eq!(file.buffer.text(), "fn a() {}\n");
+    // Nothing unsaved: the file goes.
+    Backups::default().save(&kept).unwrap();
+    assert!(!kept.exists());
+    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]

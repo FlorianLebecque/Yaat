@@ -220,6 +220,8 @@ const EDGE_HINT: f32 = 3.;
 /// How close to the window edge a dragged tab opens a hidden dock.
 const EDGE_ZONE: f32 = 44.;
 const SAVE_AFTER: Duration = Duration::from_millis(400);
+/// How long edits pause before the unsaved text is kept.
+const BACKUP_AFTER: Duration = Duration::from_millis(500);
 /// The least space around the activity bar's buttons: flush, where no panel
 /// gap pads them, they keep this much from the window edge and the hairlines.
 const ACTIVITY_PAD: f32 = space::S4;
@@ -452,6 +454,10 @@ pub struct Workspace {
     /// How much each file's unsaved dot shows, 0 to 1: it fades in on the
     /// first unsaved change and out on save.
     unsaved: HashMap<PathBuf, Glide>,
+    /// Unsaved text kept from the last session, by file, put back when the
+    /// file's buffer first loads; kept until then.
+    backups: crate::buffers::Backups,
+    backup_generation: u64,
     /// Focus this agent tab's prompt on the next frame.
     focus_agent: Option<TabId>,
     /// Focus the bottom dock's active terminal on the next frame.
@@ -520,6 +526,7 @@ impl Workspace {
             .map(|(id, r)| (id, PaneAnim::new(r, r, 1.)))
             .collect();
         project_switcher::remember(&root);
+        let backups = crate::buffers::Backups::path(&root).map(|f| crate::buffers::Backups::load(&f)).unwrap_or_default();
         // Modules start watching the project (its language servers, git).
         for hook in cx.global::<Registry>().project_hooks() {
             hook(&root, cx);
@@ -535,6 +542,8 @@ impl Workspace {
             buffers: HashMap::new(),
             buffer_subscriptions: HashMap::new(),
             unsaved: HashMap::new(),
+            backups,
+            backup_generation: 0,
             focus_agent: None,
             focus_terminal: false,
             focus_tab: None,
@@ -564,6 +573,12 @@ impl Workspace {
             system_dark: appearance::system_is_dark(window),
         };
         settings::watch(&this.root, cx);
+        // Quitting keeps what is unsaved, for next time.
+        cx.on_app_quit(|this, cx| {
+            this.write_backups(cx);
+            async {}
+        })
+        .detach();
         this.settings_problems = cx.global::<Registry>().problems();
         appearance::apply(this.system_dark, cx);
         this.theme = *cx.global::<Theme>();
@@ -764,6 +779,7 @@ impl Workspace {
             project_switcher::open_in_new_window(path);
         } else if path != self.root {
             save_layout(&self.root, &self.layout);
+            self.write_backups(cx);
             self.switch_to = Some(path.to_path_buf());
             cx.notify();
         }
@@ -2021,10 +2037,62 @@ impl Workspace {
     /// The open buffer of a file, loaded on first use and shared by its tabs.
     fn buffer_for(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Entity<FileBuffer> {
         let fallback = registry::settings::<crate::buffers::FilesSettings>(cx, None).fallback();
-        let buffer = self.buffers.entry(path.clone()).or_insert_with(|| cx.new(|_| FileBuffer::load(&path, fallback))).clone();
+        let kept = self.backups.0.get(&path).cloned();
+        let buffer = self
+            .buffers
+            .entry(path.clone())
+            .or_insert_with(|| {
+                cx.new(|_| {
+                    let mut file = FileBuffer::load(&path, fallback);
+                    // Left unsaved when Yaat last closed: it comes back.
+                    if let Some(text) = kept {
+                        file.restore(&text);
+                    }
+                    file
+                })
+            })
+            .clone();
         sync_lsp(&path, &buffer, false, cx);
         self.watch_unsaved(path, &buffer, cx);
         buffer
+    }
+
+    /// Writes what is unsaved a moment after changes pause.
+    fn backup_soon(&mut self, cx: &mut Context<Self>) {
+        self.backup_generation += 1;
+        let generation = self.backup_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BACKUP_AFTER).await;
+            this.update(cx, |this, cx| {
+                if this.backup_generation == generation {
+                    this.write_backups(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Keeps every unsaved buffer's text (and what was kept for files not
+    /// opened since) in the project's backups; nothing unsaved removes them.
+    fn write_backups(&mut self, cx: &App) {
+        let mut kept: std::collections::BTreeMap<PathBuf, String> =
+            self.backups.0.iter().filter(|(p, _)| !self.buffers.contains_key(*p)).map(|(p, t)| (p.clone(), t.clone())).collect();
+        for (path, buffer) in &self.buffers {
+            let file = buffer.read(cx);
+            if file.buffer.is_dirty() && file.unreadable.is_none() {
+                kept.insert(path.clone(), file.buffer.text());
+            }
+        }
+        if kept == self.backups.0 {
+            return;
+        }
+        self.backups.0 = kept;
+        if let Some(file) = crate::buffers::Backups::path(&self.root)
+            && let Err(e) = self.backups.save(&file)
+        {
+            eprintln!("yaat: cannot keep the unsaved files in {}: {e}", file.display());
+        }
     }
 
     fn watch_unsaved(&mut self, path: PathBuf, buffer: &Entity<FileBuffer>, cx: &mut Context<Self>) {
@@ -2035,6 +2103,7 @@ impl Workspace {
         self.unsaved.insert(path.clone(), Glide::new(if dirty { 1. } else { 0. }));
         let watched = path.clone();
         let sub = cx.observe(buffer, move |this, buffer, cx| {
+            this.backup_soon(cx);
             let target = if buffer.read(cx).buffer.is_dirty() { 1. } else { 0. };
             // Written to disk: it was unsaved and is no longer.
             let saved = target == 0. && this.unsaved.get(&watched).is_some_and(|g| g.target == 1.);
