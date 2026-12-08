@@ -32,10 +32,12 @@ use yaat_core::{
     review::Hunk,
     text_file,
     syntax::{self, Block, Kind, Language, LineSpans},
+    text_select::Break,
 };
 use yaat_ui::{
     Theme,
     components::{ButtonKind, ButtonSize, Surfaces, button, line},
+    menu::{AIM_DELAY, in_safe_zone},
     motion::{self, Enter, Glide},
     scroll::SmoothScroll,
     scrollbar::{BarMark, ScrollBar},
@@ -52,6 +54,7 @@ use crate::{
     lsp::Lsp,
     markdown::{self as md_view, Markdown},
     registry::{self, Module, Registry, StatusSide},
+    text_select::Selectable,
 };
 
 /// How long the pointer rests on code before its hover card shows.
@@ -84,6 +87,13 @@ struct HoverCard {
     at: gpui::Point<Pixels>,
     problems: Vec<(Severity, String)>,
     doc: Option<(String, yaat_core::markdown::Doc)>,
+    /// Its text, selectable to copy.
+    select: Selectable,
+    /// Where it was drawn last frame: the target of menu aim.
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Menu aim: where the pointer last was on the word, the corner of the
+    /// safe zone toward the card. None once the pointer reached the card.
+    aim_from: Option<gpui::Point<Pixels>>,
 }
 
 /// The rename box: a field under the symbol, filled with its name.
@@ -649,6 +659,11 @@ pub struct Editor {
     /// The hover card shown, and which pointer rest it answers.
     hover: Option<HoverCard>,
     hover_gen: u64,
+    /// A pointer rest in the hover card's safe zone, waiting for AIM_DELAY.
+    aim_gen: u64,
+    /// The focus of the last hover card, to give back to the editor when
+    /// the card goes while holding it.
+    hover_focus: Option<FocusHandle>,
     rename: Option<RenameBox>,
     /// The completion list, and which request it answers.
     completion: Option<completion::Popup>,
@@ -792,6 +807,8 @@ impl Editor {
             theme,
             hover: None,
             hover_gen: 0,
+            aim_gen: 0,
+            hover_focus: None,
             rename: None,
             completion: None,
             completion_gen: 0,
@@ -1799,8 +1816,34 @@ impl Editor {
             return;
         }
         let at = self.offset_at(p, window, cx);
-        if self.hover.as_ref().is_some_and(|h| h.word.start <= at && at < h.word.end.max(h.word.start + 1)) {
-            return;
+        if let Some(h) = self.hover.as_mut() {
+            if h.word.start <= at && at < h.word.end.max(h.word.start + 1) {
+                h.aim_from = Some(p);
+                self.aim_gen += 1;
+                return;
+            }
+            // Menu aim, as toward a submenu: heading for the card keeps it,
+            // unless the pointer rests short of it.
+            if let (Some(from), Some(card)) = (h.aim_from, h.bounds.get())
+                && in_safe_zone(from, card, p)
+            {
+                self.aim_gen += 1;
+                let aim = self.aim_gen;
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(AIM_DELAY).await;
+                    this.update_in(cx, |e, window, cx| {
+                        if e.aim_gen == aim {
+                            if let Some(h) = e.hover.as_mut() {
+                                h.aim_from = None;
+                            }
+                            e.hover_move(window.mouse_position(), window, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+                return;
+            }
         }
         self.hide_hover(cx);
         let generation = self.hover_gen;
@@ -1818,6 +1861,7 @@ impl Editor {
 
     fn hide_hover(&mut self, cx: &mut Context<Self>) {
         self.hover_gen += 1;
+        self.aim_gen += 1;
         if self.hover.take().is_some() {
             cx.notify();
         }
@@ -1836,7 +1880,17 @@ impl Editor {
         if word.is_empty() && problems.is_empty() {
             return;
         }
-        self.hover = Some(HoverCard { word: if word.is_empty() { at..at } else { word.clone() }, at: p, problems, doc: None });
+        let select = Selectable::new(cx);
+        self.hover_focus = Some(select.focus_handle());
+        self.hover = Some(HoverCard {
+            word: if word.is_empty() { at..at } else { word.clone() },
+            at: p,
+            problems,
+            doc: None,
+            select,
+            bounds: Rc::new(Cell::new(None)),
+            aim_from: Some(p),
+        });
         cx.notify();
         let path = self.buffer.read(cx).path.clone();
         let Some(client) = Lsp::global(cx).and_then(|lsp| lsp.read(cx).client(&path)) else { return };
@@ -2049,20 +2103,55 @@ impl Editor {
     }
 
     /// The hover card, drawn over everything and kept inside the window.
-    fn render_hover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// The pointer can go into it (menu aim keeps it on the way) to select
+    /// and copy its text.
+    fn render_hover(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let h = self.hover.as_ref().filter(|h| !h.problems.is_empty() || h.doc.is_some())?;
         let t = self.theme;
-        let problems = h.problems.iter().map(|(s, message)| {
-            div()
-                .flex()
-                .gap(px(space::S6))
-                .child(div().flex_none().mt(px(space::S6)).size(px(metrics::DOT)).rounded_full().bg(severity_color(&t, *s)))
-                .child(div().min_w_0().text_color(t.text).child(message.clone()))
-        });
+        h.select.begin_frame(0., 0., window, cx);
+        let pieces = h.select.group(0);
+        let problems: Vec<_> = h
+            .problems
+            .iter()
+            .map(|(s, message)| {
+                div()
+                    .flex()
+                    .gap(px(space::S6))
+                    .child(div().flex_none().mt(px(space::S6)).size(px(metrics::DOT)).rounded_full().bg(severity_color(&t, *s)))
+                    .child(div().min_w_0().text_color(t.text).child(pieces.text(message.clone(), Break::Block)))
+            })
+            .collect();
         let doc = h.doc.as_ref().map(|(src, doc)| {
-            md_view::render(&Markdown { src, doc, theme: t, size: fonts::CAPTION, reveal: None, id: "hover".into(), select: None, base: None }, cx)
+            md_view::render(
+                &Markdown { src, doc, theme: t, size: fonts::CAPTION, reveal: None, id: "hover".into(), select: Some(&pieces), base: None },
+                cx,
+            )
         });
+        let (bounds, area) = (h.bounds.clone(), self.area.clone());
+        let me = cx.entity().downgrade();
+        // Records where the card is, and lets it go when the pointer leaves
+        // it for somewhere outside the code (over the code, the editor's
+        // own pointer moves decide).
+        let tracker = canvas(
+            move |b, _, _| bounds.set(Some(b)),
+            move |b, _, window, _| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || e.pressed_button.is_some()
+                        || b.contains(&e.position)
+                        || area.get().contains(&e.position)
+                    {
+                        return;
+                    }
+                    me.update(cx, |e, cx| e.hide_hover(cx)).ok();
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         let card = div()
+            .id("hover-card")
+            .relative()
             .max_w(px(HOVER_W))
             .p(px(space::S10))
             .flex()
@@ -2071,9 +2160,22 @@ impl Editor {
             .raised(&t)
             .font_family(t.style.font_ui)
             .text_size(px(fonts::CAPTION))
+            .block_mouse_except_scroll()
+            .cursor_text()
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                // Reached: no more aiming, and leaving it lets it go.
+                if *hovered && let Some(h) = this.hover.as_mut() {
+                    h.aim_from = None;
+                    this.aim_gen += 1;
+                }
+            }))
+            .key_context(h.select.key_context())
+            .track_focus(&h.select.focus_handle())
             .children(problems)
             .when(!h.problems.is_empty() && doc.is_some(), |d| d.child(div().h(px(1.)).bg(t.hairline)))
             .children(doc)
+            .child(tracker)
+            .child(h.select.mouse_layer(cx.entity_id()))
             .fade_in("hover-card");
         Some(gpui::deferred(gpui::anchored().position(h.at + point(px(0.), px(HOVER_GAP))).snap_to_window().child(card)).with_priority(1))
     }
@@ -2230,6 +2332,13 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme = *cx.global::<Theme>();
+        // The hover card went while holding the keys: they come back here.
+        if self.hover.is_none()
+            && let Some(focus) = self.hover_focus.take()
+            && focus.is_focused(window)
+        {
+            window.focus(&self.focus, cx);
+        }
         if !self.folds.is_empty() {
             self.open_folds_at_carets(cx);
         }
@@ -2692,12 +2801,14 @@ impl Render for Editor {
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if !*hovered {
+                    .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                        // Into the hover card keeps it.
+                        let on_card = this.hover.as_ref().and_then(|h| h.bounds.get()).is_some_and(|b| b.contains(&window.mouse_position()));
+                        if !*hovered && !on_card {
                             this.hide_hover(cx);
                         }
                     }))
-                    .children(self.render_hover(cx))
+                    .children(self.render_hover(window, cx))
                     .children(self.go_to.as_ref().map(|g| {
                         div()
                             .absolute()

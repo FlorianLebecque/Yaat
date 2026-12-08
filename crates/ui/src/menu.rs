@@ -35,7 +35,7 @@ const MARGIN: f32 = 8.;
 const BACKDROP: f32 = 100_000.;
 /// How long the pointer may rest in the safe zone, short of the submenu,
 /// before the menu takes it at its word and switches rows.
-const AIM_DELAY: Duration = Duration::from_millis(300);
+pub const AIM_DELAY: Duration = Duration::from_millis(300);
 
 /// One row of a menu.
 #[derive(Clone, Debug, PartialEq)]
