@@ -20,7 +20,7 @@ Settings: `~/.config/yaat/settings.json` (user) and `<project>/.yaat/settings.js
 
 Fonts: the themes' typefaces (Space Grotesk, Chakra Petch, Righteous, Nunito Sans; static TTFs, OFL) are bundled in `crates/app/assets/fonts/` and registered in `main.rs`; Inter and JetBrains Mono come from the system.
 
-The layout (tabs, splits, dock sizes, expanded folders) is saved per project in `~/.local/state/yaat/layouts/`.
+The layout (tabs, splits, dock sizes, expanded folders) is saved per project in `~/.local/state/yaat/layouts/`; the docks' arrangement (which panels sit where, their sizes) is shared by every project in `~/.local/state/yaat/docks.json`. Unsaved changes are kept in `~/.local/state/yaat/unsaved/` and come back when the project reopens. Tab goes to the next stop every `editor.tab_size` columns.
 
 ## Layout
 
