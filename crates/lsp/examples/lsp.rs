@@ -7,7 +7,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use yaat_lsp::{Client, ServerEvent, servers, to_offset, to_position};
+use yaat_lsp::{Client, Position, ServerEvent, servers, to_offset, to_position};
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -88,6 +88,12 @@ fn main() -> anyhow::Result<()> {
         let action = pollster::block_on(client.resolve_code_action(action))?;
         let edits: usize = action.edits.iter().map(|f| f.edits.len()).sum();
         println!("  {} [{:?}{}] {edits} edits{}", action.title, action.kind, if action.preferred { ", preferred" } else { "" }, if action.command.is_some() { " + command" } else { "" });
+    }
+    let end = Position { line: text.lines().count() as u32, character: 0 };
+    let hints = pollster::block_on(client.inlay_hints(&file, yaat_lsp::Range { start: Position { line: 0, character: 0 }, end }))?;
+    println!("· {} inlay hints", hints.len());
+    for h in hints {
+        println!("  {}:{} {:?} [{:?}]", h.position.line + 1, h.position.character + 1, h.label, h.kind);
     }
     let edits = pollster::block_on(client.formatting(&file, 4, true))?;
     println!("· formatted ({} edits)\n{}", edits.len(), yaat_lsp::apply_edits(&text, &edits, client.encoding()));

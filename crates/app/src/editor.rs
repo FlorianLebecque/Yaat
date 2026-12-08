@@ -10,6 +10,7 @@
 
 mod code_actions;
 mod completion;
+mod inlay;
 mod minimap;
 
 use std::{
@@ -143,6 +144,8 @@ pub struct EditorSettings {
     pub minimap: bool,
     /// Ctrl S formats the file with its language server first.
     pub format_on_save: bool,
+    /// The language server's labels inside the code: types, parameter names.
+    pub inlay_hints: bool,
 }
 
 /// Which blocks `editor.guides` draws a guide down.
@@ -174,7 +177,7 @@ pub fn motion_scale(settings: &EditorSettings, cx: &App) -> f32 {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true, format_on_save: false }
+        Self { font_family: None, font_size: fonts::CODE_SIZE, line_height: 22., motion: 1., line_highlight: LineHighlight::All, guides: Guides::All, minimap: true, format_on_save: false, inlay_hints: true }
     }
 }
 
@@ -231,6 +234,12 @@ impl yaat_core::settings::Settings for EditorSettings {
                 key: "format_on_save",
                 title: "Format on save",
                 help: "Saving formats the file first, as its language server would (Format Document, Ctrl Shift I).",
+                kind: Kind::Toggle,
+            },
+            Field {
+                key: "inlay_hints",
+                title: "Inlay hints",
+                help: "Types and parameter names from the language server, faint inside the code.",
                 kind: Kind::Toggle,
             },
         ]
@@ -678,6 +687,7 @@ pub struct Editor {
     completion_gen: u64,
     /// The code actions menu, once asked for.
     actions: Option<code_actions::Actions>,
+    inlay: inlay::Hints,
     _observe: Subscription,
 }
 
@@ -824,11 +834,16 @@ impl Editor {
             completion: None,
             completion_gen: 0,
             actions: None,
+            inlay: Default::default(),
             _observe: observe,
         };
-        // New diagnostics redraw the file.
+        // New diagnostics redraw the file; a server ready gives its hints.
         if let Some(lsp) = Lsp::global(cx) {
-            cx.observe(&lsp, |_, _, cx| cx.notify()).detach();
+            cx.observe(&lsp, |this, _, cx| {
+                this.inlay_servers_changed(cx);
+                cx.notify();
+            })
+            .detach();
         }
         // A commit, a checkout or a staging may change what HEAD holds.
         if let Some(git) = Git::global(cx) {
@@ -1393,6 +1408,8 @@ impl Editor {
         if self.hover.take().is_some() {
             self.hover_gen += 1;
         }
+        // New text gets its inlay hints a moment later.
+        self.request_inlay_hints(cx);
         let file = self.buffer.read(cx);
         let b = &file.buffer;
         let text = b.text();
@@ -1720,7 +1737,9 @@ impl Editor {
         let Some(text) = self.lines.get(line) else { return 0 };
         let piece = SharedString::from(text[start..end.min(text.len())].to_string());
         let x = (position.x - area.origin.x).as_f32() - self.gutter_w() + self.x_offset();
-        let column = if piece.is_empty() { 0 } else { self.shape(&piece, window).closest_index_for_x(px(x.max(0.))) };
+        let column_at = |x: f32| if piece.is_empty() { 0 } else { self.shape(&piece, window).closest_index_for_x(px(x.max(0.))) };
+        // Hints sit between characters in a whole line (a file's never wrap).
+        let column = if start == 0 && end >= text.len() { self.column_past_hints(line, x, column_at, window) } else { column_at(x) };
         // A click past a wrapped row's end lands before the wrap, not on the next row.
         let wrapped = end < text.len();
         let column = if wrapped && column >= piece.len() { piece.char_indices().last().map_or(0, |(i, _)| i) } else { column };
@@ -2109,6 +2128,7 @@ impl Editor {
         let column = at - b.line_start(line);
         self.lines.get(line)?;
         let (row, x) = self.place(line, column, window);
+        let x = x + self.hints_shift(line, column, false, window);
         let area = self.area.get();
         let y = self.pad() + row as f32 * self.line_h - self.scroll.offset();
         Some(Bounds::new(
@@ -2459,12 +2479,19 @@ impl Render for Editor {
         let focused = self.focus.is_focused(window);
         let selection_bg = if focused { t.accent_fill_strong } else { t.accent_fill };
         let b = &self.buffer.read(cx).buffer;
-        let fx = if fading { self.text_motion(b, now, text_in, text_out, window) } else { TextMotion::default() };
+        let mut fx = if fading { self.text_motion(b, now, text_in, text_out, window) } else { TextMotion::default() };
         // Rows sliding in from outside the view are drawn too.
         let reach = (fx.slides.iter().map(|s| s.dy.abs()).sum::<f32>() / line_h).ceil() as usize;
         let first = (((offset - pad) / line_h).floor().max(0.) as usize).saturating_sub(reach);
         let visible = (window.viewport_size().height.as_f32() / line_h).ceil() as usize + 2 + 2 * reach;
         let last = (first + visible).min(self.rows.len());
+        let shown_lines = self.rows[first.min(last)..last].iter().filter_map(|r| match r {
+            Row::Line { ix, .. } => Some(*ix),
+            _ => None,
+        });
+        if self.mode == Mode::File {
+            self.add_inlay_hints(&mut fx, shown_lines.collect::<Vec<_>>().into_iter(), window);
+        }
 
         // Carets glide to their heads. A jump farther than the view snaps:
         // the scroll glide carries it.
@@ -2657,9 +2684,12 @@ impl Render for Editor {
                             .filter_map(|(r, shown)| Some((clip(r)?, shown)))
                             .collect();
                         let (shaped, colors) = self.shape_styled(&text, &highlights, window);
-                        widest = widest.max(shaped.width.as_f32());
                         let line_ix = *ix;
                         let shift = |i: usize| if whole { fx.shift_x(line_ix, i) } else { 0. };
+                        // The line's end, past what stands there too (a chaining hint).
+                        let end_x = shaped.x_for_index(full.len()).as_f32()
+                            + if whole { fx.inline.get(&line_ix).map_or(0., |items| self::shift(items, full.len(), true)) } else { 0. };
+                        widest = widest.max(end_x);
                         let x = |i: usize| shaped.x_for_index(i).as_f32() + shift(i);
                         let inline = if whole { fx.inline.get(ix).cloned().unwrap_or_default() } else { Vec::new() };
                         // A selection that takes the line break shows half a space past the end.
@@ -2684,7 +2714,7 @@ impl Render for Editor {
                                 .absolute()
                                 .top(px(line_h * 0.2))
                                 .bottom(px(line_h * 0.2))
-                                .left(px(x(full.len()) + space_w))
+                                .left(px(end_x + space_w))
                                 .px(px(space_w * 0.5))
                                 .flex()
                                 .items_center()
@@ -2759,12 +2789,12 @@ impl Render for Editor {
                                     .children(blame_text.clone().filter(|_| whole && blame_line == Some(line_ix)).map(|text| {
                                         div()
                                             .absolute()
-                                            .left(px(x(full.len()) + space_w * BLAME_GAP))
+                                            .left(px(end_x + space_w * BLAME_GAP))
                                             .text_color(t.text_faint)
                                             .whitespace_nowrap()
                                             .child(text)
                                     }))
-                                    .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, line_h)),
+                                    .child(motion_line(shaped.clone(), colors, fades, inline, t.text_muted, t.text_faint, line_h)),
                             ))
                     }
                     Row::Removed(text) => row
@@ -2926,6 +2956,7 @@ impl Render for Editor {
                                             fades.clone(),
                                             Vec::new(),
                                             t.text_muted,
+                                            t.text_faint,
                                             line_h,
                                         ))
                                     }))
@@ -3048,6 +3079,8 @@ struct Char {
 enum Inline {
     /// Deleted text at a column, laid out on its own.
     Closing { col: usize, text: Box<ShapedLine>, chars: Vec<Char> },
+    /// An inlay hint at a column, `w` wide: open for good.
+    Hint { col: usize, text: Box<ShapedLine>, w: f32 },
     /// Inserted text: its characters, spans of the line.
     Opening { start: usize, chars: Vec<Char> },
 }
@@ -3055,7 +3088,7 @@ enum Inline {
 impl Inline {
     fn col(&self) -> usize {
         match self {
-            Inline::Closing { col, .. } => *col,
+            Inline::Closing { col, .. } | Inline::Hint { col, .. } => *col,
             Inline::Opening { start, .. } => *start,
         }
     }
@@ -3068,6 +3101,7 @@ impl Inline {
         match self {
             Inline::Closing { col: c, chars, .. } if *c < col || (at_col && *c == col) => chars.iter().map(|c| c.open * c.w).sum(),
             Inline::Opening { chars, .. } => chars.iter().filter(|c| c.span.start < col).map(|c| -(1. - c.open) * c.w).sum(),
+            Inline::Hint { col: c, w, .. } if *c < col || (at_col && *c == col) => *w,
             _ => 0.,
         }
     }
@@ -3075,6 +3109,19 @@ impl Inline {
 
 fn shift(items: &[Inline], col: usize, at_col: bool) -> f32 {
     items.iter().map(|i| i.shift(col, at_col)).sum()
+}
+
+#[test]
+fn a_hint_keeps_the_caret_on_its_left_and_the_text_on_its_right() {
+    let hint = |col: usize, w: f32| Inline::Hint { col, text: Box::default(), w };
+    let items = [hint(3, 20.), hint(7, 5.)];
+    // Before the first hint, nothing moves.
+    assert_eq!(shift(&items, 2, true), 0.);
+    // At its column: the caret stays left of it, the character there moves right.
+    assert_eq!(shift(&items, 3, false), 0.);
+    assert_eq!(shift(&items, 3, true), 20.);
+    // Past both: both widths.
+    assert_eq!(shift(&items, 8, false), 25.);
 }
 
 /// How text that changed a moment ago is drawn this frame (Stele:
@@ -3231,6 +3278,7 @@ fn motion_line(
     fades: Vec<(std::ops::Range<usize>, f32)>,
     items: Vec<Inline>,
     ghost: Hsla,
+    hint: Hsla,
     line_h: f32,
 ) -> impl IntoElement {
     let width = (line.width.as_f32() + shift(&items, line.len(), true)).max(0.);
@@ -3272,7 +3320,7 @@ fn motion_line(
                     }
                     let clip = items.iter().find_map(|it| match it {
                         Inline::Opening { chars, .. } => chars.iter().find(|c| c.span.contains(&i)).and_then(|c| (c.open < 1.).then_some(c.open * c.w)),
-                        Inline::Closing { .. } => None,
+                        Inline::Closing { .. } | Inline::Hint { .. } => None,
                     });
                     let mut color = color_at(i);
                     color.a *= alpha;
@@ -3280,6 +3328,18 @@ fn motion_line(
                 }
             }
             for (k, it) in items.iter().enumerate() {
+                // A hint: its label in the gap it holds open, on a faint pill.
+                if let Inline::Hint { col, text, w } = it {
+                    let x = o.x + line.x_for_index(*col) + px(shift(&items[..k], *col, true));
+                    let pill = Bounds::new(point(x, o.y + px(line_h * 0.15)), size(px(*w), px(line_h * 0.7)));
+                    window.paint_quad(gpui::fill(pill, Hsla { a: 0.07, ..hint }).corner_radii(px(line_h * 0.15)));
+                    for run in &text.runs {
+                        for g in &run.glyphs {
+                            paint(window, x + g.position.x, run.font_id, g, hint, None);
+                        }
+                    }
+                    continue;
+                }
                 let Inline::Closing { col, text, chars } = it else { continue };
                 // After everything before it, including newer ghosts at its column.
                 let mut x = o.x + line.x_for_index(*col) + px(shift(&items[..k], *col, true));

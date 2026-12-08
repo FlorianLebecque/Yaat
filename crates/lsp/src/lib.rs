@@ -146,6 +146,17 @@ pub struct CodeAction {
     pub raw: Value,
 }
 
+/// A label a server shows inside the code (a type, a parameter's name),
+/// before the character at `position`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlayHint {
+    pub position: Position,
+    /// Its text, with the spaces the server asks for around it.
+    pub label: String,
+    /// LSP's `InlayHintKind`: 1 a type, 2 a parameter.
+    pub kind: Option<u8>,
+}
+
 /// A completion answer; `incomplete`: ask again as the word grows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Completions {
@@ -236,6 +247,7 @@ impl Client {
                             "formatting": {},
                             "references": {},
                             "rename": { "prepareSupport": true },
+                            "inlayHint": {},
                             // Edits may come with the action or once it is picked.
                             "codeAction": {
                                 "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
@@ -397,6 +409,13 @@ impl Client {
         params["newName"] = json!(name);
         let result = self.request("textDocument/rename", params).recv().await?.map_err(|e| anyhow!(e))?;
         Ok(workspace_edit(&result))
+    }
+
+    /// The labels the server shows inside `range` (types, parameter names).
+    pub async fn inlay_hints(&self, path: &Path, range: Range) -> anyhow::Result<Vec<InlayHint>> {
+        let params = json!({ "textDocument": { "uri": path_to_uri(path) }, "range": range_json(range) });
+        let result = self.request("textDocument/inlayHint", params).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(result.as_array().map(|all| all.iter().filter_map(inlay_hint).collect()).unwrap_or_default())
     }
 
     /// The fixes and refactorings for `range`, given the problems there.
@@ -669,6 +688,24 @@ fn range_json(r: Range) -> Value {
     json!({
         "start": { "line": r.start.line, "character": r.start.character },
         "end": { "line": r.end.line, "character": r.end.character },
+    })
+}
+
+/// An `InlayHint`: its label a string or parts, padded as asked.
+fn inlay_hint(v: &Value) -> Option<InlayHint> {
+    let text = match &v["label"] {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["value"].as_str()).collect(),
+        _ => return None,
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    let pad = |key: &str| if v[key].as_bool() == Some(true) { " " } else { "" };
+    Some(InlayHint {
+        position: position(&v["position"])?,
+        label: format!("{}{text}{}", pad("paddingLeft"), pad("paddingRight")),
+        kind: v["kind"].as_u64().map(|k| k as u8),
     })
 }
 
@@ -1004,6 +1041,13 @@ mod tests {
         let off = code_action(&json!({ "title": "Extract", "disabled": { "reason": "No selection" } })).unwrap();
         assert_eq!(off.disabled.as_deref(), Some("No selection"));
         assert!(code_action(&json!({ "kind": "quickfix" })).is_none());
+        // Inlay hints: a string label, or parts, padded as asked.
+        let p = json!({ "line": 2, "character": 9 });
+        let ty = inlay_hint(&json!({ "position": p, "label": ": i32", "kind": 1 })).unwrap();
+        assert_eq!((ty.position, ty.label.as_str(), ty.kind), (Position { line: 2, character: 9 }, ": i32", Some(1)));
+        let parts = json!({ "position": p, "label": [{ "value": "count" }, { "value": ":" }], "paddingRight": true });
+        assert_eq!(inlay_hint(&parts).unwrap().label, "count: ");
+        assert!(inlay_hint(&json!({ "position": p, "label": "" })).is_none());
     }
 
     fn problem(message: &str, source: Option<&str>, code: Value, href: Option<&str>) -> Diagnostic {
