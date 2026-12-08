@@ -65,6 +65,12 @@ impl Module for LspModule {
         r.on_project_open(|root, cx| {
             let lsp = Lsp::install(root.to_path_buf(), cx);
             cx.observe(&lsp, |_, _, cx| cx.notify()).detach();
+            // Edits a server asks for (a code action's command) go through
+            // the workspace, as a rename's do.
+            cx.subscribe(&lsp, |w, _, event, cx| match event {
+                LspEvent::ApplyEdits { files, encoding } => w.apply_server_edits(files, *encoding, cx),
+            })
+            .detach();
         });
         r.command("lsp.restart", "Restart Language Servers", |_, _, cx| {
             if let Some(lsp) = Lsp::global(cx) {
@@ -171,6 +177,14 @@ pub struct Lsp {
     /// Each file's problems, with how its server counts characters.
     diagnostics: HashMap<PathBuf, (Encoding, Vec<Diagnostic>)>,
 }
+
+/// What the store tells the workspace.
+pub enum LspEvent {
+    /// A server asked for these edits (`workspace/applyEdit`).
+    ApplyEdits { files: Vec<yaat_lsp::FileEdits>, encoding: Encoding },
+}
+
+impl gpui::EventEmitter<LspEvent> for Lsp {}
 
 struct LspGlobal(Entity<Lsp>);
 
@@ -355,6 +369,7 @@ impl Lsp {
                             lsp.diagnostics.insert(path, (encoding, diagnostics));
                             cx.notify();
                         }
+                        ServerEvent::ApplyEdits(files) => cx.emit(LspEvent::ApplyEdits { files, encoding }),
                         ServerEvent::Exited => {
                             eprintln!("yaat: language server {key} stopped");
                             lsp.servers.insert(key.clone(), Server::Failed(format!("{key} stopped. Click to restart.")));

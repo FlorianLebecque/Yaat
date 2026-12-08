@@ -26,6 +26,7 @@ fn main() -> anyhow::Result<()> {
 
     // Diagnostics come when the server is ready: wait a while for them.
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut problems = Vec::new();
     while std::time::Instant::now() < deadline {
         match events.try_recv() {
             // Servers often clear a file's problems first, then report them.
@@ -34,6 +35,7 @@ fn main() -> anyhow::Result<()> {
                 for d in &diagnostics {
                     println!("  {:?} {}:{} {}", d.severity, d.range.start.line + 1, d.range.start.character + 1, d.message);
                 }
+                problems = diagnostics;
                 break;
             }
             Ok(ServerEvent::Exited) => anyhow::bail!("the server stopped"),
@@ -78,6 +80,13 @@ fn main() -> anyhow::Result<()> {
     for item in list.items.iter().take(8) {
         let imports = pollster::block_on(client.completion_imports(item)).unwrap_or_default();
         println!("  {} [{:?}] {:?} {:?} +{:?}", item.label, item.kind, item.detail, item.insert_text, imports.iter().map(|e| &e.new_text).collect::<Vec<_>>());
+    }
+    let actions = pollster::block_on(client.code_actions(&file, yaat_lsp::Range { start: at, end: at }, &problems))?;
+    println!("· {} code actions", actions.len());
+    for action in actions {
+        let action = pollster::block_on(client.resolve_code_action(action))?;
+        let edits: usize = action.edits.iter().map(|f| f.edits.len()).sum();
+        println!("  {} [{:?}{}] {edits} edits{}", action.title, action.kind, if action.preferred { ", preferred" } else { "" }, if action.command.is_some() { " + command" } else { "" });
     }
     let edits = pollster::block_on(client.formatting(&file, 4, true))?;
     println!("· formatted ({} edits)\n{}", edits.len(), yaat_lsp::apply_edits(&text, &edits, client.encoding()));

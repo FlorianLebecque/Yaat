@@ -8,6 +8,7 @@
 //! one-text-edit-widget): selections from `core::editing`, a caret, mouse
 //! selection.
 
+mod code_actions;
 mod completion;
 mod minimap;
 
@@ -342,6 +343,11 @@ impl Module for EditorModule {
             e.rename_at(at, window, cx)
         });
         edit_command(r, "edit.complete", "Suggest Completions", "ctrl-space", |e, _, cx| e.request_completion(None, cx));
+        edit_command(r, "edit.code_actions", "Code Actions…", "ctrl-.", |e, window, cx| {
+            if e.mode == Mode::File {
+                e.code_actions(window, cx)
+            }
+        });
         edit_command(r, "edit.find_references", "Find References", "shift-f12", |e, _, cx| {
             let at = e.edit.primary().head;
             e.references_at(at, cx)
@@ -668,6 +674,8 @@ pub struct Editor {
     /// The completion list, and which request it answers.
     completion: Option<completion::Popup>,
     completion_gen: u64,
+    /// The code actions menu, once asked for.
+    actions: Option<code_actions::Actions>,
     _observe: Subscription,
 }
 
@@ -812,6 +820,7 @@ impl Editor {
             rename: None,
             completion: None,
             completion_gen: 0,
+            actions: None,
             _observe: observe,
         };
         // New diagnostics redraw the file.
@@ -2831,6 +2840,7 @@ impl Render for Editor {
                             .child(div().flex_none().text_color(t.text_faint).child("line:col"))
                     }))
                     .children(self.render_rename())
+                    .children(self.render_actions())
                     .children(completion)
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))

@@ -26,6 +26,9 @@ use serde_json::{Value, json};
 pub enum ServerEvent {
     /// The problems in one file, replacing the ones it had.
     Diagnostics { path: PathBuf, diagnostics: Vec<Diagnostic> },
+    /// Edits the server asks the editor to make (`workspace/applyEdit`,
+    /// mostly from a code action's command).
+    ApplyEdits(Vec<FileEdits>),
     /// The server stopped (it crashed, or was never found).
     Exited,
 }
@@ -67,6 +70,8 @@ pub struct Diagnostic {
     pub message: String,
     /// Who found it (`rustc`, `intelephense`), when the server says.
     pub source: Option<String>,
+    /// As sent: a code action request gives it back to the server.
+    pub raw: Value,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +122,24 @@ pub struct CompletionItem {
     /// them when the item is resolved.
     pub additional_edits: Vec<TextEdit>,
     /// The item as sent, to resolve it.
+    pub raw: Value,
+}
+
+/// A fix or a refactoring a server offers at a place: edits to make, a
+/// command for the server to run after, or both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeAction {
+    pub title: String,
+    /// `quickfix`, `refactor.extract`, `source.organizeImports`…
+    pub kind: Option<String>,
+    /// The fix the server thinks best.
+    pub preferred: bool,
+    /// Why it cannot be applied here, when the server lists it anyway.
+    pub disabled: Option<String>,
+    pub edits: Vec<FileEdits>,
+    /// Run by the server once the edits are made (`workspace/executeCommand`).
+    pub command: Option<Value>,
+    /// As sent, to resolve it.
     pub raw: Value,
 }
 
@@ -200,6 +223,7 @@ impl Client {
                         "configuration": true,
                         "workspaceFolders": true,
                         "workspaceEdit": { "documentChanges": true },
+                        "applyEdit": true,
                     },
                         "textDocument": {
                             "synchronization": { "didSave": true },
@@ -209,6 +233,17 @@ impl Client {
                             "formatting": {},
                             "references": {},
                             "rename": { "prepareSupport": true },
+                            // Edits may come with the action or once it is picked.
+                            "codeAction": {
+                                "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
+                                    "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                                    "refactor.rewrite", "source", "source.organizeImports",
+                                ] } },
+                                "isPreferredSupport": true,
+                                "disabledSupport": true,
+                                "dataSupport": true,
+                                "resolveSupport": { "properties": ["edit"] },
+                            },
                             // No snippets: what is inserted is plain text.
                             // Imports are asked for once an item is picked (rust-analyzer
                             // completes from crates not imported only then).
@@ -361,6 +396,35 @@ impl Client {
         Ok(workspace_edit(&result))
     }
 
+    /// The fixes and refactorings for `range`, given the problems there.
+    pub async fn code_actions(&self, path: &Path, range: Range, diagnostics: &[Diagnostic]) -> anyhow::Result<Vec<CodeAction>> {
+        let params = json!({
+            "textDocument": { "uri": path_to_uri(path) },
+            "range": range_json(range),
+            "context": { "diagnostics": diagnostics.iter().map(|d| d.raw.clone()).collect::<Vec<_>>(), "triggerKind": 1 },
+        });
+        let result = self.request("textDocument/codeAction", params).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(result.as_array().map(|all| all.iter().filter_map(code_action).collect()).unwrap_or_default())
+    }
+
+    /// `action` with its edits, when the server leaves them to be asked
+    /// for once it is picked.
+    pub async fn resolve_code_action(&self, action: CodeAction) -> anyhow::Result<CodeAction> {
+        if !action.edits.is_empty() || action.command.is_some() || action.raw.get("data").is_none() {
+            return Ok(action);
+        }
+        let result = self.request("codeAction/resolve", action.raw.clone()).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(code_action(&result).unwrap_or(action))
+    }
+
+    /// Runs a server's command; the edits it makes come as
+    /// [`ServerEvent::ApplyEdits`].
+    pub async fn execute_command(&self, command: &Value) -> anyhow::Result<()> {
+        let params = json!({ "command": command["command"], "arguments": command.get("arguments").cloned().unwrap_or(json!([])) });
+        self.request("workspace/executeCommand", params).recv().await?.map_err(|e| anyhow!(e))?;
+        Ok(())
+    }
+
     fn send(&self, message: &Value) {
         let body = message.to_string();
         let mut stdin = self.stdin.lock().unwrap();
@@ -387,6 +451,11 @@ impl Client {
             // defaults (one null per item asked), anything else is accepted.
             (Some(method), Some(id)) => {
                 let result = match method {
+                    // Made by the editor; a server waits for no more than the word.
+                    "workspace/applyEdit" => {
+                        let _ = events.try_send(ServerEvent::ApplyEdits(workspace_edit(&message["params"]["edit"])));
+                        json!({ "applied": true })
+                    }
                     "workspace/configuration" => {
                         Value::Array(vec![Value::Null; message["params"]["items"].as_array().map_or(0, Vec::len)])
                     }
@@ -464,6 +533,34 @@ fn diagnostic(v: &Value) -> Option<Diagnostic> {
         },
         message: v["message"].as_str()?.to_string(),
         source: v["source"].as_str().map(str::to_string),
+        raw: v.clone(),
+    })
+}
+
+fn range_json(r: Range) -> Value {
+    json!({
+        "start": { "line": r.start.line, "character": r.start.character },
+        "end": { "line": r.end.line, "character": r.end.character },
+    })
+}
+
+/// A `CodeAction`, or a bare `Command` (a title and a command to run).
+fn code_action(v: &Value) -> Option<CodeAction> {
+    let title = v["title"].as_str()?.to_string();
+    let command = match &v["command"] {
+        // A bare `Command`: its `command` is the command's name.
+        Value::String(_) => Some(v.clone()),
+        c if c.is_object() => Some(c.clone()),
+        _ => None,
+    };
+    Some(CodeAction {
+        title,
+        kind: v["kind"].as_str().map(str::to_string),
+        preferred: v["isPreferred"].as_bool() == Some(true),
+        disabled: v["disabled"]["reason"].as_str().map(str::to_string),
+        edits: v.get("edit").map(workspace_edit).unwrap_or_default(),
+        command,
+        raw: v.clone(),
     })
 }
 
@@ -769,5 +866,15 @@ mod tests {
         assert_eq!(completions(&json!([{ "label": "a" }])).items[0].filter_text, "a");
         let d = diagnostic(&json!({ "range": at, "message": "bad", "severity": 2 })).unwrap();
         assert_eq!((d.severity, d.message.as_str()), (Severity::Warning, "bad"));
+        // Code actions: one with its edit, a bare command, one disabled.
+        let fix = code_action(&json!({ "title": "Import", "kind": "quickfix", "isPreferred": true, "edit": changes })).unwrap();
+        assert_eq!((fix.kind.as_deref(), fix.preferred, fix.edits.len(), fix.command), (Some("quickfix"), true, 1, None));
+        let bare = code_action(&json!({ "title": "Run", "command": "x.run", "arguments": [1] })).unwrap();
+        assert_eq!(bare.command.unwrap()["arguments"], json!([1]));
+        let with = code_action(&json!({ "title": "Fix", "command": { "title": "Fix", "command": "x.fix" } })).unwrap();
+        assert_eq!(with.command.unwrap()["command"], "x.fix");
+        let off = code_action(&json!({ "title": "Extract", "disabled": { "reason": "No selection" } })).unwrap();
+        assert_eq!(off.disabled.as_deref(), Some("No selection"));
+        assert!(code_action(&json!({ "kind": "quickfix" })).is_none());
     }
 }

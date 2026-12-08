@@ -189,7 +189,7 @@ mod tests {
 
     fn problem(severity: Severity, line: u32) -> Diagnostic {
         let p = Position { line, character: 0 };
-        Diagnostic { range: Range { start: p, end: p }, severity, message: format!("{severity:?} {line}"), source: None }
+        Diagnostic { range: Range { start: p, end: p }, severity, message: format!("{severity:?} {line}"), source: None, raw: serde_json::Value::Null }
     }
 
     #[test]
