@@ -18,7 +18,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, ElementId, EntityId, FocusHandle, FontWeight, Hsla,
     Pixels, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, point, prelude::*, px,
 };
-use yaat_graph::{EdgePath, Graph, LayoutError, Rect};
+use yaat_graph::{EdgePath, Graph, LayoutError, Rect, write::inches};
 use yaat_ui::{
     Theme,
     motion::{self, Glide},
@@ -126,8 +126,8 @@ fn parent_of(parents: &[Option<usize>], i: usize) -> Option<usize> {
 /// the edge from node `i`'s parent.
 pub fn to_dot(parents: &[Option<usize>]) -> String {
     let mut out = String::from("digraph {\n");
-    out.push_str(&format!("  graph [rankdir=TB nodesep={} ranksep={} splines=spline]\n", GAP_X / 72., GAP_Y / 72.));
-    out.push_str(&format!("  node [shape=rect fixedsize=true width={} height={} label=\"\"]\n", NODE_W / 72., NODE_H / 72.));
+    out.push_str(&format!("  graph [rankdir=TB nodesep={} ranksep={} splines=spline]\n", inches(GAP_X), inches(GAP_Y)));
+    out.push_str(&format!("  node [shape=rect fixedsize=true width={} height={} label=\"\"]\n", inches(NODE_W), inches(NODE_H)));
     out.push_str("  edge [dir=none]\n");
     for i in 0..parents.len() {
         out.push_str(&format!("  n{i}\n"));

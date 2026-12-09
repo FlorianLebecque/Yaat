@@ -7,7 +7,10 @@
 //! its own fonts.
 
 pub use yaat_graph::{EdgePath, LayoutError};
-use yaat_graph::Graph;
+use yaat_graph::{
+    Graph,
+    write::{anchor, blank_label, inches},
+};
 
 use super::{Direction, End, Flowchart, LineStyle, Marker, Shape};
 use crate::{Measure, Rect};
@@ -116,15 +119,6 @@ impl Sizes {
     }
 }
 
-/// A label `dot` leaves `w` × `h` points for and does not draw.
-fn blank_label((w, h): (f32, f32)) -> String {
-    format!(
-        "<<TABLE BORDER=\"0\" CELLPADDING=\"0\" CELLSPACING=\"0\"><TR><TD WIDTH=\"{}\" HEIGHT=\"{}\" FIXEDSIZE=\"TRUE\"></TD></TR></TABLE>>",
-        w.ceil().max(1.),
-        h.ceil().max(1.)
-    )
-}
-
 /// The chart as a DOT graph: `n<i>` for node `i`, `cluster_<i>` for
 /// subgraph `i`, holding an invisible anchor `a<i>` when an edge ends on it
 /// or it would otherwise be empty, `e<k>` for edge ids.
@@ -153,7 +147,7 @@ fn to_dot(chart: &Flowchart, sizes: &Sizes) -> String {
             Shape::Rhombus => "diamond",
             _ => "rect",
         };
-        out.push_str(&format!("{pad}n{i} [shape={shape} width={} height={}]\n", w / 72., h / 72.));
+        out.push_str(&format!("{pad}n{i} [shape={shape} width={} height={}]\n", inches(w), inches(h)));
     };
     fn cluster(chart: &Flowchart, sizes: &Sizes, anchored: &[bool], s: usize, depth: usize, node: &dyn Fn(usize, &str, &mut String), out: &mut String) {
         let pad = "  ".repeat(depth);
@@ -163,7 +157,7 @@ fn to_dot(chart: &Flowchart, sizes: &Sizes) -> String {
             out.push_str(&format!("{pad}  label={}\n", blank_label((w + 2. * TITLE_PAD, h + 2. * TITLE_PAD))));
         }
         if anchored[s] {
-            out.push_str(&format!("{pad}  a{s} [shape=point style=invis width=0.01]\n"));
+            out.push_str(&format!("{pad}  {}\n", anchor(&format!("a{s}"))));
         }
         for &i in &chart.subgraphs[s].nodes {
             node(i, &format!("{pad}  "), out);

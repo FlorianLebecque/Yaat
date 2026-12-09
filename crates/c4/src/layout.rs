@@ -4,7 +4,10 @@
 //! left, y down.
 
 pub use yaat_graph::{EdgePath, LayoutError, Rect};
-use yaat_graph::Graph;
+use yaat_graph::{
+    Graph,
+    write::{anchor, inches, quote},
+};
 
 use crate::{parse::Direction, view::ComputedView};
 
@@ -57,10 +60,6 @@ pub fn edge_label(view: &ComputedView, edge: usize) -> Vec<String> {
     wrap(&text)
 }
 
-fn quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
 /// The view as a DOT graph: `n<i>` for a leaf node, `cluster_<i>` holding an
 /// invisible anchor `a<i>` for a node with children, `e<k>` for edge ids.
 pub fn to_dot(view: &ComputedView) -> String {
@@ -77,8 +76,8 @@ pub fn to_dot(view: &ComputedView) -> String {
     ));
     out.push_str(&format!(
         "  node [shape=rect fixedsize=true width={} height={} label=\"\"]\n",
-        NODE_W / 72.,
-        NODE_H / 72.
+        inches(NODE_W),
+        inches(NODE_H)
     ));
     out.push_str("  edge [fontname=\"sans-serif\" fontsize=14]\n");
     fn emit(view: &ComputedView, i: usize, depth: usize, out: &mut String) {
@@ -89,7 +88,7 @@ pub fn to_dot(view: &ComputedView) -> String {
         } else {
             out.push_str(&format!("{pad}subgraph cluster_{i} {{\n"));
             out.push_str(&format!("{pad}  label={} margin=32\n", quote(&node.title.to_uppercase())));
-            out.push_str(&format!("{pad}  a{i} [shape=point style=invis width=0.01 fixedsize=true]\n"));
+            out.push_str(&format!("{pad}  {}\n", anchor(&format!("a{i}"))));
             for &c in &node.children {
                 emit(view, c, depth + 1, out);
             }

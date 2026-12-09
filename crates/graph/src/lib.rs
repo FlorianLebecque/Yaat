@@ -1,8 +1,10 @@
 //! Graphviz for Yaat's diagrams (C4 views, Mermaid flowcharts, the agent
 //! graph): runs `dot -Tjson` on a DOT source and reads back what it placed,
 //! by object name and edge id. Coordinates come back in points, origin top
-//! left, y down. No GPUI.
+//! left, y down. `write` holds what every diagram's DOT shares. No GPUI.
 
+
+pub mod write;
 use std::{
     collections::HashMap,
     io::Write,
