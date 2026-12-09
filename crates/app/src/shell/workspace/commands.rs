@@ -24,12 +24,24 @@ pub const VIEWER: &str = "viewer";
 /// The workspace's own commands: docks, tabs, agents, settings, quitting.
 pub struct WorkspaceModule;
 
+/// What every agent is told about the diagrams Yaat draws; each kind's own
+/// paragraph (`yaat_c4::tools`, `yaat_mermaid::tools`) follows.
+const DIAGRAMS: &str = "Yaat draws diagrams itself, live and in the user's theme: when a diagram would help, draw one \
+instead of describing it in prose or ASCII art. Choose by what it shows. Architecture (systems, containers, components, \
+deployment, a request across them): LikeC4 `.c4` files, drawn in a C4 tab. A process, decision logic or states: a \
+Mermaid `flowchart`. Interactions over time: a Mermaid `sequenceDiagram`. Put a Mermaid diagram in a ```mermaid block of \
+your reply, where it is drawn, or in a `.md` file to keep it, then `open_file` it. Yaat does not draw other Mermaid types \
+(gantt, pie, class, state, ER): use a flowchart instead. Check a diagram before you say it is done: `c4_check` and \
+`c4_view` for LikeC4, `mermaid_check` for Mermaid.";
+
 /// What every agent is told about Yaat, and the tools that run its commands.
 fn agent_tools(r: &mut Registry) {
     r.mcp().instruct(
         "You run inside Yaat, the editor the user works in, and its `yaat` tools act on it: what they open shows in the \
-         user's window, next to your tab. `commands` lists the editor commands you may run, `run_command` runs one.",
+         user's window, next to your tab. `open_file` opens a file for the user; `commands` lists the editor commands you \
+         may run, `run_command` runs one.",
     );
+    r.mcp().instruct(DIAGRAMS);
     r.agent_tool(
         "commands",
         "List the Yaat editor commands you may run: id, title, and whether it can run right now.",
