@@ -11,7 +11,7 @@ use std::{
 use gpui::{AnyView, App, Entity, SharedString};
 use yaat_ui::Theme;
 
-use crate::buffers::FileBuffer;
+use crate::editor::buffers::FileBuffer;
 
 /// Names a tab.
 pub type SetTitle = Rc<dyn Fn(SharedString, &mut App)>;

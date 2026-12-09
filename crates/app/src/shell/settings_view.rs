@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::{
     shell::appearance,
-    buffers::FileBuffer,
+    editor::buffers::FileBuffer,
     editor::{Editor, EditorEvent},
     shell::registry::{Module, Registry, RunCommand},
     shell::settings,

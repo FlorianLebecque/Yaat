@@ -33,7 +33,7 @@ use crate::{
     agent_sounds::Tune,
     agent_view::{AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
     shell::appearance::{self, ThemeChoice},
-    buffers::FileBuffer,
+    editor::buffers::FileBuffer,
     editor::{ActiveEditor, Editor, EditorEvent},
     file_tree::{FileTreeEvent, FileTreeView},
     lsp::Lsp,
@@ -456,7 +456,7 @@ pub struct Workspace {
     unsaved: HashMap<PathBuf, Glide>,
     /// Unsaved text kept from the last session, by file, put back when the
     /// file's buffer first loads; kept until then.
-    backups: crate::buffers::Backups,
+    backups: crate::editor::buffers::Backups,
     backup_generation: u64,
     /// Focus this agent tab's prompt on the next frame.
     focus_agent: Option<TabId>,
@@ -526,7 +526,7 @@ impl Workspace {
             .map(|(id, r)| (id, PaneAnim::new(r, r, 1.)))
             .collect();
         project_switcher::remember(&root);
-        let backups = crate::buffers::Backups::path(&root).map(|f| crate::buffers::Backups::load(&f)).unwrap_or_default();
+        let backups = crate::editor::buffers::Backups::path(&root).map(|f| crate::editor::buffers::Backups::load(&f)).unwrap_or_default();
         // Modules start watching the project (its language servers, git).
         for hook in cx.global::<Registry>().project_hooks() {
             hook(&root, cx);
@@ -2036,7 +2036,7 @@ impl Workspace {
     /// its tabs: the user's change reached the disk.
     /// The open buffer of a file, loaded on first use and shared by its tabs.
     fn buffer_for(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Entity<FileBuffer> {
-        let fallback = registry::settings::<crate::buffers::FilesSettings>(cx, None).fallback();
+        let fallback = registry::settings::<crate::editor::buffers::FilesSettings>(cx, None).fallback();
         let kept = self.backups.0.get(&path).cloned();
         let buffer = self
             .buffers
@@ -2088,7 +2088,7 @@ impl Workspace {
             return;
         }
         self.backups.0 = kept;
-        if let Some(file) = crate::buffers::Backups::path(&self.root)
+        if let Some(file) = crate::editor::buffers::Backups::path(&self.root)
             && let Err(e) = self.backups.save(&file)
         {
             eprintln!("yaat: cannot keep the unsaved files in {}: {e}", file.display());

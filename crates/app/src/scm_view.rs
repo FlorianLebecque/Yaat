@@ -21,7 +21,7 @@ use yaat_ui::{
 };
 
 use crate::{
-    buffers::FileBuffer,
+    editor::buffers::FileBuffer,
     editor::{Editor, EditorEvent},
     git::{self, Git, Open, Repo, RevealBranches},
     shell::layout::{DiffOf, TabKind},

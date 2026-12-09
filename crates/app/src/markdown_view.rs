@@ -11,7 +11,7 @@ use yaat_ui::{
 };
 
 use crate::{
-    buffers::FileBuffer,
+    editor::buffers::FileBuffer,
     markdown::{Markdown, render},
     shell::registry::{Module, Registry},
     text_select::Selectable,

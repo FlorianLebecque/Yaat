@@ -12,6 +12,8 @@ mod code_actions;
 mod completion;
 mod inlay;
 mod minimap;
+pub mod buffers;
+pub mod encoding;
 
 use std::{
     cell::Cell,
@@ -50,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use yaat_lsp::{Encoding, FileEdits, Position, Renamable, Severity};
 
 use crate::{
-    buffers::FileBuffer,
+    editor::buffers::FileBuffer,
     git::Git,
     lsp::Lsp,
     markdown::{self as md_view, Markdown},
@@ -266,7 +268,7 @@ pub struct EditorModule;
 impl Module for EditorModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<EditorSettings>();
-        r.settings::<crate::buffers::FilesSettings>();
+        r.settings::<crate::editor::buffers::FilesSettings>();
         // Where the caret is, in the file shown: "Ln 12, Col 5", with what is selected.
         r.status_item("editor.position", StatusSide::Right, |_, cx| {
             let editor = active(cx)?;

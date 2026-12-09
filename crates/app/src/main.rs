@@ -4,10 +4,8 @@ mod agent_sounds;
 mod agent_tasks;
 mod agent_view;
 mod ask;
-mod buffers;
 mod c4_view;
 mod editor;
-mod encoding;
 mod file_tree;
 mod diff_view;
 mod git;
@@ -79,7 +77,7 @@ fn main() {
         }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &image_view::ImageModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &shell::settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git::GitModule, &issues::IssuesModule, &encoding::EncodingModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &image_view::ImageModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &shell::settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git::GitModule, &issues::IssuesModule, &editor::encoding::EncodingModule],
             shell::settings::user_path().as_deref(),
             cx,
         );
