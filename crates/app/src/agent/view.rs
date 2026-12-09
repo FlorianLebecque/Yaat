@@ -16,7 +16,7 @@ use gpui::{
 };
 use yaat_agent::{
     AgentSession, Attachment, FileEdit, TaskInfo, TokenUsage,
-    acp::{AcpConfig, AcpSession},
+    acp::{AcpConfig, AcpSession, McpServer},
     claude::{
         ClaudeConfig, ClaudeSession, ask,
         history::{self, Replay},
@@ -508,6 +508,17 @@ impl AgentView {
                 config.mode = self.mode.clone();
                 config.effort = self.effort.clone();
                 config.load = self.resume.take();
+                // Yaat's tools, through `yaat mcp` on this process's socket.
+                let socket = cx.global::<crate::shell::registry::Registry>().mcp_socket().map(|p| p.display().to_string());
+                if let (Some(socket), Ok(yaat)) = (socket, std::env::current_exe()) {
+                    let token = crate::shell::registry::session_token(cx.entity_id());
+                    let root = self.root.display().to_string();
+                    config.mcp_servers.push(McpServer {
+                        name: yaat_mcp::SERVER.into(),
+                        command: yaat,
+                        args: ["mcp", "--socket", &socket, "--session", &token, "--root", &root].map(String::from).into(),
+                    });
+                }
                 let (s, events) = AcpSession::spawn(config)?;
                 (Arc::new(s), events)
             }

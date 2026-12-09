@@ -43,6 +43,23 @@ pub struct AcpConfig {
     /// A stored session to reopen: its history replays (`session/load`)
     /// before any prompt.
     pub load: Option<String>,
+    /// MCP servers the agent starts for the session (Yaat's, `yaat mcp`).
+    pub mcp_servers: Vec<McpServer>,
+}
+
+/// An MCP server an ACP agent starts as a process, talking over its stdio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl McpServer {
+    /// As `session/new` takes it.
+    fn to_json(&self) -> Value {
+        json!({ "name": self.name, "command": self.command, "args": self.args, "env": [] })
+    }
 }
 
 impl AcpConfig {
@@ -55,6 +72,7 @@ impl AcpConfig {
             mode: None,
             effort: None,
             load: None,
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -140,6 +158,8 @@ struct Inner {
     /// Config options to set once the session opens, by option id.
     start: Vec<(&'static str, String)>,
     load: Option<String>,
+    /// `session/new`'s and `session/load`'s `mcpServers`.
+    mcp_servers: Value,
 }
 
 /// A running ACP session. Cheap to clone; all clones drive the same process.
@@ -177,6 +197,7 @@ impl AcpSession {
                     .filter_map(|(id, v)| Some((id, v.clone()?)))
                     .collect(),
                 load: config.load.clone(),
+                mcp_servers: config.mcp_servers.iter().map(McpServer::to_json).collect(),
             }),
         };
 
@@ -398,7 +419,7 @@ impl AcpSession {
                         s.session_id = Some(id.clone());
                     }
                     let cwd = self.inner.cwd.display().to_string();
-                    let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] });
+                    let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": self.inner.mcp_servers });
                     if let Err(e) = self.request(Pending::LoadSession, "session/load", params) {
                         self.emit(AgentEvent::Log(format!("session/load failed: {e}")));
                     }
@@ -433,7 +454,7 @@ impl AcpSession {
 
     fn new_session(&self) {
         let cwd = self.inner.cwd.display().to_string();
-        if let Err(e) = self.request(Pending::NewSession, "session/new", json!({ "cwd": cwd, "mcpServers": [] })) {
+        if let Err(e) = self.request(Pending::NewSession, "session/new", json!({ "cwd": cwd, "mcpServers": self.inner.mcp_servers })) {
             self.emit(AgentEvent::Log(format!("session/new failed: {e}")));
         }
     }

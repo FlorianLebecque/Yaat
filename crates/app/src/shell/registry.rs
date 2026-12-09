@@ -601,7 +601,6 @@ impl Registry {
     }
 
     /// The socket agents reach the agent tools at (through `yaat mcp`).
-    #[allow(dead_code)] // ACP sessions read it next (Gitea #56).
     pub fn mcp_socket(&self) -> Option<&Path> {
         self.mcp_socket.as_ref().map(|(path, _)| path.as_path())
     }
