@@ -6824,6 +6824,7 @@ dependencies = [
  "base64 0.22.1",
  "pollster",
  "serde_json",
+ "yaat-mcp",
 ]
 
 [[package]]

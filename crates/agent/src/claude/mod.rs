@@ -44,6 +44,11 @@ pub struct ClaudeConfig {
     pub resume: Option<String>,
     /// Appended to the command line as given.
     pub extra_args: Vec<String>,
+    /// Yaat's shared agent tools, served under the session's own
+    /// (`edit_file`, `write_file`).
+    pub tools: Arc<yaat_mcp::Tools>,
+    /// Names the session to Yaat's tools (`yaat_mcp::Session::token`).
+    pub token: String,
 }
 
 impl ClaudeConfig {
@@ -56,6 +61,8 @@ impl ClaudeConfig {
             effort: None,
             resume: None,
             extra_args: Vec::new(),
+            tools: Arc::default(),
+            token: String::new(),
         }
     }
 
@@ -71,7 +78,7 @@ impl ClaudeConfig {
     }
 
     fn args(&self, aliases: bool) -> Vec<String> {
-        let mcp = json!({ "mcpServers": { (tools::SERVER): { "type": "sdk", "name": tools::SERVER } } });
+        let mcp = json!({ "mcpServers": { (yaat_mcp::SERVER): { "type": "sdk", "name": yaat_mcp::SERVER } } });
         let mut a: Vec<String> = [
             "-p",
             "--input-format", "stream-json",
@@ -163,6 +170,12 @@ struct State {
     shutdown_requested: bool,
 }
 
+/// Yaat's MCP server as this session reaches it.
+struct Mcp {
+    server: yaat_mcp::Server,
+    session: yaat_mcp::Session,
+}
+
 struct Inner {
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Child>,
@@ -207,7 +220,7 @@ impl ClaudeSession {
             }),
         };
 
-        let mut init = json!({ "subtype": "initialize", "sdkMcpServers": [tools::SERVER] });
+        let mut init = json!({ "subtype": "initialize", "sdkMcpServers": [yaat_mcp::SERVER] });
         if aliases {
             init["toolAliases"] = tools::ALIASES.iter().map(|(from, to)| (from.to_string(), json!(to))).collect();
         }
@@ -215,7 +228,13 @@ impl ClaudeSession {
         // The effort comes from flags and several settings files; ask which won.
         session.request(Pending::Settings, json!({ "subtype": "get_settings" }))?;
 
-        let tools = tools::Tools { cwd: config.cwd.clone() };
+        let mut own = yaat_mcp::Tools::new();
+        let editor = session.clone();
+        tools::register(&mut own, move |edit| editor.emit(AgentEvent::FileEdited(edit)));
+        let mcp = Mcp {
+            server: yaat_mcp::Server::new(vec![Arc::new(own), config.tools.clone()]),
+            session: yaat_mcp::Session { token: config.token.clone(), root: config.cwd.clone() },
+        };
         let reader = session.clone();
         std::thread::Builder::new().name("claude-stdout".into()).spawn(move || {
             for line in BufReader::new(stdout).lines() {
@@ -224,7 +243,7 @@ impl ClaudeSession {
                     continue;
                 }
                 match serde_json::from_str::<Value>(&line) {
-                    Ok(msg) => reader.on_message(&msg, &tools),
+                    Ok(msg) => reader.on_message(&msg, &mcp),
                     Err(_) => reader.emit(AgentEvent::Log(line)),
                 }
             }
@@ -272,9 +291,9 @@ impl ClaudeSession {
             "response": { "subtype": "error", "request_id": request_id, "error": error } }));
     }
 
-    fn on_message(&self, m: &Value, tools: &tools::Tools) {
+    fn on_message(&self, m: &Value, mcp: &Mcp) {
         match m["type"].as_str().unwrap_or("") {
-            "control_request" => self.on_control_request(m, tools),
+            "control_request" => self.on_control_request(m, mcp),
             "control_response" => self.on_control_response(&m["response"]),
             "control_cancel_request" => {
                 let id = m["request_id"].as_str().unwrap_or("").to_string();
@@ -295,7 +314,7 @@ impl ClaudeSession {
         }
     }
 
-    fn on_control_request(&self, m: &Value, tools: &tools::Tools) {
+    fn on_control_request(&self, m: &Value, mcp: &Mcp) {
         let id = &m["request_id"];
         let r = &m["request"];
         match r["subtype"].as_str().unwrap_or("") {
@@ -321,11 +340,12 @@ impl ClaudeSession {
                     reason: opt("decision_reason"),
                 }));
             }
-            "mcp_message" if r["server_name"] == tools::SERVER => {
-                let (reply, edit) = tools.handle(&r["message"]);
-                self.reply(id, json!({ "mcp_response": reply }));
-                if let Some(edit) = edit {
-                    self.emit(AgentEvent::FileEdited(edit));
+            "mcp_message" if r["server_name"] == yaat_mcp::SERVER => {
+                let (me, request_id) = (self.clone(), id.clone());
+                let respond = move |reply| me.reply(&request_id, json!({ "mcp_response": reply }));
+                if !mcp.server.handle(&r["message"], &mcp.session, respond) {
+                    // Notifications get an empty acknowledgement, as the Agent SDK does.
+                    self.reply(id, json!({ "mcp_response": { "jsonrpc": "2.0", "result": {}, "id": 0 } }));
                 }
             }
             other => self.reply_error(id, format!("Yaat does not handle {other}")),

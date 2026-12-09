@@ -94,6 +94,12 @@ impl Tools {
     }
 }
 
+impl std::fmt::Debug for Tools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.tools.keys()).finish()
+    }
+}
+
 /// The agent session a call comes from.
 #[derive(Clone, Debug)]
 pub struct Session {
