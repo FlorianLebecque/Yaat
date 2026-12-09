@@ -1,0 +1,9 @@
+[package]
+name = "yaat-mcp"
+description = "Yaat's MCP server: the tools agents may call, registered by any crate, and the JSON-RPC they are served over. No GPUI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1"

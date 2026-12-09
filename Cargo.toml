@@ -21,6 +21,7 @@ yaat-graph = { path = "crates/graph" }
 yaat-lsp = { path = "crates/lsp" }
 yaat-terminal = { path = "crates/terminal" }
 yaat-mermaid = { path = "crates/mermaid" }
+yaat-mcp = { path = "crates/mcp" }
 
 # GPUI is heavy; optimize dependencies so dev builds stay smooth.
 [profile.dev.package."*"]
