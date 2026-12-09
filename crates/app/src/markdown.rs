@@ -29,7 +29,7 @@ use yaat_ui::{
 use crate::{
     editor::highlight_style,
     git::{self, Git, Open},
-    issues::{IssueCard, Issues},
+    git::issues::{IssueCard, Issues},
     text_select::Pieces,
 };
 

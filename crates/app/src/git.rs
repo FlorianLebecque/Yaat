@@ -3,6 +3,15 @@
 //! with `yaat_core::git` off the UI thread and again whenever a file git
 //! knows or a git folder changes. A project switch replaces it. The status
 //! bar shows the branch from it.
+//!
+//! Its tabs are below: Source Control (`scm`), a diff, a file's history, a
+//! repo's commit graph, and the issues of the tracker serving the remote.
+
+pub mod commit_graph;
+pub mod diff;
+pub mod history;
+pub mod issues;
+pub mod scm;
 
 use std::{
     collections::HashMap,

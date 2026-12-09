@@ -996,18 +996,18 @@ impl Workspace {
             }
             TabKind::SourceControl => {
                 let workspace = cx.entity().downgrade();
-                let open: crate::scm_view::OpenBuffers = Rc::new(move |under, cx| {
+                let open: crate::git::scm::OpenBuffers = Rc::new(move |under, cx| {
                     workspace
                         .read_with(cx, |w, _| {
                             w.buffers.iter().filter(|(p, _)| p.starts_with(under)).map(|(_, b)| b.clone()).collect()
                         })
                         .unwrap_or_default()
                 });
-                Item::Viewer(cx.new(|cx| crate::scm_view::ScmView::new(open, theme, cx)).into())
+                Item::Viewer(cx.new(|cx| crate::git::scm::ScmView::new(open, theme, cx)).into())
             }
             TabKind::GitGraph(path) => {
                 let path = self.root.join(path);
-                Item::Viewer(cx.new(|cx| crate::graph_view::GraphView::new(path, theme, cx)).into())
+                Item::Viewer(cx.new(|cx| crate::git::commit_graph::GraphView::new(path, theme, cx)).into())
             }
             TabKind::Issue(number) => {
                 let workspace = cx.entity().downgrade();
@@ -1019,19 +1019,19 @@ impl Workspace {
                         })
                         .ok();
                 });
-                Item::Viewer(cx.new(|cx| crate::issues::IssueView::new(*number, set_title, theme, cx)).into())
+                Item::Viewer(cx.new(|cx| crate::git::issues::IssueView::new(*number, set_title, theme, cx)).into())
             }
             TabKind::GitHistory(path) => {
                 let path = self.root.join(path);
-                Item::Viewer(cx.new(|cx| crate::history_view::HistoryView::new(path, theme, cx)).into())
+                Item::Viewer(cx.new(|cx| crate::git::history::HistoryView::new(path, theme, cx)).into())
             }
             TabKind::GitDiff { path, of } => {
                 let workspace = cx.entity().downgrade();
                 let full = self.root.join(path);
-                let buffer: crate::diff_view::BufferFor =
+                let buffer: crate::git::diff::BufferFor =
                     Rc::new(move |cx| workspace.update(cx, |this, cx| this.buffer_for(full.clone(), cx)).ok());
                 let path = self.root.join(path);
-                Item::Viewer(cx.new(|cx| crate::diff_view::DiffView::new(path, of.clone(), buffer, theme, cx)).into())
+                Item::Viewer(cx.new(|cx| crate::git::diff::DiffView::new(path, of.clone(), buffer, theme, cx)).into())
             }
             TabKind::References => {
                 let view = cx.new(|_| ReferencesView::new(theme));
