@@ -46,6 +46,10 @@ const WINDOW_W: f32 = 1280.;
 const WINDOW_H: f32 = 800.;
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "mcp") {
+        std::process::exit(mcp_bridge(&args[1..]));
+    }
     gpui_platform::application().run(|cx: &mut App| {
         // The name desktop notifications carry; the windows' app id.
         cx.set_app_identity("yaat", "Yaat");
@@ -88,4 +92,23 @@ fn main() {
         .expect("failed to open window");
         cx.activate(true);
     });
+}
+
+/// `yaat mcp --socket <path> --session <token> --root <folder>`: Yaat's agent
+/// tools for an agent that starts MCP servers as processes (an ACP agent),
+/// over stdio, from the Yaat process listening at the socket.
+fn mcp_bridge(args: &[String]) -> i32 {
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    let (Some(socket), Some(token), Some(root)) = (flag("--socket"), flag("--session"), flag("--root")) else {
+        eprintln!("usage: yaat mcp --socket <path> --session <token> --root <folder>");
+        return 2;
+    };
+    let root = std::path::Path::new(root);
+    match yaat_mcp::socket::bridge(std::path::Path::new(socket), token, root, std::io::stdin(), std::io::stdout()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("yaat mcp: {socket}: {e}");
+            1
+        }
+    }
 }

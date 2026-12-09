@@ -6,7 +6,8 @@
 //! one line the bridge sends first: `{"session": <token>, "root": <path>}`.
 
 use std::{
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
+    net::Shutdown,
     os::unix::{
         fs::DirBuilderExt,
         net::{UnixListener, UnixStream},
@@ -58,6 +59,28 @@ pub fn listen(path: &Path, server: Server) -> io::Result<Listener> {
         }
     })?;
     Ok(Listener { path: path.to_path_buf() })
+}
+
+/// Connects to the socket at `socket` as session `token` in `root`, then
+/// copies `input` to it and its replies to `output`, until either ends
+/// (`yaat mcp`, with stdin and stdout).
+pub fn bridge(socket: &Path, token: &str, root: &Path, mut input: impl Read + Send + 'static, mut output: impl Write) -> io::Result<()> {
+    let mut stream = UnixStream::connect(socket)?;
+    writeln!(stream, "{}", json!({ "session": token, "root": root }))?;
+    let mut to_yaat = stream.try_clone()?;
+    std::thread::Builder::new().name("yaat-mcp-in".into()).spawn(move || {
+        let _ = io::copy(&mut input, &mut to_yaat);
+        // The agent is done: Yaat answers what it has, then hangs up.
+        let _ = to_yaat.shutdown(Shutdown::Write);
+    })?;
+    let mut from_yaat = BufReader::new(stream);
+    let mut line = String::new();
+    while from_yaat.read_line(&mut line)? > 0 {
+        output.write_all(line.as_bytes())?;
+        output.flush()?;
+        line.clear();
+    }
+    Ok(())
 }
 
 fn serve(stream: UnixStream, server: &Server) {
@@ -115,5 +138,23 @@ mod tests {
 
         drop(listener);
         assert!(!path.exists(), "the socket goes with its listener");
+    }
+
+    #[test]
+    fn the_bridge_copies_both_ways_until_the_agent_is_done() {
+        let path = std::env::temp_dir().join(format!("yaat-mcp-bridge-{}.sock", std::process::id()));
+        let mut tools = Tools::new();
+        tools.add_sync("whoami", "", json!({ "type": "object" }), |c| Ok(c.session.token.clone()));
+        let _listener = listen(&path, Server::new(vec![Arc::new(tools)])).unwrap();
+        let input = format!(
+            "{}\n{}\n",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "whoami", "arguments": {} } })
+        );
+        let mut output = Vec::new();
+        bridge(&path, "agent-7", Path::new("/p"), io::Cursor::new(input), &mut output).unwrap();
+        let replies: Vec<Value> = String::from_utf8(output).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[1]["result"]["content"][0]["text"], "agent-7");
     }
 }
