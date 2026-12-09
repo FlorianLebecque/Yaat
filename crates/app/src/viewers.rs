@@ -2,6 +2,13 @@
 //! viewer-tabs). Modules register a viewer for file extensions; the workspace
 //! opens a file in its default viewer, else the text editor, and offers the
 //! others under Open With.
+//!
+//! The viewers themselves are below: C4 diagrams, images and the Markdown
+//! preview.
+
+pub mod c4;
+pub mod image;
+pub mod markdown;
 
 use std::{
     path::{Path, PathBuf},

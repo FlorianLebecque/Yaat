@@ -24,7 +24,7 @@ use yaat_ui::{
 };
 
 use crate::{
-    markdown::{Markdown, render},
+    render::markdown::{Markdown, render},
     shell::registry::{Module, Registry},
     viewers::SetTitle,
 };

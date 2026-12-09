@@ -1,4 +1,4 @@
-//! What the C4 tab paints, through its camera (`crate::zoom`): LikeC4's
+//! What the C4 tab paints, through its camera (`crate::render::zoom`): LikeC4's
 //! colour names in Yaat's palette, node shapes and edge splines. Text is
 //! not painted here; the tab lays it out as elements over the canvas.
 
@@ -6,7 +6,7 @@ use gpui::{BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, Window, 
 use yaat_c4::{layout::Rect, parse::Style};
 use yaat_ui::Theme;
 
-use crate::graph_paint::{self, Stroke};
+use crate::render::graph_paint::{self, Stroke};
 
 /// The outline of a ghost's zone card.
 const ZONE: f32 = 0.42;

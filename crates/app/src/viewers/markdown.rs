@@ -12,9 +12,9 @@ use yaat_ui::{
 
 use crate::{
     editor::buffers::FileBuffer,
-    markdown::{Markdown, render},
+    render::markdown::{Markdown, render},
     shell::registry::{Module, Registry},
-    text_select::Selectable,
+    render::text_select::Selectable,
     viewers::ViewerHost,
 };
 

@@ -29,7 +29,7 @@ use yaat_ui::{
     theme::{fonts, metrics, space},
 };
 
-use crate::graph_paint::{self, Stroke};
+use crate::render::graph_paint::{self, Stroke};
 
 /// Label text size, in points (the layout's unit).
 const LABEL_SIZE: f32 = fonts::SECONDARY;

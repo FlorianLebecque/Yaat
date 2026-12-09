@@ -30,7 +30,7 @@ use yaat_ui::{
 
 use crate::{
     editor::{Editor, EditorEvent},
-    project_icons,
+    files::project_icons,
     shell::registry::{self, Module, Registry, RunCommand},
 };
 

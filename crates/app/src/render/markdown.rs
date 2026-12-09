@@ -30,7 +30,7 @@ use crate::{
     editor::highlight_style,
     git::{self, Git, Open},
     git::issues::{IssueCard, Issues},
-    text_select::Pieces,
+    render::text_select::Pieces,
 };
 
 /// What to draw and how.
@@ -119,7 +119,7 @@ impl Renderer<'_, '_> {
                     .into_any_element()
             }
             Block::Code { lang: Some(lang), code, .. } if lang.eq_ignore_ascii_case("mermaid") => {
-                crate::mermaid::render(code, t, cx)
+                crate::render::mermaid::render(code, t, cx)
             }
             Block::Code { lang, code, source } => self.code(lang.as_deref(), code, source.clone(), cx),
             Block::List { start, items } => {

@@ -108,7 +108,7 @@ impl Module for GitModule {
                     }
                     Open::FileAt { path, line, column } => w.open_file_beside(&path, line, column, cx),
                     Open::File(path) => w.open_file(&path, cx),
-                    Open::Window(path) => crate::project_switcher::open_in_new_window(&path),
+                    Open::Window(path) => crate::files::projects::open_in_new_window(&path),
                 }
             }
         });

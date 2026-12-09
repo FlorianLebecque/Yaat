@@ -55,9 +55,9 @@ use crate::{
     editor::buffers::FileBuffer,
     git::Git,
     lang::lsp::Lsp,
-    markdown::{self as md_view, Markdown},
+    render::markdown::{self as md_view, Markdown},
     shell::registry::{self, Module, Registry, StatusSide},
-    text_select::Selectable,
+    render::text_select::Selectable,
 };
 
 /// How long the pointer rests on code before its hover card shows.

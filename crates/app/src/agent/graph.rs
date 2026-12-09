@@ -3,7 +3,7 @@
 //! Laid out by Graphviz (`yaat-graph`), so nested subagents fit when Claude
 //! Code allows them. A click on a node drills into it: the camera zooms into
 //! its card while the node's transcript grows out of it to fill the modal,
-//! and Back zooms out again, as in the C4 tab (`crate::zoom`). The modal's
+//! and Back zooms out again, as in the C4 tab (`crate::render::zoom`). The modal's
 //! shell also holds the background commands, whose rows drill into their
 //! output the same way.
 
@@ -26,8 +26,8 @@ use yaat_ui::{
 };
 
 use crate::{
-    graph_paint::{self, Stroke},
-    zoom::{self, Camera, Link, Rig},
+    render::graph_paint::{self, Stroke},
+    render::zoom::{self, Camera, Link, Rig},
 };
 
 const NODE_W: f32 = 220.;

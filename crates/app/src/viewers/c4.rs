@@ -36,7 +36,7 @@ use yaat_ui::{
 use crate::{
     shell::registry::{Module, Registry},
     viewers::ViewerHost,
-    zoom::{self, Camera, Link, Rig},
+    render::zoom::{self, Camera, Link, Rig},
 };
 use scene::{EdgeDraw, Line, Look, NodeDraw, Shape};
 

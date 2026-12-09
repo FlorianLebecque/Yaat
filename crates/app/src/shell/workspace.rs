@@ -35,16 +35,16 @@ use crate::{
     shell::appearance::{self, ThemeChoice},
     editor::buffers::FileBuffer,
     editor::{ActiveEditor, Editor, EditorEvent},
-    file_tree::{FileTreeEvent, FileTreeView},
+    files::tree::{FileTreeEvent, FileTreeView},
     lang::lsp::Lsp,
-    project_switcher::{self, ProjectsEvent, ProjectsView},
-    terminal_view::{TerminalView, TerminalViewEvent},
+    files::projects::{self, ProjectsEvent, ProjectsView},
+    terminal::view::{TerminalView, TerminalViewEvent},
     lang::references::{self, ReferencesEvent, ReferencesView},
-    terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
+    terminal::list::{OpenTerminal, TerminalsEvent, TerminalsView},
     shell::layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     shell::registry::{self, Module, Registry, RunCommand, StatusCx, StatusItem, StatusSide},
     agent::sessions::{OpenAgent, SessionsEvent, SessionsView},
-    shell::settings, shell::settings_view, text_select,
+    shell::settings, shell::settings_view, render::text_select,
     viewers::{self, ViewerHost},
 };
 use yaat_core::{
@@ -525,7 +525,7 @@ impl Workspace {
             .flat_map(|region| layout.pane_rects(region))
             .map(|(id, r)| (id, PaneAnim::new(r, r, 1.)))
             .collect();
-        project_switcher::remember(&root);
+        projects::remember(&root);
         let backups = crate::editor::buffers::Backups::path(&root).map(|f| crate::editor::buffers::Backups::load(&f)).unwrap_or_default();
         // Modules start watching the project (its language servers, git).
         for hook in cx.global::<Registry>().project_hooks() {
@@ -776,7 +776,7 @@ impl Workspace {
     /// of this project, whose layout is saved first.
     fn open_project(&mut self, path: &Path, new_window: bool, cx: &mut Context<Self>) {
         if new_window {
-            project_switcher::open_in_new_window(path);
+            projects::open_in_new_window(path);
         } else if path != self.root {
             save_layout(&self.root, &self.layout);
             self.write_backups(cx);
@@ -2371,9 +2371,9 @@ impl Workspace {
     fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         // Each project's own colour, so windows tell apart at a glance.
-        let tint = registry::settings::<project_switcher::ProjectsSettings>(cx, None)
+        let tint = registry::settings::<projects::ProjectsSettings>(cx, None)
             .title_bar_tint
-            .then(|| project_switcher::title_tint(&self.root, t.is_dark, window.is_window_active()));
+            .then(|| projects::title_tint(&self.root, t.is_dark, window.is_window_active()));
         let project = self.root.file_name().map_or_else(|| self.root.display().to_string(), |n| n.to_string_lossy().into_owned());
         let file = self.active_file().map(|path| path.strip_prefix(&self.root).unwrap_or(&path).display().to_string());
         let title_color = tint.map_or(t.text_muted, |(_, fg)| fg);

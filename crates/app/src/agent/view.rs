@@ -41,9 +41,9 @@ use crate::{
         tasks::{self, Task, TaskStatus},
     },
     editor::{Editor, EditorEvent},
-    markdown::{self, Markdown},
+    render::markdown::{self, Markdown},
     shell::registry::{self, Module, Registry},
-    text_select::{Pieces, Selectable},
+    render::text_select::{Pieces, Selectable},
 };
 use yaat_core::text_select::Break;
 use yaat_core::markdown::{self as md, Doc};

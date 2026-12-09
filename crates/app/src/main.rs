@@ -1,22 +1,12 @@
 mod agent;
-mod lang;
-mod shell;
-mod c4_view;
 mod editor;
-mod file_tree;
+mod files;
 mod git;
-mod image_view;
-mod graph_paint;
-mod markdown;
-mod markdown_view;
-mod project_icons;
-mod project_switcher;
-mod terminal_view;
-mod terminals_view;
-mod text_select;
-mod mermaid;
+mod lang;
+mod render;
+mod shell;
+mod terminal;
 mod viewers;
-mod zoom;
 
 use std::borrow::Cow;
 
@@ -24,12 +14,12 @@ use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude:
 
 use agent::view::AgentModule;
 use shell::appearance::AppearanceModule;
-use c4_view::C4Module;
-use markdown_view::MarkdownModule;
+use viewers::c4::C4Module;
+use viewers::markdown::MarkdownModule;
 use editor::EditorModule;
-use file_tree::FileTreeModule;
+use files::tree::FileTreeModule;
 use shell::registry::Registry;
-use terminal_view::TerminalModule;
+use terminal::view::TerminalModule;
 use shell::workspace::{Workspace, WorkspaceModule};
 
 /// The typefaces Yaat bundles for its themes (`assets/fonts/`, SIL OFL,
@@ -65,7 +55,7 @@ fn main() {
         }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &image_view::ImageModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &shell::settings_view::SettingsModule, &project_switcher::ProjectsModule, &lang::lsp::LspModule, &git::GitModule, &git::issues::IssuesModule, &editor::encoding::EncodingModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &viewers::image::ImageModule, &TerminalModule, &AgentModule, &render::text_select::TextSelectModule, &shell::settings_view::SettingsModule, &files::projects::ProjectsModule, &lang::lsp::LspModule, &git::GitModule, &git::issues::IssuesModule, &editor::encoding::EncodingModule],
             shell::settings::user_path().as_deref(),
             cx,
         );
