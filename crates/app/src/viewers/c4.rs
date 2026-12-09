@@ -46,6 +46,27 @@ impl Module for C4Module {
     fn register(&self, r: &mut Registry) {
         r.viewer("c4", "C4 Diagram", &["c4", "likec4"], false, |host, cx| cx.new(|cx| C4View::new(host, cx)).into());
         yaat_c4::tools::register(r.mcp());
+        r.mcp().instruct("`c4_open` shows a LikeC4 view to the user, in a C4 tab beside yours.");
+        r.agent_tool(
+            "c4_open",
+            "Show a LikeC4 view to the user: Yaat draws it in a C4 tab beside the agent's. It follows later edits of the .c4 files.",
+            serde_json::json!({
+                "type": "object",
+                "required": ["view"],
+                "properties": {
+                    "view": { "type": "string", "description": "The view's id, from c4_views." },
+                    "path": { "type": "string", "description": "A .c4 file or a folder of the workspace; without it, every LikeC4 workspace in the project." }
+                }
+            }),
+            |call, w, _, cx| {
+                let id = call.str("view")?;
+                let file = yaat_c4::tools::view_file(call, id)?;
+                let view = w.open_in_viewer_beside(&file, "c4", cx).and_then(|v| v.downcast::<C4View>().ok());
+                let view = view.ok_or_else(|| format!("Yaat could not open {} in a C4 tab", file.display()))?;
+                view.update(cx, |v, cx| v.reveal(id.to_string(), cx));
+                Ok(format!("Showing view {id} to the user."))
+            },
+        );
     }
 }
 
@@ -479,6 +500,16 @@ impl C4View {
             });
         }
         self.show(id, false, cx);
+    }
+
+    /// Shows view `id` as if chosen from the Views menu; before the model
+    /// has loaded, it is the view shown first.
+    pub(crate) fn reveal(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.model.is_some() {
+            self.open(id, None, cx);
+        } else {
+            self.current = Some(id);
+        }
     }
 
     fn go_back(&mut self, cx: &mut Context<Self>) {

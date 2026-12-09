@@ -41,9 +41,8 @@ pub fn register(tools: &mut Tools) {
         }),
         |call| {
             let id = call.str("view")?;
-            let models: Vec<_> = workspaces(call)?.into_iter().map(|w| crate::load(&w)).collect();
-            let found = models.iter().find_map(|m| view::compute(m, id).map(|v| describe::view(m, &v)));
-            found.ok_or_else(|| format!("No view {id}; c4_views lists them."))
+            let model = crate::load(&crate::workspace_of(&view_file(call, id)?));
+            view::compute(&model, id).map(|v| describe::view(&model, &v)).ok_or_else(|| format!("No view {id}; c4_views lists them."))
         },
     );
     tools.add_sync(
@@ -52,6 +51,18 @@ pub fn register(tools: &mut Tools) {
         json!({ "type": "object", "properties": { "path": path } }),
         |call| each_workspace(call, describe::problems),
     );
+}
+
+/// The file that defines view `id`, among the workspaces the call is about
+/// (for the app's `c4_open`, which shows it).
+pub fn view_file(call: &Call, id: &str) -> Result<PathBuf, String> {
+    for w in workspaces(call)? {
+        let model = crate::load(&w);
+        if let Some(file) = model.view(id).and_then(|v| model.files.get(v.source.file)) {
+            return Ok(file.clone());
+        }
+    }
+    Err(format!("No view {id}; c4_views lists them."))
 }
 
 /// The workspaces a call is about.
@@ -119,6 +130,9 @@ mod tests {
         assert!(view.contains("  - cloud.api: API [container; Rust]\n"), "{view}");
         assert_eq!(call(&root, "c4_view", json!({ "view": "nope" })), (true, "No view nope; c4_views lists them.".into()));
         assert_eq!(call(&root, "c4_check", json!({ "path": "docs/arch/model.c4" })), (false, "No problems.".into()));
+        let session = Session { token: "t".into(), root: root.clone() };
+        let at = Call { args: json!({}), session, meta: Value::Null };
+        assert_eq!(view_file(&at, "cloud"), Ok(root.join("docs/arch/model.c4")));
 
         std::fs::write(root.join("docs/arch/broken.c4"), "model {\n  x -> nowhere\n}\n").unwrap();
         let (_, problems) = call(&root, "c4_check", json!({}));

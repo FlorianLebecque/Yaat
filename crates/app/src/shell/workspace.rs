@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{App, Context, Entity, FocusHandle, SharedString, Subscription, Window, prelude::*};
+use gpui::{AnyView, App, Context, Entity, FocusHandle, SharedString, Subscription, Window, prelude::*};
 use yaat_ui::{Theme, motion::Glide};
 
 use crate::{
@@ -465,6 +465,15 @@ impl Workspace {
         self.focus_tab = Some(tab);
         self.changed(cx);
         tab
+    }
+
+    /// Opens `path` in viewer `viewer` beside the agent (`open_beside`), and
+    /// returns its view, built now so it can be told what to show.
+    pub(crate) fn open_in_viewer_beside(&mut self, path: &Path, viewer: &str, cx: &mut Context<Self>) -> Option<AnyView> {
+        let kind = self.file_tab_kind(path, Some(viewer), cx);
+        let tab = self.open_beside(kind.clone(), cx);
+        self.ensure_item(tab, &kind, cx);
+        self.items.get(&tab).map(|i| i.view.clone())
     }
 
     /// Opens `path` beside the agent (`open_beside`): at a 1-based line and
