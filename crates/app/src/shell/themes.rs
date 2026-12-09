@@ -28,15 +28,14 @@
 //! `ansi` overrides the first colours of the 16. A bad file falls back to the
 //! base (a bad value to the base's value) and says why, it never stops the app.
 
-use std::{collections::BTreeSet, io, path::PathBuf, sync::Mutex};
+use std::{io, path::PathBuf};
 
-use gpui::{Hsla, Rgba};
 use yaat_core::settings::strip_jsonc;
 use yaat_ui::{
     Theme,
-    theme::{Shadow, Style},
+    theme::file::{Modes, Problems, apply_colors, apply_style, commented_values, modes_of},
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::shell::settings;
 
@@ -159,37 +158,6 @@ pub fn label(name: &str) -> String {
     }
 }
 
-/// The variants a theme has: both, or one shown in either mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Modes {
-    Both,
-    Dark,
-    Light,
-}
-
-impl Modes {
-    /// The variant shown when `dark` is asked for: dark or not.
-    pub fn shows(self, dark: bool) -> bool {
-        match self {
-            Self::Both => dark,
-            Self::Dark => true,
-            Self::Light => false,
-        }
-    }
-
-    pub fn offers(self, dark: bool) -> bool {
-        self.shows(dark) == dark
-    }
-
-    fn names(self) -> &'static [&'static str] {
-        match self {
-            Self::Both => &["dark", "light"],
-            Self::Dark => &["dark"],
-            Self::Light => &["light"],
-        }
-    }
-}
-
 /// A shipped theme (`solid`, `glass` or a shipped file, not a user file) in
 /// the variant shown for `dark`, with the variants it has.
 pub fn shipped(name: &str, dark: bool) -> Option<(Theme, Modes)> {
@@ -199,19 +167,6 @@ pub fn shipped(name: &str, dark: bool) -> Option<(Theme, Modes)> {
     let e = embedded(name)?;
     let (theme, modes, _) = build(e.name, e.text, dark, &mut vec![e.name]);
     Some((theme, modes))
-}
-
-/// `Style` is `Copy`, so its font names are `&'static str`: each distinct
-/// name read from a theme file is leaked once and shared after that.
-pub fn intern(name: &str) -> &'static str {
-    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&known) = names.get(name) {
-        return known;
-    }
-    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
-    names.insert(leaked);
-    leaked
 }
 
 /// A theme as loaded: what to show, what was wrong with its file, and the
@@ -375,318 +330,6 @@ fn build(name: &str, text: &str, dark: bool, chain: &mut Vec<&'static str>) -> (
     (theme, modes, base_problems)
 }
 
-/// `["dark"]`, `["light"]` or both; `None` for anything else.
-fn modes_of(v: &Value) -> Option<Modes> {
-    let list = v.as_array().filter(|l| !l.is_empty())?;
-    let (mut dark, mut light) = (false, false);
-    for item in list {
-        match item.as_str()? {
-            "dark" => dark = true,
-            "light" => light = true,
-            _ => return None,
-        }
-    }
-    Some(match (dark, light) {
-        (true, true) => Modes::Both,
-        (true, false) => Modes::Dark,
-        _ => Modes::Light,
-    })
-}
-
-struct Problems<'a> {
-    name: &'a str,
-    list: Vec<String>,
-}
-
-impl Problems<'_> {
-    fn push(&mut self, at: &str, what: &str) {
-        let at = if at.is_empty() { String::new() } else { format!("{at}: ") };
-        self.list.push(format!("theme \"{}\": {at}{what}", self.name));
-    }
-}
-
-type Slot<T, U> = fn(&mut T) -> &mut U;
-
-const NUMBERS: &[(&str, Slot<Style, f32>)] = &[
-    ("panel_gap", |s| &mut s.panel_gap),
-    ("panel_radius", |s| &mut s.panel_radius),
-    ("raised_radius", |s| &mut s.raised_radius),
-    ("row_inset", |s| &mut s.row_inset),
-    ("row_radius", |s| &mut s.row_radius),
-    ("small_radius", |s| &mut s.small_radius),
-    ("row_h", |s| &mut s.row_h),
-    ("panel_border", |s| &mut s.panel_border),
-    ("border_width", |s| &mut s.border_width),
-];
-const SWITCHES: &[(&str, Slot<Style, bool>)] = &[("translucent", |s| &mut s.translucent), ("label_caps", |s| &mut s.label_caps)];
-const SHADOWS: &[(&str, Slot<Style, Shadow>)] =
-    &[("panel_shadow", |s| &mut s.panel_shadow), ("raised_shadow", |s| &mut s.raised_shadow)];
-const FONTS: &[(&str, Slot<Style, &'static str>)] = &[
-    ("font_ui", |s| &mut s.font_ui),
-    ("font_code", |s| &mut s.font_code),
-    ("font_display", |s| &mut s.font_display),
-    ("font_label", |s| &mut s.font_label),
-];
-/// The style key `panel_shadow` and `raised_shadow` replaced: still read.
-const DEPRECATED_DEPTH: &str = "depth";
-
-const COLORS: &[(&str, Slot<Theme, Hsla>)] = &[
-    ("backdrop", |t| &mut t.backdrop),
-    ("glass", |t| &mut t.glass),
-    ("glass_raised", |t| &mut t.glass_raised),
-    ("editor", |t| &mut t.editor),
-    ("card", |t| &mut t.card),
-    ("card_hover", |t| &mut t.card_hover),
-    ("hairline", |t| &mut t.hairline),
-    ("highlight", |t| &mut t.highlight),
-    ("text", |t| &mut t.text),
-    ("text_muted", |t| &mut t.text_muted),
-    ("text_faint", |t| &mut t.text_faint),
-    ("accent", |t| &mut t.accent),
-    ("accent_fill", |t| &mut t.accent_fill),
-    ("accent_fill_strong", |t| &mut t.accent_fill_strong),
-    ("warning", |t| &mut t.warning),
-    ("shadow", |t| &mut t.shadow),
-];
-const SYNTAX: &[(&str, Slot<Theme, Hsla>)] = &[
-    ("keyword", |t| &mut t.syntax.keyword),
-    ("function", |t| &mut t.syntax.function),
-    ("type", |t| &mut t.syntax.r#type),
-    ("string", |t| &mut t.syntax.string),
-    ("constant", |t| &mut t.syntax.constant),
-    ("comment", |t| &mut t.syntax.comment),
-    ("macro", |t| &mut t.syntax.r#macro),
-    ("attribute", |t| &mut t.syntax.attribute),
-    ("property", |t| &mut t.syntax.property),
-    ("punctuation", |t| &mut t.syntax.punctuation),
-    ("escape", |t| &mut t.syntax.escape),
-    ("module", |t| &mut t.syntax.module),
-    ("builtin_variable", |t| &mut t.syntax.builtin_variable),
-    ("parameter", |t| &mut t.syntax.parameter),
-];
-const ORIGINS: &[(&str, Slot<Theme, Hsla>)] =
-    &[("user", |t| &mut t.origin.user), ("system", |t| &mut t.origin.system), ("agent", |t| &mut t.origin.agent)];
-
-fn find<T, U>(table: &[(&str, Slot<T, U>)], key: &str) -> Option<Slot<T, U>> {
-    table.iter().find(|(k, _)| *k == key).map(|(_, slot)| *slot)
-}
-
-fn object<'v>(v: &'v Value, at: &str, out: &mut Problems) -> Option<&'v Map<String, Value>> {
-    let map = v.as_object();
-    if map.is_none() {
-        out.push(at, "must be an object (ignored)");
-    }
-    map
-}
-
-fn apply_style(style: &mut Style, v: &Value, out: &mut Problems) {
-    let Some(map) = object(v, "style", out) else { return };
-    // First, so the shadow keys it stood for win when a file has both.
-    if let Some(v) = map.get(DEPRECATED_DEPTH) {
-        let at = format!("style.{DEPRECATED_DEPTH}");
-        match v.as_bool() {
-            Some(depth) => {
-                let shadow = if depth { Shadow::Soft } else { Shadow::None };
-                (style.panel_shadow, style.raised_shadow) = (shadow, shadow);
-                let was = if depth { "\"soft\"" } else { "\"none\"" };
-                out.push(&at, &format!("deprecated: write \"panel_shadow\": {was}, \"raised_shadow\": {was}"));
-            }
-            None => out.push(&at, &format!("{v} is not true or false (ignored; deprecated, use panel_shadow and raised_shadow)")),
-        }
-    }
-    for (key, v) in map.iter().filter(|(k, _)| *k != DEPRECATED_DEPTH) {
-        let at = format!("style.{key}");
-        if let Some(slot) = find(SHADOWS, key) {
-            match shadow_of(v) {
-                Some(shadow) => *slot(style) = shadow,
-                None => out.push(&at, &format!("{v} is not \"none\", \"soft\" or {{ \"x\": n, \"y\": n }} (ignored)")),
-            }
-        } else if let Some(slot) = find(NUMBERS, key) {
-            match v.as_f64() {
-                Some(n) if n.is_finite() && n >= 0. => *slot(style) = n as f32,
-                _ => out.push(&at, &format!("{v} is not a number ≥ 0 (ignored)")),
-            }
-        } else if let Some(slot) = find(SWITCHES, key) {
-            match v.as_bool() {
-                Some(b) => *slot(style) = b,
-                None => out.push(&at, &format!("{v} is not true or false (ignored)")),
-            }
-        } else if let Some(slot) = find(FONTS, key) {
-            match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(font) => *slot(style) = intern(font),
-                None => out.push(&at, &format!("{v} is not a font name (ignored)")),
-            }
-        } else {
-            out.push(&at, "unknown key (ignored)");
-        }
-    }
-}
-
-/// `"none"`, `"soft"` or `{ "x": n, "y": n }` (a hard offset, either sign).
-fn shadow_of(v: &Value) -> Option<Shadow> {
-    match v {
-        Value::String(s) => match s.as_str() {
-            "none" => Some(Shadow::None),
-            "soft" => Some(Shadow::Soft),
-            _ => None,
-        },
-        Value::Object(map) => {
-            if map.keys().any(|k| k != "x" && k != "y") {
-                return None;
-            }
-            let n = |k: &str| map.get(k).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n as f32);
-            Some(Shadow::Hard { x: n("x")?, y: n("y")? })
-        }
-        _ => None,
-    }
-}
-
-/// A shadow as a theme file writes it.
-fn shadow_value(shadow: Shadow) -> Value {
-    match shadow {
-        Shadow::None => Value::from("none"),
-        Shadow::Soft => Value::from("soft"),
-        Shadow::Hard { x, y } => serde_json::json!({ "x": x as f64, "y": y as f64 }),
-    }
-}
-
-fn apply_colors(theme: &mut Theme, v: &Value, variant: &str, out: &mut Problems) {
-    let Some(map) = object(v, variant, out) else { return };
-    let set = |slot: Slot<Theme, Hsla>, theme: &mut Theme, v: &Value, at: &str, out: &mut Problems| match color_of(v) {
-        Ok(c) => *slot(theme) = c,
-        Err(e) => out.push(at, &format!("{e} (ignored)")),
-    };
-    for (key, v) in map {
-        let at = format!("{variant}.{key}");
-        if let Some(slot) = find(COLORS, key) {
-            set(slot, theme, v, &at, out);
-            continue;
-        }
-        match key.as_str() {
-            "syntax" | "origin" => {
-                let table = if key == "syntax" { SYNTAX } else { ORIGINS };
-                let Some(inner) = object(v, &at, out) else { continue };
-                for (k, v) in inner {
-                    let at = format!("{at}.{k}");
-                    match find(table, k) {
-                        Some(slot) => set(slot, theme, v, &at, out),
-                        None => out.push(&at, "unknown key (ignored)"),
-                    }
-                }
-            }
-            "ansi" => match v.as_array() {
-                Some(list) if list.len() <= 16 => {
-                    for (i, v) in list.iter().enumerate() {
-                        match color_of(v) {
-                            Ok(c) => theme.ansi[i] = c,
-                            Err(e) => out.push(&format!("{at}[{i}]"), &format!("{e} (ignored)")),
-                        }
-                    }
-                }
-                _ => out.push(&at, "must be a list of at most 16 colours (ignored)"),
-            },
-            _ => out.push(&at, "unknown key (ignored)"),
-        }
-    }
-}
-
-fn color_of(v: &Value) -> Result<Hsla, String> {
-    match v.as_str() {
-        Some(s) => parse_color(s),
-        None => Err(format!("{v} is not a colour string")),
-    }
-}
-
-/// `#rgb`, `#rrggbb`, `#rrggbbaa`, `oklch(L C H)` or `oklch(L C H / A)`.
-pub fn parse_color(s: &str) -> Result<Hsla, String> {
-    let bad = || format!("\"{s}\" is not a colour (#rgb, #rrggbb, #rrggbbaa or oklch(L C H / A))");
-    let trimmed = s.trim();
-    if trimmed.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("oklch(")) {
-        return parse_oklch(&trimmed[6..]).ok_or_else(bad);
-    }
-    let hex = trimmed.strip_prefix('#').ok_or_else(bad)?;
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(bad());
-    }
-    let full = match hex.len() {
-        3 => hex.chars().flat_map(|c| [c, c]).collect::<String>() + "ff",
-        6 => format!("{hex}ff"),
-        8 => hex.to_string(),
-        _ => return Err(bad()),
-    };
-    let n = u32::from_str_radix(&full, 16).map_err(|_| bad())?;
-    let channel = |shift: u32| ((n >> shift) & 0xff) as f32 / 255.;
-    Ok(Hsla::from(Rgba { r: channel(24), g: channel(16), b: channel(8), a: channel(0) }))
-}
-
-/// What follows `oklch(`: `L C H)` or `L C H / A)`, as CSS Color 4 writes
-/// it. L is 0–1 or a percentage, C a number (or a percentage of 0.4), H in
-/// degrees (`deg` allowed), A 0–1 or a percentage.
-fn parse_oklch(rest: &str) -> Option<Hsla> {
-    let inner = rest.strip_suffix(')')?;
-    let (lch, alpha) = match inner.split_once('/') {
-        Some((lch, a)) => (lch, Some(a.trim())),
-        None => (inner, None),
-    };
-    let number = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite());
-    // A plain number, or a percentage of `full`.
-    let amount = |s: &str, full: f64| match s.strip_suffix('%') {
-        Some(p) => number(p).map(|p| p / 100. * full),
-        None => number(s),
-    };
-    let parts: Vec<&str> = lch.split_whitespace().collect();
-    let [l, c, h] = parts[..] else { return None };
-    let l = amount(l, 1.)?.clamp(0., 1.);
-    let c = amount(c, 0.4)?.max(0.);
-    let h = number(h.strip_suffix("deg").unwrap_or(h))?;
-    let a = match alpha {
-        Some(a) => amount(a, 1.)?.clamp(0., 1.),
-        None => 1.,
-    };
-    let [r, g, b] = oklch_to_srgb(l, c, h);
-    Some(Hsla::from(Rgba { r: r as f32, g: g as f32, b: b as f32, a: a as f32 }))
-}
-
-/// OKLCh to gamma-encoded sRGB, 0–1 (Björn Ottosson's OKLab matrices). A
-/// colour outside sRGB keeps its lightness and hue and loses chroma until
-/// it fits (CSS Color 4's gamut mapping, by bisection), then rounding is clipped.
-fn oklch_to_srgb(l: f64, c: f64, h: f64) -> [f64; 3] {
-    let linear = |c: f64| {
-        let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
-        let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
-        let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
-        let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
-        [
-            4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
-            -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
-            -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701_0 * s_,
-        ]
-    };
-    // A hair outside counts as inside: the clip below absorbs it.
-    let fits = |rgb: [f64; 3]| rgb.iter().all(|x| (-1e-3..=1. + 1e-3).contains(x));
-    let mut rgb = linear(c);
-    if !fits(rgb) {
-        let (mut lo, mut hi) = (0., c);
-        for _ in 0..24 {
-            let mid = (lo + hi) / 2.;
-            if fits(linear(mid)) { lo = mid } else { hi = mid }
-        }
-        rgb = linear(lo);
-    }
-    rgb.map(|x| {
-        let x = x.clamp(0., 1.);
-        if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * x.powf(1. / 2.4) - 0.055 }
-    })
-}
-
-/// `#rrggbb`, or `#rrggbbaa` when not opaque.
-pub fn format_color(c: Hsla) -> String {
-    let c = c.to_rgb();
-    let byte = |x: f32| (x.clamp(0., 1.) * 255.).round() as u8;
-    let (r, g, b, a) = (byte(c.r), byte(c.g), byte(c.b), byte(c.a));
-    if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }
-}
-
 /// A new theme file over shipped theme `base`: every value the base has,
 /// commented out, so the file starts as the base and each uncommented line
 /// changes it.
@@ -708,39 +351,7 @@ pub fn template(name: &str, base: &str) -> String {
          {{\n  \"extends\": \"{base}\",\n  // \"modes\": [{}],\n  \"style\": {{\n",
         modes_list.join(", ")
     );
-    let mut style = dark.style;
-    let line = |key: &str, value: String| format!("    // {}: {value},\n", Value::from(key));
-    for (key, slot) in SWITCHES {
-        text += &line(key, slot(&mut style).to_string());
-    }
-    for (key, slot) in NUMBERS {
-        text += &line(key, Value::from(*slot(&mut style) as f64).to_string());
-    }
-    for (key, slot) in SHADOWS {
-        text += &line(key, shadow_value(*slot(&mut style)).to_string());
-    }
-    for (key, slot) in FONTS {
-        text += &line(key, Value::from(*slot(&mut style)).to_string());
-    }
-    text += "  },\n";
-    for (variant, mut theme) in [("dark", dark), ("light", light)] {
-        if !modes.offers(variant == "dark") {
-            continue;
-        }
-        text += &format!("  \"{variant}\": {{\n");
-        for (key, slot) in COLORS {
-            text += &line(key, Value::from(format_color(*slot(&mut theme))).to_string());
-        }
-        for (group, table) in [("syntax", SYNTAX), ("origin", ORIGINS)] {
-            text += &format!("    // \"{group}\": {{\n");
-            for (key, slot) in table {
-                text += &format!("    //   \"{key}\": \"{}\",\n", format_color(*slot(&mut theme)));
-            }
-            text += "    // },\n";
-        }
-        let ansi: Vec<String> = theme.ansi.iter().map(|c| format!("\"{}\"", format_color(*c))).collect();
-        text += &format!("    // \"ansi\": [{}],\n  }},\n", ansi.join(", "));
-    }
+    text += &commented_values(dark, light, modes);
     text += "}\n";
     text
 }

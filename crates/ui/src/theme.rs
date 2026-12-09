@@ -4,6 +4,9 @@
 //! painted with it, in a dark and a light variant. Built in: Glass (the
 //! Interfaces look) and Solid (opaque, flush, flat).
 
+pub mod color;
+pub mod file;
+
 use gpui::{Hsla, Rgba, rgb};
 
 fn alpha(hex: u32, a: f32) -> Hsla {

@@ -240,7 +240,7 @@ fn refresh_names(cx: &mut App) {
         return;
     }
     // Field lists are 'static; a new one leaks only when the files change.
-    let options: &'static [&'static str] = Box::leak(names.iter().map(|n| themes::intern(n)).collect());
+    let options: &'static [&'static str] = Box::leak(names.iter().map(|n| yaat_ui::theme::file::intern(n)).collect());
     let fields: &'static [Field] = Box::leak(Box::new([
         MODE_FIELD,
         Field { key: "theme", title: THEME_TITLE, help: THEME_HELP, kind: Kind::Choice(options) },
