@@ -719,7 +719,7 @@ impl Render for ScmView {
                         button_base(&t, ("scm-commit-more", n), ButtonKind::Primary, ButtonSize::Medium)
                             .px(px(space::S6))
                             .tooltip(tip("More Actions"))
-                            .child(gpui::svg().data(CHEVRON_ICON).size(px(14.)).text_color(t.text))
+                            .child(gpui::svg().data(CHEVRON_ICON).size(px(metrics::ICON)).text_color(t.text))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.menu_repo = Some(menu_root.clone());
                                 let at = window.mouse_position();
