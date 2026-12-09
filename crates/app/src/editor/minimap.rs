@@ -15,7 +15,11 @@ use yaat_ui::Theme;
 use yaat_core::vcs::git::Mark;
 use yaat_lsp::Severity;
 
-use super::{Editor, LineProblems, Mode, Row, highlight_style, severity_color};
+use super::{
+    Editor, Mode, Row,
+    language::{LineProblems, severity_color},
+    render::highlight_style,
+};
 
 /// The minimap's width, taken from the text's.
 pub(super) const WIDTH: f32 = 96.;

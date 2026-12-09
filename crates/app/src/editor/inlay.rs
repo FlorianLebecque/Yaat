@@ -12,7 +12,10 @@ use std::{collections::HashMap, time::Duration};
 use gpui::{Context, SharedString, Window};
 use yaat_lsp::{Position, Range};
 
-use super::{Editor, EditorSettings, Inline, Mode, TextMotion};
+use super::{
+    Editor, EditorSettings, Mode,
+    text_motion::{Inline, TextMotion},
+};
 use crate::{lang::lsp::Lsp, shell::registry};
 
 /// How long the text rests before the server is asked again.
