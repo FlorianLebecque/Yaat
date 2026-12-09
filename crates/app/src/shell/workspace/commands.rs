@@ -3,17 +3,51 @@
 
 use yaat_core::settings::Source;
 
+use std::rc::Rc;
+
 use super::menus;
-use crate::shell::{
-    layout::{DockSide, Edge, Target},
-    registry::{self, Module, Registry},
+use crate::{
+    shell::{
+        layout::{DockSide, Edge, Target},
+        registry::{self, Module, Registry, TabKindDef},
+        tab::Item,
+    },
+    viewers::ViewerHost,
 };
+
+/// A file in a viewer (Stele: project/yaat/architecture/viewer-tabs): its
+/// path, and the viewer's registered id as the detail.
+pub const VIEWER: &str = "viewer";
 
 /// The workspace's own commands: docks, tabs, agents, settings, quitting.
 pub struct WorkspaceModule;
 
 impl Module for WorkspaceModule {
     fn register(&self, r: &mut Registry) {
+        r.tab_kind(TabKindDef {
+            id: VIEWER,
+            panel: false,
+            shows_file: true,
+            // A viewer names its tab; until then, the file name.
+            title: Rc::new(|kind, _, set| {
+                set.cloned().unwrap_or_else(|| {
+                    kind.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()
+                })
+            }),
+            // Its viewer gone (a layout from another build): None, and the
+            // file opens as text instead.
+            build: Rc::new(|w, tab, kind, cx| {
+                let path = w.root.join(kind.path.as_deref()?);
+                let build = cx.global::<Registry>().viewer_by_id(kind.detail.as_deref()?).map(|v| v.build.clone())?;
+                let host = ViewerHost {
+                    buffer: w.buffer_source(path.clone(), cx),
+                    path,
+                    theme: w.theme,
+                    set_title: w.title_setter(tab, cx),
+                };
+                Some(Item::any(build(host, cx)))
+            }),
+        });
         r.command("workspace.toggle_left_dock", "Toggle Left Dock", |w, _, cx| w.toggle_dock(DockSide::Left, cx))
             .key("ctrl-b")
             .agent_callable();
@@ -121,7 +155,7 @@ impl Module for WorkspaceModule {
         r.command("file.open_to_side", "Open to the Side", |w, _, cx| w.open_target(true, cx))
             .when("resource.path && !resource.is_dir");
         r.command("file.reveal_in_file_manager", "Reveal in File Manager", |w, _, cx| {
-            if let Some((path, _)) = w.target_path() {
+            if let Some((path, _)) = w.target_path(cx) {
                 cx.reveal_path(&path);
             }
         })

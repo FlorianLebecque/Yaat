@@ -4,8 +4,14 @@
 use gpui::{Context, Window, div, prelude::*};
 use yaat_core::text::editing::{Delete, Motion};
 
-use super::{Editor, EditorSettings, Mode, active, focused};
-use crate::shell::registry::{self, Module, Registry, StatusSide};
+use super::{Editor, EditorEvent, EditorSettings, Mode, active, focused};
+use crate::{
+    shell::registry::{self, Module, Registry, StatusSide, TabKindDef},
+    shell::tab::Item,
+};
+
+/// A file in the text editor: its path relative to the project root.
+pub const FILE: &str = "file";
 
 pub struct EditorModule;
 
@@ -13,6 +19,43 @@ impl Module for EditorModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<EditorSettings>();
         r.settings::<crate::editor::buffers::FilesSettings>();
+        r.tab_kind(TabKindDef {
+            id: FILE,
+            panel: false,
+            shows_file: true,
+            title: std::rc::Rc::new(|kind, _, _| {
+                kind.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()
+            }),
+            build: std::rc::Rc::new(|w, tab, kind, cx| {
+                let buffer = w.buffer_for(w.root().join(kind.path.as_deref()?), cx);
+                let theme = w.theme();
+                let editor = cx.new(|cx| Editor::new(buffer, theme, cx));
+                if let Some(folds) = w.layout().folds.get(&tab) {
+                    editor.update(cx, |e, _| e.restore_folds(folds));
+                }
+                let sub = cx.subscribe(&editor, move |this, _, event, cx| match event {
+                    // Go to definition in another file opens it there.
+                    EditorEvent::OpenAt { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
+                    EditorEvent::Folds(lines) => this.edit_layout(
+                        |l| {
+                            if lines.is_empty() {
+                                l.folds.remove(&tab);
+                            } else {
+                                l.folds.insert(tab, lines.clone());
+                            }
+                        },
+                        cx,
+                    ),
+                    EditorEvent::References { symbol, found, encoding } => {
+                        this.show_references(symbol, found, *encoding, cx)
+                    }
+                    EditorEvent::ApplyEdits { files, encoding } => this.apply_server_edits(files, *encoding, cx),
+                    _ => {}
+                });
+                w.keep_subscription(tab, sub);
+                Some(Item::new(&editor, cx))
+            }),
+        });
         // Where the caret is, in the file shown: "Ln 12, Col 5", with what is selected.
         r.status_item("editor.position", StatusSide::Right, |_, cx| {
             let editor = active(cx)?;

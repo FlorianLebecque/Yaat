@@ -18,18 +18,19 @@ use super::{
     drag::{DockResize, DragKind, DraggedTab, SplitResize, TabChip},
     menus,
     motion::Flash,
+    VIEWER,
 };
 use crate::{
     agent::sounds::Tune,
     agent::sessions::{OpenAgent, SessionsView},
-    agent::view::AgentView,
-    editor::{ActiveEditor, Editor},
+    agent::view::{AGENT, AgentView},
+    editor::{ActiveEditor, Editor, FILE},
     files::tree::FileTreeView,
     shell::appearance,
-    shell::layout::{Axis, DockSide, Layout, PaneId, Rect, Region, TabId, TabKind},
+    shell::layout::{Axis, DockSide, Layout, PaneId, Rect, Region, TabId},
     shell::registry::{self, RunCommand},
     terminal::list::{OpenTerminal, TerminalsView},
-    terminal::view::TerminalView,
+    terminal::view::{TERMINAL, TerminalView},
 };
 
 /// A tab's unsaved dot, full size (it grows in from half).
@@ -65,7 +66,7 @@ impl Render for Workspace {
         }
         let shown = self.layout.clone();
         let ghost_target = match (self.dragged_tab(cx), self.drop_target) {
-            (Some(_), Some(target)) => self.ghost_rect(target, window),
+            (Some(_), Some(target)) => self.ghost_rect(target, window, cx),
             _ => None,
         };
 
@@ -101,24 +102,24 @@ impl Render for Workspace {
             let focus = view.read(cx).focus_handle();
             window.focus(&focus, cx);
         }
-        let active_file = self.active_file();
+        let active_file = self.active_file(cx);
         let agents: Vec<OpenAgent> = shown
             .tabs
             .iter()
-            .filter(|(_, k)| **k == TabKind::Agent)
+            .filter(|(_, k)| k.is(AGENT))
             .map(|(&tab, kind)| OpenAgent {
                 tab,
-                title: self.tab_title(tab, kind),
+                title: self.tab_title(tab, kind, cx),
                 session: self.view_of::<AgentView>(tab).and_then(|v| v.read(cx).session_id()),
             })
             .collect();
         let terminals: Vec<OpenTerminal> = shown
             .tabs
             .iter()
-            .filter(|(_, k)| **k == TabKind::Terminal)
+            .filter(|(_, k)| k.is(TERMINAL))
             .map(|(&tab, kind)| OpenTerminal {
                 tab,
-                title: self.tab_title(tab, kind),
+                title: self.tab_title(tab, kind, cx),
                 place: match shown.pane_of(tab).and_then(|p| shown.dock_of(p)) {
                     Some(DockSide::Left) => "left",
                     Some(DockSide::Right) => "right",
@@ -142,7 +143,7 @@ impl Render for Workspace {
         }
         // Resizing is direct manipulation: no easing between pointer and pane.
         let snap = cx.reduce_motion() || self.resizing(cx);
-        if self.animate(&shown, ghost_target, window, snap) {
+        if self.animate(&shown, ghost_target, window, snap, cx) {
             window.request_animation_frame();
         }
 
@@ -213,7 +214,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let title = self.tab_title(tab, &shown.tabs[&tab]);
+        let title = self.tab_title(tab, &shown.tabs[&tab], cx);
         let unsaved = self.unsaved_level(&shown.tabs[&tab]);
         let group: SharedString = format!("tab-{tab}").into();
         let flag = self.drag.clone();
@@ -322,7 +323,7 @@ impl Workspace {
         let pane = &shown.panes[&pane_id];
         let accent = dock.is_none() && pane_id == shown.active_center;
         let tabs: Vec<AnyElement> = self
-            .tab_slots(shown, pane_id, window)
+            .tab_slots(shown, pane_id, window, cx)
             .into_iter()
             .enumerate()
             .map(|(ix, (tab, _, w))| self.render_tab(shown, pane_id, tab, w, ix == pane.active, cx))
@@ -450,9 +451,9 @@ impl Workspace {
             })
             .child(strip)
             .child({
-                let file_tab = pane.active_tab().filter(|t| matches!(shown.tabs.get(t), Some(TabKind::File(_))));
+                let file_tab = pane.active_tab().filter(|t| matches!(shown.tabs.get(t), Some(k) if k.is(FILE)));
                 // Agents and previews: their text's menu, when it selects.
-                let text_tab = pane.active_tab().filter(|t| matches!(shown.tabs.get(t), Some(TabKind::Agent | TabKind::Viewer { .. })));
+                let text_tab = pane.active_tab().filter(|t| matches!(shown.tabs.get(t), Some(k) if k.is(AGENT) || k.is(VIEWER)));
                 div()
                     .flex_1()
                     .min_h_0()

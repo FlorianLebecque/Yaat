@@ -12,7 +12,7 @@ use yaat_ui::motion::Glide;
 
 use super::{Origin, Workspace, motion::Flash};
 use crate::{
-    editor::buffers::FileBuffer,
+    editor::{FILE, buffers::FileBuffer},
     lang::lsp::Lsp,
     shell::layout::{TabId, TabKind},
     shell::registry,
@@ -32,7 +32,7 @@ impl Workspace {
     /// Keeps `path`'s unsaved dot in step with its buffer. Saving flashes
     /// its tabs: the user's change reached the disk.
     /// The open buffer of a file, loaded on first use and shared by its tabs.
-    pub(super) fn buffer_for(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Entity<FileBuffer> {
+    pub(crate) fn buffer_for(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Entity<FileBuffer> {
         let fallback = registry::settings::<crate::editor::buffers::FilesSettings>(cx, None).fallback();
         let kept = self.backups.0.get(&path).cloned();
         let buffer = self
@@ -115,7 +115,7 @@ impl Workspace {
                     .layout
                     .tabs
                     .iter()
-                    .filter(|(_, k)| matches!(k, TabKind::File(rel) if this.root.join(rel) == watched))
+                    .filter(|(_, k)| k.is(FILE) && k.path.as_ref().is_some_and(|rel| this.root.join(rel) == watched))
                     .map(|(t, _)| *t)
                     .collect();
                 let origin = std::mem::replace(&mut this.origin, Origin::User);
@@ -131,8 +131,8 @@ impl Workspace {
 
     /// How much a tab's unsaved dot shows (0 to 1); 0 for tabs that are not files.
     pub(super) fn unsaved_level(&self, kind: &TabKind) -> f32 {
-        match kind {
-            TabKind::File(rel) => self.unsaved.get(&self.root.join(rel)).map_or(0., |g| g.value),
+        match &kind.path {
+            Some(rel) if kind.is(FILE) => self.unsaved.get(&self.root.join(rel)).map_or(0., |g| g.value),
             _ => 0.,
         }
     }

@@ -11,75 +11,108 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    agent::view::{AGENT, AGENTS},
+    editor::FILE,
+    files::{projects::PROJECTS, tree::FILE_TREE},
+    git::{DiffOf, GIT_DIFF, GIT_GRAPH, GIT_HISTORY, SOURCE_CONTROL, issues::ISSUE},
+    lang::lsp::{PROBLEMS, REFERENCES},
+    shell::workspace::VIEWER,
+    terminal::view::{TERMINAL, TERMINALS},
+};
+
 pub type TabId = u64;
 pub type PaneId = u64;
 
+/// What a tab shows: a kind registered by the module that owns it
+/// (`Registry::tab_kind`; its id is the `tab.kind` context key), and a path
+/// relative to the project root and a detail, as the kind reads them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TabKind {
-    FileTree,
-    /// Relative to the project root.
-    File(PathBuf),
-    Agent,
-    /// The open agent sessions and the project's past ones.
-    Agents,
-    /// A shell in the project folder; a fresh one after a restart.
-    Terminal,
-    /// The open terminals.
-    Terminals,
-    /// The projects to switch to.
-    Projects,
-    /// Where the last symbol searched for is used.
-    References,
-    /// The project's problems, as its language servers report them.
-    Problems,
-    /// A file in a viewer (Stele: project/yaat/architecture/viewer-tabs):
-    /// the viewer's registered id, the path relative to the project root.
-    Viewer { viewer: String, path: PathBuf },
-    /// A file's changes (Stele: project/scroll/architecture/git-integration),
-    /// the path relative to the project root.
-    GitDiff { path: PathBuf, of: DiffOf },
-    /// The project's repos: their changes, commits, branches.
-    SourceControl,
-    /// The commits that changed a file, relative to the project root.
-    GitHistory(PathBuf),
-    /// A repo's commit graph, its folder relative to the project root.
-    GitGraph(PathBuf),
-    /// An issue (or pull request) of the project's tracker, by number.
-    Issue(u64),
-}
-
-/// Which changes of a file a diff tab shows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DiffOf {
-    /// Not staged: the index against the working text.
-    Unstaged,
-    /// Staged: HEAD against the index.
-    Staged,
-    /// What a commit did: its parent against it.
-    Commit(String),
+#[serde(from = "Stored")]
+pub struct TabKind {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 impl TabKind {
-    /// A panel every project has once (the file tree, the Terminals list):
-    /// where it sits in the docks is shared by every project.
-    pub fn is_panel(&self) -> bool {
-        matches!(
-            self,
-            TabKind::FileTree
-                | TabKind::Agents
-                | TabKind::Terminals
-                | TabKind::Projects
-                | TabKind::References
-                | TabKind::Problems
-                | TabKind::SourceControl
-        )
+    /// A tab of kind `kind`, with no path or detail.
+    pub fn of(kind: &str) -> TabKind {
+        TabKind { kind: kind.to_string(), path: None, detail: None }
     }
 
-    /// The project file the tab shows, relative to the root.
-    pub fn file(&self) -> Option<&Path> {
-        match self {
-            TabKind::File(path) | TabKind::Viewer { path, .. } => Some(path),
-            _ => None,
+    /// A tab of kind `kind` on `path`, relative to the project root.
+    pub fn with_path(kind: &str, path: impl Into<PathBuf>) -> TabKind {
+        TabKind { path: Some(path.into()), ..TabKind::of(kind) }
+    }
+
+    pub fn with_detail(self, detail: impl Into<String>) -> TabKind {
+        TabKind { detail: Some(detail.into()), ..self }
+    }
+
+    pub fn is(&self, kind: &str) -> bool {
+        self.kind == kind
+    }
+}
+
+/// A tab kind as read from disk: as it is saved now, or as the closed enum
+/// layouts were saved in before kinds were registered.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Now {
+        kind: String,
+        #[serde(default)]
+        path: Option<PathBuf>,
+        #[serde(default)]
+        detail: Option<String>,
+    },
+    Before(Legacy),
+}
+
+#[derive(Deserialize)]
+enum Legacy {
+    FileTree,
+    File(PathBuf),
+    Agent,
+    Agents,
+    Terminal,
+    Terminals,
+    Projects,
+    References,
+    Problems,
+    Viewer { viewer: String, path: PathBuf },
+    GitDiff { path: PathBuf, of: DiffOf },
+    SourceControl,
+    GitHistory(PathBuf),
+    GitGraph(PathBuf),
+    Issue(u64),
+}
+
+impl From<Stored> for TabKind {
+    fn from(stored: Stored) -> TabKind {
+        let legacy = match stored {
+            Stored::Now { kind, path, detail } => return TabKind { kind, path, detail },
+            Stored::Before(legacy) => legacy,
+        };
+        match legacy {
+            Legacy::FileTree => TabKind::of(FILE_TREE),
+            Legacy::File(path) => TabKind::with_path(FILE, path),
+            Legacy::Agent => TabKind::of(AGENT),
+            Legacy::Agents => TabKind::of(AGENTS),
+            Legacy::Terminal => TabKind::of(TERMINAL),
+            Legacy::Terminals => TabKind::of(TERMINALS),
+            Legacy::Projects => TabKind::of(PROJECTS),
+            Legacy::References => TabKind::of(REFERENCES),
+            Legacy::Problems => TabKind::of(PROBLEMS),
+            Legacy::Viewer { viewer, path } => TabKind::with_path(VIEWER, path).with_detail(viewer),
+            Legacy::GitDiff { path, of } => TabKind::with_path(GIT_DIFF, path).with_detail(of.detail()),
+            Legacy::SourceControl => TabKind::of(SOURCE_CONTROL),
+            Legacy::GitHistory(path) => TabKind::with_path(GIT_HISTORY, path),
+            Legacy::GitGraph(path) => TabKind::with_path(GIT_GRAPH, path),
+            Legacy::Issue(number) => TabKind::of(ISSUE).with_detail(number.to_string()),
         }
     }
 }
@@ -232,8 +265,8 @@ impl Default for Layout {
         let center = layout.new_pane();
         layout.center = Node::Pane(center);
         layout.active_center = center;
-        layout.add_tab(TabKind::FileTree, layout.dock_pane(DockSide::Left));
-        layout.add_tab(TabKind::Agent, layout.dock_pane(DockSide::Right));
+        layout.add_tab(TabKind::of(FILE_TREE), layout.dock_pane(DockSide::Left));
+        layout.add_tab(TabKind::of(AGENT), layout.dock_pane(DockSide::Right));
         layout
     }
 }
@@ -474,13 +507,14 @@ impl Layout {
         }
     }
 
-    /// Repairs a layout read from disk: forgets tabs whose file is gone and
-    /// panes no part of the layout points at.
-    pub fn sanitize(&mut self, root: &Path) {
+    /// Repairs a layout read from disk: forgets tabs whose file is gone
+    /// (`shows_file`: the kinds whose path is a file they show) and panes no
+    /// part of the layout points at.
+    pub fn sanitize(&mut self, root: &Path, shows_file: &dyn Fn(&TabKind) -> bool) {
         let gone: Vec<TabId> = self
             .tabs
             .iter()
-            .filter(|(_, k)| k.file().is_some_and(|p| !root.join(p).is_file()))
+            .filter(|(_, k)| shows_file(k) && k.path.as_ref().is_some_and(|p| !root.join(p).is_file()))
             .map(|(id, _)| *id)
             .collect();
         for tab in gone {
@@ -498,8 +532,10 @@ impl Layout {
 
 /// The docks as every project shares them (Florian, 2026-12-08): their
 /// splits, sizes and whether they are open, and in each pane its panels
-/// (`TabKind::is_panel`). A project's own tabs in the docks (an agent's
-/// session, a terminal, a file) are not in it; they stay with the project.
+/// (`is_panel`: kinds every project has once, like the file tree or the
+/// Terminals list; the registry says which). A project's own tabs in the
+/// docks (an agent's session, a terminal, a file) are not in it; they stay
+/// with the project.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SharedDocks {
     pub left: SharedDock,
@@ -533,8 +569,8 @@ impl SharedDocks {
 
 impl Layout {
     /// The docks' arrangement to share with every project.
-    pub fn shared_docks(&self) -> SharedDocks {
-        let node = |n: &Node| self.shared_node(n);
+    pub fn shared_docks(&self, is_panel: &dyn Fn(&TabKind) -> bool) -> SharedDocks {
+        let node = |n: &Node| self.shared_node(n, is_panel);
         let dock = |side: DockSide| {
             let d = self.dock(side);
             SharedDock { root: node(&d.root), size: d.size, open: d.open }
@@ -542,11 +578,11 @@ impl Layout {
         SharedDocks { left: dock(DockSide::Left), right: dock(DockSide::Right), bottom: dock(DockSide::Bottom) }
     }
 
-    fn shared_node(&self, node: &Node) -> SharedNode {
+    fn shared_node(&self, node: &Node, is_panel: &dyn Fn(&TabKind) -> bool) -> SharedNode {
         match node {
             Node::Pane(id) => {
                 let pane = &self.panes[id];
-                let panels: Vec<TabKind> = pane.tabs.iter().map(|t| self.tabs[t].clone()).filter(TabKind::is_panel).collect();
+                let panels: Vec<TabKind> = pane.tabs.iter().map(|t| self.tabs[t].clone()).filter(|k| is_panel(k)).collect();
                 // The shown tab, if a panel; else the first.
                 let active = pane
                     .active_tab()
@@ -556,7 +592,7 @@ impl Layout {
             }
             Node::Split { axis, children, sizes } => SharedNode::Split {
                 axis: *axis,
-                children: children.iter().map(|c| self.shared_node(c)).collect(),
+                children: children.iter().map(|c| self.shared_node(c, is_panel)).collect(),
                 sizes: sizes.clone(),
             },
         }
@@ -566,7 +602,7 @@ impl Layout {
     /// were in the docks (keeping their tab, so their state); a panel the
     /// editor area holds stays there. The project's own dock tabs go back to
     /// the pane at the same place in their dock (the n-th pane, else the last).
-    pub fn apply_shared_docks(&mut self, shared: &SharedDocks) {
+    pub fn apply_shared_docks(&mut self, shared: &SharedDocks, is_panel: &dyn Fn(&TabKind) -> bool) {
         let in_center: Vec<TabKind> =
             self.center_panes().iter().flat_map(|p| self.panes[p].tabs.iter().map(|t| self.tabs[t].clone())).collect();
         // Panels anywhere in the docks, by kind; the project's own tabs, by dock and pane.
@@ -575,7 +611,7 @@ impl Layout {
         for side in DockSide::ALL {
             for (i, pane) in self.panes_in(Region::Dock(side)).into_iter().enumerate() {
                 let tabs = self.panes.remove(&pane).unwrap_or_default().tabs;
-                let (mine, theirs): (Vec<TabId>, Vec<TabId>) = tabs.into_iter().partition(|t| self.tabs[t].is_panel());
+                let (mine, theirs): (Vec<TabId>, Vec<TabId>) = tabs.into_iter().partition(|t| is_panel(&self.tabs[t]));
                 panels.extend(mine.into_iter().map(|t| (self.tabs[&t].clone(), t)));
                 own.push((side, i, theirs));
             }

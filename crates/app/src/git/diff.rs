@@ -16,7 +16,7 @@ use yaat_ui::{
     theme::{fonts, metrics, space},
 };
 
-use crate::{editor::buffers::FileBuffer, editor::EditorSettings, git::Git, shell::layout::DiffOf, shell::registry};
+use crate::{editor::buffers::FileBuffer, editor::EditorSettings, git::{DiffOf, Git}, shell::registry};
 
 /// The open text of a file, shared with its editor tabs.
 pub type BufferFor = Rc<dyn Fn(&mut App) -> Option<Entity<FileBuffer>>>;

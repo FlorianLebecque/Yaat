@@ -1,17 +1,32 @@
 //! The agent tab's commands and keys, the globals every agent view shares,
 //! and finding the view a command is for.
 
-use gpui::{App, Entity, WeakEntity, Window};
+use std::rc::Rc;
+
+use gpui::{App, AppContext as _, Entity, WeakEntity, Window};
 use yaat_agent::{RateLimits, SlashCommand};
 
-use super::{AgentSettings, AgentView, EntryKind, PermState, questions::{QuestionKey, SUBMIT_KEY}};
-use crate::shell::registry::{Module, Registry};
+use super::{AgentSettings, AgentView, AgentViewEvent, EntryKind, PermState, questions::{QuestionKey, SUBMIT_KEY}};
+use crate::{
+    agent::sessions::{SessionsEvent, SessionsView},
+    agent::sounds::Tune,
+    shell::layout::TabKind,
+    shell::registry::{self, Module, Registry, TabKindDef},
+    shell::tab::Item,
+    shell::workspace::notification_tag,
+};
+
+/// An agent session's tab.
+pub const AGENT: &str = "agent";
+/// The open agent sessions and the project's past ones.
+pub const AGENTS: &str = "agents";
 
 pub struct AgentModule;
 
 impl Module for AgentModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<AgentSettings>();
+        register_tabs(r);
         r.command("agent.cycle_permission_mode", "Switch Permission Mode", |_, window, cx| {
             if let Some(view) = focused(window, cx) {
                 view.update(cx, |v, cx| v.cycle_mode(cx));
@@ -111,4 +126,73 @@ fn live_views(cx: &mut App) -> Vec<Entity<AgentView>> {
     let all = &mut cx.default_global::<AgentViews>().0;
     all.retain(|v| v.upgrade().is_some());
     all.iter().filter_map(WeakEntity::upgrade).collect()
+}
+
+fn register_tabs(r: &mut Registry) {
+    r.tab_kind(TabKindDef {
+        id: AGENT,
+        panel: false,
+        shows_file: false,
+        // An agent tab is named after its first prompt.
+        title: Rc::new(|_, _, set| set.cloned().unwrap_or_else(|| "Agent".into())),
+        build: Rc::new(|w, tab, _, cx| {
+            let (root, theme) = (w.root().to_path_buf(), w.theme());
+            let view = cx.new(|cx| AgentView::new(root, theme, cx));
+            let sub = cx.subscribe(&view, move |this, _, event, cx| match event {
+                AgentViewEvent::FileEdited { session, edit } => this.on_agent_edit(session, edit, cx),
+                AgentViewEvent::Titled(title) => {
+                    let line = title.lines().next().unwrap_or("");
+                    let short: String = line.chars().take(24).collect();
+                    let short = if short.len() < line.len() { format!("{short}…") } else { short };
+                    this.set_tab_title(tab, short.into(), cx);
+                }
+                AgentViewEvent::Alert(tune) => {
+                    this.mark(tab, *tune, cx);
+                    // Yaat in the background: the desktop says it.
+                    if cx.active_window().is_none() && registry::settings::<AgentSettings>(cx, None).notifications {
+                        let project = this.root().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let what = match tune {
+                            Tune::Finished => "finished",
+                            Tune::NeedsYou => "needs you",
+                        };
+                        cx.show_system_notification(gpui::SystemNotification {
+                            // A newer word from the same agent replaces the last;
+                            // clicking it brings the tab (`on_notification_click`).
+                            tag: notification_tag(cx.entity_id(), tab).into(),
+                            title: this.tab_title(tab, &TabKind::of(AGENT), cx),
+                            body: format!("The agent {what}, in {project}.").into(),
+                            actions: Vec::new(),
+                        });
+                    }
+                }
+                AgentViewEvent::Session(id) => {
+                    if this.layout().sessions.get(&tab) != Some(id) {
+                        this.edit_layout(|l| _ = l.sessions.insert(tab, id.clone()), cx);
+                    }
+                }
+            });
+            w.keep_subscription(tab, sub);
+            if let Some(id) = w.layout().sessions.get(&tab).cloned() {
+                view.update(cx, |v, cx| v.reopen(id, cx));
+            }
+            Some(Item::new(&view, cx))
+        }),
+    });
+    r.tab_kind(TabKindDef {
+        id: AGENTS,
+        panel: true,
+        shows_file: false,
+        title: Rc::new(|_, _, _| "Agents".into()),
+        build: Rc::new(|w, tab, _, cx| {
+            let (root, theme) = (w.root().to_path_buf(), w.theme());
+            let view = cx.new(|cx| SessionsView::new(root, theme, cx));
+            let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                SessionsEvent::Focus(tab) => this.activate_tab(*tab, cx),
+                SessionsEvent::Reopen(id) => this.reopen_agent(id.clone(), cx),
+                SessionsEvent::New => this.new_agent(cx),
+            });
+            w.keep_subscription(tab, sub);
+            Some(Item::new(&view, cx))
+        }),
+    });
 }

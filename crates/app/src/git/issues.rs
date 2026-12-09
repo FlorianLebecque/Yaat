@@ -25,9 +25,20 @@ use yaat_ui::{
 
 use crate::{
     render::markdown::{Markdown, render},
-    shell::registry::{Module, Registry},
+    shell::layout::TabKind,
+    shell::registry::{Module, Registry, TabKindDef},
+    shell::tab::Item,
     viewers::SetTitle,
 };
+
+/// An issue (or pull request) of the project's tracker: its number as the
+/// detail.
+pub const ISSUE: &str = "issue";
+
+/// The tab of issue `number`.
+pub fn issue_tab(number: u64) -> TabKind {
+    TabKind::of(ISSUE).with_detail(number.to_string())
+}
 
 pub struct IssuesModule;
 
@@ -37,6 +48,19 @@ impl Module for IssuesModule {
         r.forge(GitHub);
         r.forge(GitLab);
         r.on_project_open(|root, cx| Issues::install(root, cx));
+        let number = |kind: &TabKind| kind.detail.as_deref().and_then(|d| d.parse::<u64>().ok());
+        r.tab_kind(TabKindDef {
+            id: ISSUE,
+            panel: false,
+            shows_file: false,
+            title: std::rc::Rc::new(move |kind, _, set| {
+                set.cloned().unwrap_or_else(|| format!("#{}", number(kind).unwrap_or_default()).into())
+            }),
+            build: std::rc::Rc::new(move |w, tab, kind, cx| {
+                let (number, set_title, theme) = (number(kind)?, w.title_setter(tab, cx), w.theme());
+                Some(Item::any(cx.new(|cx| IssueView::new(number, set_title, theme, cx)).into()))
+            }),
+        });
     }
 }
 

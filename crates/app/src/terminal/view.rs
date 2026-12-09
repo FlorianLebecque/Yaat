@@ -30,8 +30,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     editor::{CARET_W, EditorSettings},
-    shell::registry::{self, Module, Registry},
+    shell::registry::{self, Module, Registry, TabKindDef},
+    shell::tab::Item,
+    terminal::list::{TerminalsEvent, TerminalsView},
 };
+
+/// A shell in the project folder; a fresh one after a restart.
+pub const TERMINAL: &str = "terminal";
+/// The open terminals.
+pub const TERMINALS: &str = "terminals";
 
 /// Cell size until the font is measured on first paint.
 const FALLBACK_CELL_W: f32 = 8.;
@@ -92,6 +99,43 @@ impl Module for TerminalModule {
         .key("ctrl-shift-v")
         .key("shift-insert")
         .key_context("Terminal");
+        r.tab_kind(TabKindDef {
+            id: TERMINAL,
+            panel: false,
+            shows_file: false,
+            // A shell may title its tab (the running command, the folder).
+            title: Rc::new(|_, _, set| set.cloned().unwrap_or_else(|| "Terminal".into())),
+            build: Rc::new(|w, tab, _, cx| {
+                let (root, theme) = (w.root().to_path_buf(), w.theme());
+                let view = cx.new(|cx| TerminalView::new(root, theme, cx));
+                let sub = cx.subscribe(&view, move |this, _, event, cx| match event {
+                    TerminalViewEvent::Titled(title) => {
+                        let short: String = title.chars().take(24).collect();
+                        let short = if short.len() < title.len() { format!("{short}…") } else { short };
+                        this.set_tab_title(tab, short.into(), cx);
+                    }
+                    TerminalViewEvent::Exited => this.close_tab(tab, cx),
+                });
+                w.keep_subscription(tab, sub);
+                Some(Item::new(&view, cx))
+            }),
+        });
+        r.tab_kind(TabKindDef {
+            id: TERMINALS,
+            panel: true,
+            shows_file: false,
+            title: Rc::new(|_, _, _| "Terminals".into()),
+            build: Rc::new(|w, tab, _, cx| {
+                let theme = w.theme();
+                let view = cx.new(|_| TerminalsView::new(theme));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    TerminalsEvent::Focus(tab) => this.activate_and_focus(*tab, cx),
+                    TerminalsEvent::New => this.new_terminal(cx),
+                });
+                w.keep_subscription(tab, sub);
+                Some(Item::new(&view, cx))
+            }),
+        });
     }
 }
 

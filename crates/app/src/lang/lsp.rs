@@ -18,7 +18,17 @@ use yaat_ui::{
     theme::{metrics, space},
 };
 
-use crate::shell::registry::{self, Module, Registry, StatusSide};
+use crate::{
+    lang::problems::{ProblemsEvent, ProblemsView},
+    lang::references::{ReferencesEvent, ReferencesView},
+    shell::registry::{self, Module, Registry, StatusSide, TabKindDef},
+    shell::tab::Item,
+};
+
+/// Where the last symbol searched for is used.
+pub const REFERENCES: &str = "references";
+/// The project's problems, as its language servers report them.
+pub const PROBLEMS: &str = "problems";
 
 /// `"lsp"` settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +71,36 @@ pub struct LspModule;
 impl Module for LspModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<LspSettings>();
+        r.tab_kind(TabKindDef {
+            id: REFERENCES,
+            panel: true,
+            shows_file: false,
+            title: std::rc::Rc::new(|_, _, _| "References".into()),
+            build: std::rc::Rc::new(|w, tab, _, cx| {
+                let theme = w.theme();
+                let view = cx.new(|_| ReferencesView::new(theme));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    ReferencesEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
+                });
+                w.keep_subscription(tab, sub);
+                Some(Item::new(&view, cx))
+            }),
+        });
+        r.tab_kind(TabKindDef {
+            id: PROBLEMS,
+            panel: true,
+            shows_file: false,
+            title: std::rc::Rc::new(|_, _, _| "Problems".into()),
+            build: std::rc::Rc::new(|w, tab, _, cx| {
+                let (root, theme) = (w.root().to_path_buf(), w.theme());
+                let view = cx.new(|cx| ProblemsView::new(root, theme, cx));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    ProblemsEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
+                });
+                w.keep_subscription(tab, sub);
+                Some(Item::new(&view, cx))
+            }),
+        });
         // Each project gets its own servers; the old ones stop with their store.
         r.on_project_open(|root, cx| {
             let lsp = Lsp::install(root.to_path_buf(), cx);

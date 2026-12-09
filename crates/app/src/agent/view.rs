@@ -52,7 +52,7 @@ mod questions;
 mod settings;
 mod transcript;
 
-pub use commands::{AccountLimits, AgentModule, SlashCommands};
+pub use commands::{AGENT, AGENTS, AccountLimits, AgentModule, SlashCommands};
 pub use settings::{AgentSettings, OpenIn};
 use commands::AgentViews;
 use graph_modal::{GraphLayout, Modal};

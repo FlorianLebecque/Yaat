@@ -1,5 +1,5 @@
 //! The registry modules plug into: commands (with keybindings and `when`
-//! conditions) and typed settings
+//! conditions), typed settings, viewers, tab kinds and status items
 //! (Stele: project/yaat/architecture/registries-commands-menus-settings).
 //! A later WASM plugin API wraps these same calls.
 
@@ -21,6 +21,8 @@ use yaat_core::{
 
 use crate::{
     viewers::{Viewer, ViewerHost},
+    shell::layout::{TabId, TabKind},
+    shell::tab::Item,
     shell::workspace::{Origin, Workspace},
 };
 
@@ -164,12 +166,36 @@ impl StatusItemBuilder<'_> {
 /// What a module does when a project opens in a window: start watching it.
 pub type ProjectHook = Rc<dyn Fn(&Path, &mut Context<Workspace>)>;
 
+/// A tab's title: from its kind, the project folder, and the title its view
+/// set (an agent's first prompt, a shell's command), if any.
+pub type TabTitle = Rc<dyn Fn(&TabKind, &Path, Option<&SharedString>) -> SharedString>;
+
+/// Makes a tab's view the first time it shows, subscribed to its events.
+/// None: it cannot be shown (a viewer gone); a tab with a path then shows
+/// its file as text.
+pub type TabBuild = Rc<dyn Fn(&mut Workspace, TabId, &TabKind, &mut Context<Workspace>) -> Option<Item>>;
+
+/// A kind of tab, registered by the module that owns it.
+pub struct TabKindDef {
+    /// `TabKind::kind`, and the `tab.kind` context key.
+    pub id: &'static str,
+    /// A panel every project has once (the file tree, the Terminals list):
+    /// where it sits in the docks is shared by every project.
+    pub panel: bool,
+    /// Its path is a project file it shows: renaming the file follows it,
+    /// a file gone closes it, commands on the target file act on it.
+    pub shows_file: bool,
+    pub title: TabTitle,
+    pub build: TabBuild,
+}
+
 #[derive(Default)]
 pub struct Registry {
     commands: BTreeMap<SharedString, Command>,
     menu_items: Vec<MenuItem>,
     menu_bar: Vec<MenuBarEntry>,
     viewers: Vec<Viewer>,
+    tab_kinds: BTreeMap<&'static str, TabKindDef>,
     forges: Vec<Arc<dyn Forge>>,
     status_items: Vec<StatusItem>,
     project_hooks: Vec<ProjectHook>,
@@ -376,6 +402,29 @@ impl Registry {
 
     pub fn viewers(&self) -> &[Viewer] {
         &self.viewers
+    }
+
+    /// Registers a kind of tab.
+    pub fn tab_kind(&mut self, def: TabKindDef) {
+        if self.tab_kinds.contains_key(def.id) {
+            self.problems.push(format!("tab kind {} registered twice; the last one wins", def.id));
+        }
+        self.tab_kinds.insert(def.id, def);
+    }
+
+    pub fn tab_kind_by_id(&self, id: &str) -> Option<&TabKindDef> {
+        self.tab_kinds.get(id)
+    }
+
+    /// Whether tabs of `kind` are panels (`TabKindDef::panel`).
+    pub fn is_panel(&self, kind: &TabKind) -> bool {
+        self.tab_kind_by_id(&kind.kind).is_some_and(|d| d.panel)
+    }
+
+    /// The project file a tab of `kind` shows, relative to the root.
+    pub fn shown_file<'a>(&self, kind: &'a TabKind) -> Option<&'a Path> {
+        let def = self.tab_kind_by_id(&kind.kind)?;
+        kind.path.as_deref().filter(|_| def.shows_file)
     }
 
     /// Registers an issue tracker (`yaat_core::vcs::forge`): a project's issues

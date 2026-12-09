@@ -16,6 +16,7 @@ pub mod scm;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
@@ -26,10 +27,62 @@ use yaat_core::vcs::git::{self, BranchRef, Change, Stash, State, Status, Worktre
 use yaat_ui::theme::space;
 
 use crate::{
-    shell::layout::{DiffOf, TabKind},
-    shell::registry::{self, Module, Registry, RunCommand, StatusSide},
+    shell::layout::TabKind,
+    shell::registry::{self, Module, Registry, RunCommand, StatusSide, TabKindDef},
+    shell::tab::Item,
     shell::watch::Watch,
 };
+
+/// A file's changes: its path, and `DiffOf::detail` as the detail.
+pub const GIT_DIFF: &str = "git_diff";
+/// The project's repos: their changes, commits, branches.
+pub const SOURCE_CONTROL: &str = "source_control";
+/// The commits that changed a file.
+pub const GIT_HISTORY: &str = "git_history";
+/// A repo's commit graph, its folder as the path.
+pub const GIT_GRAPH: &str = "git_graph";
+
+/// Which changes of a file a diff tab shows. Layouts saved before tab kinds
+/// were registered hold it as is (`Deserialize`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub enum DiffOf {
+    /// Not staged: the index against the working text.
+    Unstaged,
+    /// Staged: HEAD against the index.
+    Staged,
+    /// What a commit did: its parent against it.
+    Commit(String),
+}
+
+impl DiffOf {
+    /// As a diff tab's detail: `unstaged`, `staged` or `commit:<sha>`.
+    pub fn detail(&self) -> String {
+        match self {
+            DiffOf::Unstaged => "unstaged".into(),
+            DiffOf::Staged => "staged".into(),
+            DiffOf::Commit(sha) => format!("commit:{sha}"),
+        }
+    }
+
+    /// Read back from a diff tab's detail.
+    pub fn from_detail(detail: &str) -> Option<DiffOf> {
+        match detail {
+            "unstaged" => Some(DiffOf::Unstaged),
+            "staged" => Some(DiffOf::Staged),
+            _ => detail.strip_prefix("commit:").map(|sha| DiffOf::Commit(sha.to_string())),
+        }
+    }
+}
+
+/// Which changes a diff tab of `kind` shows.
+pub fn diff_of(kind: &TabKind) -> Option<DiffOf> {
+    DiffOf::from_detail(kind.detail.as_deref()?)
+}
+
+/// A tab's file name (its path's last part).
+fn file_name(kind: &TabKind) -> String {
+    kind.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
 
 /// A repo whose branches the Source Control tab is to open, its field
 /// focused (the status bar's branch was clicked).
@@ -66,7 +119,7 @@ pub fn open(what: Open, window: &mut Window, cx: &mut App) {
 
 /// The diff tab of `path` (absolute) in the project at `root`.
 pub fn diff_tab(root: &Path, path: &Path, of: DiffOf) -> TabKind {
-    TabKind::GitDiff { path: path.strip_prefix(root).unwrap_or(path).to_path_buf(), of }
+    TabKind::with_path(GIT_DIFF, path.strip_prefix(root).unwrap_or(path)).with_detail(of.detail())
 }
 
 /// `"git"` settings.
@@ -95,6 +148,7 @@ pub struct GitModule;
 impl Module for GitModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<GitSettings>();
+        register_tabs(r);
         r.on_project_open(|root, cx| {
             let git = Git::install(root.to_path_buf(), cx);
             cx.observe(&git, |_, _, cx| cx.notify()).detach();
@@ -112,12 +166,12 @@ impl Module for GitModule {
                 }
             }
         });
-        r.command("git.show", "Source Control", |w, _, cx| w.show_view(TabKind::SourceControl, cx))
+        r.command("git.show", "Source Control", |w, _, cx| w.show_view(TabKind::of(SOURCE_CONTROL), cx))
             .key("ctrl-shift-g")
             .agent_callable();
         r.menu_command("app.view", "git.show").group("1_docks").order(3);
         r.command("git.open_changes", "Open Changes", |w, _, cx| {
-            if let Some((path, false)) = w.target_path() {
+            if let Some((path, false)) = w.target_path(cx) {
                 let kind = diff_tab(w.root(), &path, DiffOf::Unstaged);
                 w.open_kind(kind, cx);
             }
@@ -129,14 +183,14 @@ impl Module for GitModule {
             let repo = Git::global(cx).and_then(|g| g.read(cx).shown_repo(w.root(), cx).map(|r| r.shown.clone()));
             if let Some(repo) = repo {
                 let rel = repo.strip_prefix(w.root()).unwrap_or(&repo).to_path_buf();
-                w.open_kind(TabKind::GitGraph(rel), cx);
+                w.open_kind(TabKind::with_path(GIT_GRAPH, rel), cx);
             }
         });
         r.menu_command("app.view", "git.graph").group("1_docks").order(4);
         r.command("git.file_history", "Open File History", |w, _, cx| {
-            if let Some((path, false)) = w.target_path() {
+            if let Some((path, false)) = w.target_path(cx) {
                 let rel = path.strip_prefix(w.root()).unwrap_or(&path).to_path_buf();
-                w.open_kind(TabKind::GitHistory(rel), cx);
+                w.open_kind(TabKind::with_path(GIT_HISTORY, rel), cx);
             }
         })
         .when("resource.path && !resource.is_dir");
@@ -172,7 +226,7 @@ impl Module for GitModule {
         r.command("git.branches", "Git: Branches", |w, _, cx| {
             let repo = Git::global(cx).and_then(|g| g.read(cx).shown_repo(w.root(), cx).map(|r| r.root.clone()));
             cx.set_global(RevealBranches(repo));
-            w.reveal_view(TabKind::SourceControl, cx);
+            w.reveal_view(TabKind::of(SOURCE_CONTROL), cx);
         });
         // Who last changed the caret's line, and when; nothing on a line
         // not committed yet.
@@ -201,6 +255,65 @@ impl Module for GitModule {
         .order(1)
         .command("git.sync");
     }
+}
+
+fn register_tabs(r: &mut Registry) {
+    r.tab_kind(TabKindDef {
+        id: GIT_DIFF,
+        panel: false,
+        shows_file: false,
+        title: Rc::new(|kind, _, _| {
+            let name = file_name(kind);
+            match diff_of(kind) {
+                Some(DiffOf::Unstaged) => format!("{name} (changes)"),
+                Some(DiffOf::Staged) => format!("{name} (staged)"),
+                Some(DiffOf::Commit(sha)) => format!("{name} ({})", &sha[..sha.len().min(7)]),
+                None => name,
+            }
+            .into()
+        }),
+        build: Rc::new(|w, _, kind, cx| {
+            let (path, of, theme) = (w.root().join(kind.path.as_deref()?), diff_of(kind)?, w.theme());
+            let buffer = w.buffer_source(path.clone(), cx);
+            Some(Item::any(cx.new(|cx| diff::DiffView::new(path, of, buffer, theme, cx)).into()))
+        }),
+    });
+    r.tab_kind(TabKindDef {
+        id: SOURCE_CONTROL,
+        panel: true,
+        shows_file: false,
+        title: Rc::new(|_, _, _| "Source Control".into()),
+        build: Rc::new(|w, _, _, cx| {
+            let workspace = cx.entity().downgrade();
+            let open: scm::OpenBuffers =
+                Rc::new(move |under, cx| workspace.read_with(cx, |w, _| w.buffers_under(under)).unwrap_or_default());
+            let theme = w.theme();
+            Some(Item::any(cx.new(|cx| scm::ScmView::new(open, theme, cx)).into()))
+        }),
+    });
+    r.tab_kind(TabKindDef {
+        id: GIT_HISTORY,
+        panel: false,
+        shows_file: false,
+        title: Rc::new(|kind, _, _| format!("{} (history)", file_name(kind)).into()),
+        build: Rc::new(|w, _, kind, cx| {
+            let (path, theme) = (w.root().join(kind.path.as_deref()?), w.theme());
+            Some(Item::any(cx.new(|cx| history::HistoryView::new(path, theme, cx)).into()))
+        }),
+    });
+    r.tab_kind(TabKindDef {
+        id: GIT_GRAPH,
+        panel: false,
+        shows_file: false,
+        title: Rc::new(|kind, _, _| match kind.path.as_ref().and_then(|p| p.file_name()) {
+            Some(name) => format!("{} (graph)", name.to_string_lossy()).into(),
+            None => "Commit Graph".into(),
+        }),
+        build: Rc::new(|w, _, kind, cx| {
+            let (path, theme) = (w.root().join(kind.path.as_deref()?), w.theme());
+            Some(Item::any(cx.new(|cx| commit_graph::GraphView::new(path, theme, cx)).into()))
+        }),
+    });
 }
 
 /// What git concluded: its last line before any hints ("Automatic merge

@@ -89,14 +89,14 @@ impl Workspace {
     }
 
     /// Where each tab of a pane sits in its strip: (tab, x, width).
-    pub(super) fn tab_slots(&self, layout: &Layout, pane: PaneId, window: &Window) -> Vec<(TabId, f32, f32)> {
+    pub(super) fn tab_slots(&self, layout: &Layout, pane: PaneId, window: &Window, cx: &App) -> Vec<(TabId, f32, f32)> {
         let mut x = self.theme.strip_pad();
         layout.panes[&pane]
             .tabs
             .iter()
             .map(|&tab| {
                 // Measured as drawn: the label font, in capitals if the style says.
-                let title = self.tab_title(tab, &layout.tabs[&tab]);
+                let title = self.tab_title(tab, &layout.tabs[&tab], cx);
                 let title = self.theme.style.label(&title).into_owned();
                 let run = TextRun {
                     len: title.len(),
@@ -146,7 +146,7 @@ impl Workspace {
         (docks, center)
     }
 
-    fn hit_test(&self, tab: TabId, main: Rect, x: f32, y: f32, window: &Window) -> Option<Target> {
+    fn hit_test(&self, tab: TabId, main: Rect, x: f32, y: f32, window: &Window, cx: &App) -> Option<Target> {
         let l = &self.layout;
         if !main.contains(x, y) {
             return None;
@@ -171,7 +171,7 @@ impl Workspace {
             (y < r.y + TAB_STRIP_H).then(|| {
                 let local = x - r.x + self.strip_offset(pane);
                 let index = self
-                    .tab_slots(l, pane, window)
+                    .tab_slots(l, pane, window, cx)
                     .iter()
                     .filter(|(t, sx, w)| *t != tab && sx + w / 2. < local)
                     .count();
@@ -217,7 +217,7 @@ impl Workspace {
         };
         self.main_px = main;
         let p = event.event.position;
-        let target = self.hit_test(tab, main, p.x.as_f32(), p.y.as_f32(), window);
+        let target = self.hit_test(tab, main, p.x.as_f32(), p.y.as_f32(), window, cx);
         // A target that changes nothing previews nothing.
         let target = target.filter(|t| {
             let mut after = self.layout.clone();
@@ -264,7 +264,7 @@ impl Workspace {
     }
 
     /// Where the ghost goes for a target, in window pixels.
-    pub(super) fn ghost_rect(&self, target: Target, window: &Window) -> Option<Rect> {
+    pub(super) fn ghost_rect(&self, target: Target, window: &Window, cx: &App) -> Option<Rect> {
         let gap = self.theme.style.panel_gap;
         let half = gap / 2.;
         let main = self.main_px;
@@ -296,7 +296,7 @@ impl Workspace {
             Target::Pane { pane, index: None } => island(pane)?,
             Target::Pane { pane, index: Some(i) } => {
                 let r = island(pane)?;
-                let slots = self.tab_slots(&self.layout, pane, window);
+                let slots = self.tab_slots(&self.layout, pane, window, cx);
                 let x = match slots.get(i) {
                     Some((_, x, _)) => x - TAB_GAP / 2.,
                     None => slots.last().map_or(self.theme.strip_pad(), |(_, x, w)| x + w + TAB_GAP / 2.),
@@ -361,7 +361,7 @@ impl Workspace {
         let d = event.delta.pixel_delta(px(TAB_H));
         let (dx, dy) = (d.x.as_f32(), d.y.as_f32());
         let delta = -if dx.abs() > dy.abs() { dx } else { dy };
-        let max = self.strip_max(&self.layout, pane, window);
+        let max = self.strip_max(&self.layout, pane, window, cx);
         let scroll = self.strip_scroll.entry(pane).or_insert(Glide::new(0.));
         scroll.target = (scroll.target + delta).clamp(0., max);
         if event.delta.precise() {
@@ -372,9 +372,9 @@ impl Workspace {
     }
 
     /// How far a strip can scroll: its tabs' width past its visible width.
-    pub(super) fn strip_max(&self, layout: &Layout, pane: PaneId, window: &Window) -> f32 {
+    pub(super) fn strip_max(&self, layout: &Layout, pane: PaneId, window: &Window, cx: &App) -> f32 {
         let width = self.strip_widths.borrow().get(&pane).copied().unwrap_or(f32::MAX);
-        let content = self.tab_slots(layout, pane, window).last().map_or(0., |(_, x, w)| x + w + self.theme.strip_pad());
+        let content = self.tab_slots(layout, pane, window, cx).last().map_or(0., |(_, x, w)| x + w + self.theme.strip_pad());
         (content - width).max(0.)
     }
 

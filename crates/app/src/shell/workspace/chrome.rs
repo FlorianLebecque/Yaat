@@ -55,7 +55,7 @@ impl Chrome for Theme {
 }
 
 /// An agent notification's tag: the workspace and the tab it brings back.
-pub(super) fn notification_tag(workspace: gpui::EntityId, tab: TabId) -> String {
+pub(crate) fn notification_tag(workspace: gpui::EntityId, tab: TabId) -> String {
     format!("agent-{}-{tab}", workspace.as_u64())
 }
 
@@ -132,11 +132,11 @@ impl Workspace {
         const GIT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>"#;
         let t = self.theme;
         let icons = [
-            ("activity-files", FILES, TabKind::FileTree),
-            ("activity-git", GIT, TabKind::SourceControl),
-            ("activity-agents", AGENTS, TabKind::Agents),
-            ("activity-terminals", TERMINALS, TabKind::Terminals),
-            ("activity-projects", PROJECTS, TabKind::Projects),
+            ("activity-files", FILES, TabKind::of(crate::files::tree::FILE_TREE)),
+            ("activity-git", GIT, TabKind::of(crate::git::SOURCE_CONTROL)),
+            ("activity-agents", AGENTS, TabKind::of(crate::agent::view::AGENTS)),
+            ("activity-terminals", TERMINALS, TabKind::of(crate::terminal::view::TERMINALS)),
+            ("activity-projects", PROJECTS, TabKind::of(crate::files::projects::PROJECTS)),
         ];
         let (gap, pad) = (t.style.panel_gap, t.activity_pad());
         div()
@@ -163,7 +163,7 @@ impl Workspace {
             .title_bar_tint
             .then(|| projects::title_tint(&self.root, t.is_dark, window.is_window_active()));
         let project = self.root.file_name().map_or_else(|| self.root.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let file = self.active_file().map(|path| path.strip_prefix(&self.root).unwrap_or(&path).display().to_string());
+        let file = self.active_file(cx).map(|path| path.strip_prefix(&self.root).unwrap_or(&path).display().to_string());
         let title_color = tint.map_or(t.text_muted, |(_, fg)| fg);
         div()
             .id("titlebar")

@@ -1,25 +1,22 @@
-//! A tab's view, made the first time the tab shows (`ensure_item`) and
-//! subscribed to its events, and the title the tab shows.
+//! A tab's view, made the first time the tab shows (`ensure_item`) by its
+//! kind's factory (`Registry::tab_kind`), the title the tab shows, and what
+//! the factories ask of the workspace.
 
-use std::{path::Path, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
-use gpui::{App, Context, Entity, SharedString, prelude::*};
+use gpui::{App, Context, Entity, SharedString, Subscription};
+use yaat_ui::Theme;
 
-use super::{Origin, Workspace, chrome::notification_tag, menus};
+use super::Workspace;
 use crate::{
     agent::sounds::Tune,
-    agent::view::{AgentSettings, AgentView, AgentViewEvent},
-    agent::sessions::{SessionsEvent, SessionsView},
-    editor::{Editor, EditorEvent},
-    files::projects::{ProjectsEvent, ProjectsView},
-    files::tree::{FileTreeEvent, FileTreeView},
-    lang::references::{ReferencesEvent, ReferencesView},
-    shell::layout::{TabId, TabKind},
-    shell::tab::Item,
-    shell::registry::{self, Registry},
-    terminal::list::{TerminalsEvent, TerminalsView},
-    terminal::view::{TerminalView, TerminalViewEvent},
-    viewers::{self, ViewerHost},
+    editor::{self, buffers::FileBuffer},
+    shell::layout::{Layout, TabId, TabKind},
+    shell::registry::Registry,
+    viewers::{self, SetTitle},
 };
 
 impl Workspace {
@@ -37,244 +34,25 @@ impl Workspace {
         if self.items.contains_key(&tab) {
             return;
         }
-        let theme = self.theme;
-        let item = match kind {
-            TabKind::FileTree => {
-                let (root, expanded) = (self.root.clone(), self.layout.expanded.clone());
-                let view = cx.new(|cx| FileTreeView::new(root, &expanded, theme, cx));
-                let sub = cx.subscribe(&view, |this, view, event, cx| match event {
-                    FileTreeEvent::Open(path) => {
-                        this.origin = Origin::User;
-                        this.open_file(path, cx)
-                    }
-                    FileTreeEvent::ExpandedChanged => {
-                        this.layout.expanded = view.read(cx).expanded();
-                        this.changed(cx);
-                    }
-                    FileTreeEvent::ContextMenu { path, is_dir, position } => {
-                        let target = menus::MenuTarget::Entry { path: path.clone(), is_dir: *is_dir };
-                        this.open_context_menu(target, *position, cx);
-                    }
-                    FileTreeEvent::Created { path, is_dir: false } => {
-                        this.origin = Origin::User;
-                        this.open_file(path, cx)
-                    }
-                    FileTreeEvent::Created { .. } => {}
-                    FileTreeEvent::Renamed { from, to } => this.moved(from, to, cx),
-                });
-                self.subscriptions.insert(tab, sub);
-                Item::new(&view, cx)
+        let build = cx.global::<Registry>().tab_kind_by_id(&kind.kind).map(|d| d.build.clone());
+        if let Some(item) = build.and_then(|build| build(self, tab, kind, cx)) {
+            self.items.insert(tab, item);
+            return;
+        }
+        // Its kind or viewer is gone (a layout from another build): a file
+        // opens as text instead; anything else goes.
+        match &kind.path {
+            Some(path) if !kind.is(editor::FILE) => {
+                eprintln!("scroll: cannot show a {} tab; showing {} as text", kind.kind, path.display());
+                let kind = TabKind::with_path(editor::FILE, path.clone());
+                self.layout.tabs.insert(tab, kind.clone());
+                self.ensure_item(tab, &kind, cx);
             }
-            TabKind::File(relative) => {
-                let buffer = self.buffer_for(self.root.join(relative), cx);
-                let editor = cx.new(|cx| Editor::new(buffer, theme, cx));
-                if let Some(folds) = self.layout.folds.get(&tab) {
-                    editor.update(cx, |e, _| e.restore_folds(folds));
-                }
-                let sub = cx.subscribe(&editor, move |this, _, event, cx| match event {
-                    // Go to definition in another file opens it there.
-                    EditorEvent::OpenAt { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
-                    EditorEvent::Folds(lines) => {
-                        if lines.is_empty() {
-                            this.layout.folds.remove(&tab);
-                        } else {
-                            this.layout.folds.insert(tab, lines.clone());
-                        }
-                        this.changed(cx);
-                    }
-                    EditorEvent::References { symbol, found, encoding } => {
-                        this.show_references(symbol, found, *encoding, cx)
-                    }
-                    EditorEvent::ApplyEdits { files, encoding } => this.apply_server_edits(files, *encoding, cx),
-                    _ => {}
-                });
-                self.subscriptions.insert(tab, sub);
-                Item::new(&editor, cx)
+            _ => {
+                self.layout.close(tab);
+                cx.notify();
             }
-            TabKind::Agent => {
-                let root = self.root.clone();
-                let view = cx.new(|cx| AgentView::new(root, theme, cx));
-                let sub = cx.subscribe(&view, move |this, _, event, cx| match event {
-                    AgentViewEvent::FileEdited { session, edit } => this.on_agent_edit(session, edit, cx),
-                    AgentViewEvent::Titled(title) => {
-                        let line = title.lines().next().unwrap_or("");
-                        let short: String = line.chars().take(24).collect();
-                        let short = if short.len() < line.len() { format!("{short}…") } else { short };
-                        this.tab_titles.insert(tab, short.into());
-                        cx.notify();
-                    }
-                    AgentViewEvent::Alert(tune) => {
-                        if !this.layout.shows(tab) {
-                            this.marks.insert(tab, *tune);
-                            cx.notify();
-                        }
-                        // Yaat in the background: the desktop says it.
-                        if cx.active_window().is_none() && registry::settings::<AgentSettings>(cx, None).notifications {
-                            let project = this.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            let what = match tune {
-                                Tune::Finished => "finished",
-                                Tune::NeedsYou => "needs you",
-                            };
-                            cx.show_system_notification(gpui::SystemNotification {
-                                // A newer word from the same agent replaces the last;
-                            // clicking it brings the tab (`on_notification_click`).
-                                tag: notification_tag(cx.entity_id(), tab).into(),
-                                title: this.tab_title(tab, &TabKind::Agent),
-                                body: format!("The agent {what}, in {project}.").into(),
-                                actions: Vec::new(),
-                            });
-                        }
-                    }
-                    AgentViewEvent::Session(id) => {
-                        if this.layout.sessions.get(&tab) != Some(id) {
-                            this.layout.sessions.insert(tab, id.clone());
-                            this.changed(cx);
-                        }
-                    }
-                });
-                self.subscriptions.insert(tab, sub);
-                if let Some(id) = self.layout.sessions.get(&tab).cloned() {
-                    view.update(cx, |v, cx| v.reopen(id, cx));
-                }
-                Item::new(&view, cx)
-            }
-            TabKind::Agents => {
-                let view = cx.new(|cx| SessionsView::new(self.root.clone(), theme, cx));
-                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
-                    SessionsEvent::Focus(tab) => this.activate_tab(*tab, cx),
-                    SessionsEvent::Reopen(id) => this.reopen_agent(id.clone(), cx),
-                    SessionsEvent::New => this.new_agent(cx),
-                });
-                self.subscriptions.insert(tab, sub);
-                Item::new(&view, cx)
-            }
-            TabKind::Terminal => {
-                let view = cx.new(|cx| TerminalView::new(self.root.clone(), theme, cx));
-                let sub = cx.subscribe(&view, move |this, _, event, cx| match event {
-                    TerminalViewEvent::Titled(title) => {
-                        let short: String = title.chars().take(24).collect();
-                        let short = if short.len() < title.len() { format!("{short}…") } else { short };
-                        this.tab_titles.insert(tab, short.into());
-                        cx.notify();
-                    }
-                    TerminalViewEvent::Exited => this.close_tab(tab, cx),
-                });
-                self.subscriptions.insert(tab, sub);
-                Item::new(&view, cx)
-            }
-            TabKind::Projects => {
-                let view = cx.new(|cx| ProjectsView::new(self.root.clone(), theme, cx));
-                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
-                    // The project chosen opens in this window in place of
-                    // this one, whose layout is saved first.
-                    ProjectsEvent::Open { path, new_window } => this.open_project(path, *new_window, cx),
-                    ProjectsEvent::ContextMenu { path, is_project, position } => {
-                        let target = menus::MenuTarget::Project { path: path.clone(), is_project: *is_project };
-                        this.open_context_menu(target, *position, cx);
-                    }
-                    ProjectsEvent::Dismiss => {
-                        this.refocus = true;
-                        cx.notify();
-                    }
-                });
-                self.subscriptions.insert(tab, sub);
-                Item::new(&view, cx)
-            }
-            TabKind::Terminals => {
-                let view = cx.new(|_| TerminalsView::new(theme));
-                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
-                    TerminalsEvent::Focus(tab) => {
-                        this.focus_tab = Some(*tab);
-                        this.activate_tab(*tab, cx);
-                    }
-                    TerminalsEvent::New => this.new_terminal(cx),
-                });
-                self.subscriptions.insert(tab, sub);
-                Item::new(&view, cx)
-            }
-            TabKind::SourceControl => {
-                let workspace = cx.entity().downgrade();
-                let open: crate::git::scm::OpenBuffers = Rc::new(move |under, cx| {
-                    workspace
-                        .read_with(cx, |w, _| {
-                            w.buffers.iter().filter(|(p, _)| p.starts_with(under)).map(|(_, b)| b.clone()).collect()
-                        })
-                        .unwrap_or_default()
-                });
-                Item::any(cx.new(|cx| crate::git::scm::ScmView::new(open, theme, cx)).into())
-            }
-            TabKind::GitGraph(path) => {
-                let path = self.root.join(path);
-                Item::any(cx.new(|cx| crate::git::commit_graph::GraphView::new(path, theme, cx)).into())
-            }
-            TabKind::Issue(number) => {
-                let workspace = cx.entity().downgrade();
-                let set_title: crate::viewers::SetTitle = Rc::new(move |title, cx| {
-                    workspace
-                        .update(cx, |this, cx| {
-                            this.tab_titles.insert(tab, title);
-                            cx.notify();
-                        })
-                        .ok();
-                });
-                Item::any(cx.new(|cx| crate::git::issues::IssueView::new(*number, set_title, theme, cx)).into())
-            }
-            TabKind::GitHistory(path) => {
-                let path = self.root.join(path);
-                Item::any(cx.new(|cx| crate::git::history::HistoryView::new(path, theme, cx)).into())
-            }
-            TabKind::GitDiff { path, of } => {
-                let workspace = cx.entity().downgrade();
-                let full = self.root.join(path);
-                let buffer: crate::git::diff::BufferFor =
-                    Rc::new(move |cx| workspace.update(cx, |this, cx| this.buffer_for(full.clone(), cx)).ok());
-                let path = self.root.join(path);
-                Item::any(cx.new(|cx| crate::git::diff::DiffView::new(path, of.clone(), buffer, theme, cx)).into())
-            }
-            TabKind::References => {
-                let view = cx.new(|_| ReferencesView::new(theme));
-                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
-                    ReferencesEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
-                });
-                self.subscriptions.insert(tab, sub);
-                Item::new(&view, cx)
-            }
-            TabKind::Problems => {
-                let view = cx.new(|cx| crate::lang::problems::ProblemsView::new(self.root.clone(), theme, cx));
-                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
-                    crate::lang::problems::ProblemsEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
-                });
-                self.subscriptions.insert(tab, sub);
-                Item::new(&view, cx)
-            }
-            TabKind::Viewer { viewer, path } => {
-                let workspace = cx.entity().downgrade();
-                let (weak, full) = (workspace.clone(), self.root.join(path));
-                let host = ViewerHost {
-                    path: self.root.join(path),
-                    theme,
-                    buffer: Rc::new(move |cx| weak.update(cx, |this, cx| this.buffer_for(full.clone(), cx)).ok()),
-                    set_title: Rc::new(move |title, cx| {
-                        workspace
-                            .update(cx, |this, cx| {
-                                this.tab_titles.insert(tab, title);
-                                cx.notify();
-                            })
-                            .ok();
-                    }),
-                };
-                let Some(build) = cx.global::<Registry>().viewer_by_id(viewer).map(|v| v.build.clone()) else {
-                    // Its module is gone (a layout from another build): the
-                    // file opens as text instead.
-                    eprintln!("scroll: no viewer {viewer}; showing {} as text", path.display());
-                    let kind = TabKind::File(path.clone());
-                    self.layout.tabs.insert(tab, kind.clone());
-                    return self.ensure_item(tab, &kind, cx);
-                };
-                Item::any(build(host, cx))
-            }
-        };
-        self.items.insert(tab, item);
+        }
     }
 
     /// The tab that shows `path`: in viewer `viewer` (`Some("")`: the text
@@ -288,56 +66,90 @@ impl Workspace {
             None => viewers::default_for(registry.viewers(), &path),
         };
         match viewer {
-            Some(v) => TabKind::Viewer { viewer: v.id.to_string(), path },
-            None => TabKind::File(path),
+            Some(v) => TabKind::with_path(super::VIEWER, path).with_detail(v.id.to_string()),
+            None => TabKind::with_path(editor::FILE, path),
         }
     }
 
-    pub(super) fn tab_title(&self, tab: TabId, kind: &TabKind) -> SharedString {
-        match kind {
-            TabKind::FileTree => self
-                .root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "/".into())
-                .into(),
-            TabKind::File(path) => path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-                .into(),
-            // An agent tab is named after its first prompt.
-            TabKind::Agent => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Agent".into()),
-            TabKind::Agents => "Agents".into(),
-            // A shell may title its tab (the running command, the folder).
-            TabKind::Terminal => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| "Terminal".into()),
-            TabKind::Terminals => "Terminals".into(),
-            TabKind::Projects => "Projects".into(),
-            TabKind::SourceControl => "Source Control".into(),
-            TabKind::Issue(number) => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| format!("#{number}").into()),
-            TabKind::GitGraph(path) => match path.file_name() {
-                Some(name) => format!("{} (graph)", name.to_string_lossy()).into(),
-                None => "Commit Graph".into(),
-            },
-            TabKind::GitHistory(path) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                format!("{name} (history)").into()
-            }
-            TabKind::GitDiff { path, of } => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                match of {
-                    crate::shell::layout::DiffOf::Unstaged => format!("{name} (changes)"),
-                    crate::shell::layout::DiffOf::Staged => format!("{name} (staged)"),
-                    crate::shell::layout::DiffOf::Commit(sha) => format!("{name} ({})", &sha[..sha.len().min(7)]),
-                }
-                .into()
-            }
-            TabKind::References => "References".into(),
-            TabKind::Problems => "Problems".into(),
-            // A viewer names its tab; until then, the file name.
-            TabKind::Viewer { path, .. } => self.tab_titles.get(&tab).cloned().unwrap_or_else(|| {
-                path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into()
-            }),
+    pub(crate) fn tab_title(&self, tab: TabId, kind: &TabKind, cx: &App) -> SharedString {
+        let set = self.tab_titles.get(&tab);
+        match cx.global::<Registry>().tab_kind_by_id(&kind.kind) {
+            Some(def) => (def.title)(kind, &self.root, set),
+            None => kind.path.as_ref().and_then(|p| p.file_name()).map_or_else(
+                || kind.kind.clone().into(),
+                |n| n.to_string_lossy().into_owned().into(),
+            ),
         }
+    }
+
+    /// The project file `kind` shows, relative to the root.
+    pub(super) fn shown_file<'a>(&self, kind: &'a TabKind, cx: &App) -> Option<&'a Path> {
+        cx.global::<Registry>().shown_file(kind)
+    }
+
+    pub(crate) fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// Changes the layout; it is saved once changes pause.
+    pub(crate) fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
+        edit(&mut self.layout);
+        self.changed(cx);
+    }
+
+    /// Keeps `tab`'s subscription to its view while the tab lives.
+    pub(crate) fn keep_subscription(&mut self, tab: TabId, subscription: Subscription) {
+        self.subscriptions.insert(tab, subscription);
+    }
+
+    /// Names `tab` (its kind's `title` reads it).
+    pub(crate) fn set_tab_title(&mut self, tab: TabId, title: SharedString, cx: &mut Context<Self>) {
+        self.tab_titles.insert(tab, title);
+        cx.notify();
+    }
+
+    /// What a view calls to name `tab`.
+    pub(crate) fn title_setter(&self, tab: TabId, cx: &Context<Self>) -> SetTitle {
+        let workspace = cx.entity().downgrade();
+        Rc::new(move |title, cx| {
+            workspace.update(cx, |this, cx| this.set_tab_title(tab, title, cx)).ok();
+        })
+    }
+
+    /// What a view calls for the buffer of `path` (absolute), shared with
+    /// its editor tabs.
+    pub(crate) fn buffer_source(&self, path: PathBuf, cx: &Context<Self>) -> Rc<dyn Fn(&mut App) -> Option<Entity<FileBuffer>>> {
+        let workspace = cx.entity().downgrade();
+        Rc::new(move |cx| workspace.update(cx, |this, cx| this.buffer_for(path.clone(), cx)).ok())
+    }
+
+    /// The open buffers of files under `under`.
+    pub(crate) fn buffers_under(&self, under: &Path) -> Vec<Entity<FileBuffer>> {
+        self.buffers.iter().filter(|(p, _)| p.starts_with(under)).map(|(_, b)| b.clone()).collect()
+    }
+
+    /// An agent tab finished or needs the user: marked until shown, unless
+    /// on screen.
+    pub(crate) fn mark(&mut self, tab: TabId, tune: Tune, cx: &mut Context<Self>) {
+        if !self.layout.shows(tab) {
+            self.marks.insert(tab, tune);
+            cx.notify();
+        }
+    }
+
+    /// Brings `tab` up and focuses it.
+    pub(crate) fn activate_and_focus(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        self.focus_tab = Some(tab);
+        self.activate_tab(tab, cx);
+    }
+
+    /// Gives the keyboard back to the workspace on the next frame.
+    pub(crate) fn focus_workspace(&mut self, cx: &mut Context<Self>) {
+        self.refocus = true;
+        cx.notify();
     }
 }

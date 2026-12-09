@@ -21,12 +21,13 @@ use yaat_ui::{Theme, motion::Glide};
 
 use crate::{
     agent::sounds::Tune,
-    agent::view::{AccountLimits, AgentSettings, AgentView, OpenIn},
+    agent::view::{AGENT, AccountLimits, AgentSettings, AgentView, OpenIn},
     shell::appearance,
-    editor::{Editor, buffers::FileBuffer},
-    files::tree::FileTreeView,
-    lang::lsp::Lsp,
-    files::projects::{self, ProjectsView},
+    editor::{Editor, FILE, buffers::FileBuffer},
+    files::tree::{FILE_TREE, FileTreeView},
+    lang::lsp::{Lsp, PROBLEMS, REFERENCES},
+    files::projects::{self, PROJECTS, ProjectsView},
+    terminal::view::TERMINAL,
     lang::references::{self, ReferencesView},
     shell::layout::{DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target},
     shell::registry::{self, Registry},
@@ -49,7 +50,9 @@ mod tabs;
 mod unsaved;
 
 pub use chrome::on_notification_click;
-pub use commands::WorkspaceModule;
+pub use commands::{VIEWER, WorkspaceModule};
+pub(crate) use chrome::notification_tag;
+pub(crate) use menus::MenuTarget;
 pub(crate) use persist::state_dir;
 use drag::DragKind;
 use motion::{DockAnim, Flash, Ghost, LeavingTab, PaneAnim, TabAnim};
@@ -151,7 +154,7 @@ impl Workspace {
         window.focus(&focus, cx);
         // The title bar shows the plan limits.
         cx.observe_global::<AccountLimits>(|_, cx| cx.notify()).detach();
-        let layout = load_layout(&root);
+        let layout = load_layout(&root, cx.global::<Registry>());
         let docks = DockSide::ALL
             .into_iter()
             .map(|s| {
@@ -257,29 +260,15 @@ impl Workspace {
             keys.set("menu.surface", target.menu());
         }
         if let Some(tab) = self.target_tab() {
-            let kind = match &l.tabs[&tab] {
-                TabKind::FileTree => "file_tree",
-                TabKind::File(_) => "file",
-                TabKind::Agent => "agent",
-                TabKind::Agents => "agents",
-                TabKind::Terminal => "terminal",
-                TabKind::Terminals => "terminals",
-                TabKind::Projects => "projects",
-                TabKind::References => "references",
-                TabKind::Problems => "problems",
-                TabKind::Viewer { .. } => "viewer",
-                TabKind::GitDiff { .. } => "git_diff",
-                TabKind::SourceControl => "source_control",
-                TabKind::GitHistory(_) => "git_history",
-                TabKind::GitGraph(_) => "git_graph",
-                TabKind::Issue(_) => "issue",
-            };
-            keys.set("tab.kind", kind);
-            if let TabKind::Viewer { viewer, .. } = &l.tabs[&tab] {
+            let kind = &l.tabs[&tab];
+            keys.set("tab.kind", kind.kind.clone());
+            if kind.is(VIEWER)
+                && let Some(viewer) = &kind.detail
+            {
                 keys.set("tab.viewer", viewer.clone());
             }
         }
-        if let Some((path, is_dir)) = self.target_path() {
+        if let Some((path, is_dir)) = self.target_path(cx) {
             keys.set("resource.path", path.display().to_string()).set("resource.is_dir", is_dir);
             if let Some(ext) = path.extension().filter(|_| !is_dir) {
                 keys.set("resource.ext", ext.to_string_lossy().into_owned());
@@ -291,7 +280,7 @@ impl Workspace {
         for (side, name) in [(DockSide::Left, "left"), (DockSide::Right, "right"), (DockSide::Bottom, "bottom")] {
             keys.set(format!("dock.{name}.visible"), l.dock_visible(side));
         }
-        keys.set("agent.count", l.tabs.values().filter(|k| **k == TabKind::Agent).count());
+        keys.set("agent.count", l.tabs.values().filter(|k| k.is(AGENT)).count());
         if let Some(text) = self.text_target(cx) {
             keys.set("text.selectable", true).set("text.selection", text.has_selection());
         }
@@ -368,11 +357,11 @@ impl Workspace {
 
     /// Opens the project at `path` in a new window, or in this one in place
     /// of this project, whose layout is saved first.
-    fn open_project(&mut self, path: &Path, new_window: bool, cx: &mut Context<Self>) {
+    pub(crate) fn open_project(&mut self, path: &Path, new_window: bool, cx: &mut Context<Self>) {
         if new_window {
             projects::open_in_new_window(path);
         } else if path != self.root {
-            save_layout(&self.root, &self.layout);
+            save_layout(&self.root, &self.layout, cx.global::<Registry>());
             self.write_backups(cx);
             self.switch_to = Some(path.to_path_buf());
             cx.notify();
@@ -403,7 +392,7 @@ impl Workspace {
 
     /// Ctrl Alt P: shows the Projects panel and focuses its filter.
     pub fn show_projects(&mut self, cx: &mut Context<Self>) {
-        let tab = self.place_view(TabKind::Projects);
+        let tab = self.place_view(TabKind::of(PROJECTS));
         self.focus_tab = Some(tab);
         self.changed(cx);
     }
@@ -415,9 +404,9 @@ impl Workspace {
         let generation = self.save_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
-            this.update(cx, |this, _| {
+            this.update(cx, |this, cx| {
                 if this.save_generation == generation {
-                    save_layout(&this.root, &this.layout);
+                    save_layout(&this.root, &this.layout, cx.global::<Registry>());
                 }
             })
             .ok();
@@ -454,7 +443,7 @@ impl Workspace {
         let tab = match l.find_tab(&kind) {
             Some(tab) => tab,
             None => {
-                let shows_agent = |l: &Layout, p: &PaneId| l.panes[p].active_tab().is_some_and(|t| l.tabs[&t] == TabKind::Agent);
+                let shows_agent = |l: &Layout, p: &PaneId| l.panes[p].active_tab().is_some_and(|t| l.tabs[&t].is(AGENT));
                 let free = std::iter::once(l.active_center).chain(l.center_panes()).find(|p| !shows_agent(l, p));
                 match free {
                     Some(pane) => l.add_tab(kind, pane),
@@ -488,7 +477,7 @@ impl Workspace {
 
     /// Opens `path` in the text editor with the caret at a language server's
     /// position (`path` may lie outside the project: a library's source).
-    fn open_file_at(&mut self, path: &Path, at: yaat_lsp::Position, encoding: yaat_lsp::Encoding, cx: &mut Context<Self>) {
+    pub(crate) fn open_file_at(&mut self, path: &Path, at: yaat_lsp::Position, encoding: yaat_lsp::Encoding, cx: &mut Context<Self>) {
         let kind = self.file_tab_kind(path, Some(""), cx);
         let tab = self.layout.open(kind.clone());
         self.ensure_item(tab, &kind, cx);
@@ -501,18 +490,19 @@ impl Workspace {
 
     /// Shows the Problems tab, in the bottom dock unless it was moved.
     pub fn show_problems(&mut self, cx: &mut Context<Self>) {
-        let tab = match self.layout.find_tab(&TabKind::Problems) {
+        let problems = TabKind::of(PROBLEMS);
+        let tab = match self.layout.find_tab(&problems) {
             Some(tab) => tab,
-            None => self.layout.add_tab(TabKind::Problems, self.layout.dock_pane(DockSide::Bottom)),
+            None => self.layout.add_tab(problems.clone(), self.layout.dock_pane(DockSide::Bottom)),
         };
         self.layout.activate(tab);
-        self.ensure_item(tab, &TabKind::Problems, cx);
+        self.ensure_item(tab, &problems, cx);
         self.changed(cx);
     }
 
     /// Lists a symbol's references in the References tab, in the bottom dock
     /// unless it was moved; open files give their unsaved text.
-    fn show_references(
+    pub(crate) fn show_references(
         &mut self,
         symbol: &str,
         found: &[yaat_lsp::Location],
@@ -523,12 +513,13 @@ impl Workspace {
             Some(buffer) => Some(buffer.read(cx).buffer.text()),
             None => std::fs::read_to_string(path).ok(),
         });
-        let tab = match self.layout.find_tab(&TabKind::References) {
+        let references = TabKind::of(REFERENCES);
+        let tab = match self.layout.find_tab(&references) {
             Some(tab) => tab,
-            None => self.layout.add_tab(TabKind::References, self.layout.dock_pane(DockSide::Bottom)),
+            None => self.layout.add_tab(references.clone(), self.layout.dock_pane(DockSide::Bottom)),
         };
         self.layout.activate(tab);
-        self.ensure_item(tab, &TabKind::References, cx);
+        self.ensure_item(tab, &references, cx);
         if let Some(view) = self.view_of::<ReferencesView>(tab) {
             view.update(cx, |v, cx| v.set(symbol.to_string(), files, encoding, cx));
         }
@@ -550,7 +541,7 @@ impl Workspace {
         };
         let mut written = Vec::new();
         for file in files {
-            let shown = self.layout.tabs.values().any(|k| k.file().is_some_and(|f| self.root.join(f) == file.path));
+            let shown = self.layout.tabs.values().any(|k| self.shown_file(k, cx).is_some_and(|f| self.root.join(f) == file.path));
             match self.buffers.get(&file.path).cloned() {
                 Some(buffer) => buffer.update(cx, |f, cx| {
                     let unsaved = f.buffer.is_dirty();
@@ -584,17 +575,18 @@ impl Workspace {
         }
     }
 
-    fn activate_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
+    pub(crate) fn activate_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
         self.layout.activate(tab);
         self.changed(cx);
     }
 
-    fn close_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
+    pub(crate) fn close_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
         let closed = self.layout.tabs.get(&tab).cloned();
         self.layout.close(tab);
         // The last tab on a file closed: its language server lets it go.
-        if let Some(TabKind::File(relative)) = closed
-            && !self.layout.tabs.values().any(|k| *k == TabKind::File(relative.clone()))
+        if let Some(closed) = closed.filter(|k| k.is(FILE))
+            && let Some(relative) = &closed.path
+            && !self.layout.tabs.values().any(|k| *k == closed)
             && let Some(lsp) = Lsp::global(cx)
         {
             let path = self.root.join(relative);
@@ -613,17 +605,17 @@ impl Workspace {
         let pane = self.layout.dock_pane(side);
         if self.layout.dock_is_empty(side) {
             match side {
-                DockSide::Left => match self.layout.find_tab(&TabKind::FileTree) {
+                DockSide::Left => match self.layout.find_tab(&TabKind::of(FILE_TREE)) {
                     Some(tree) => self.layout.move_tab(tree, Target::Dock(side)),
                     None => {
-                        self.layout.add_tab(TabKind::FileTree, pane);
+                        self.layout.add_tab(TabKind::of(FILE_TREE), pane);
                     }
                 },
                 DockSide::Right => {
-                    self.layout.add_tab(TabKind::Agent, pane);
+                    self.layout.add_tab(TabKind::of(AGENT), pane);
                 }
                 DockSide::Bottom => {
-                    self.layout.add_tab(TabKind::Terminal, pane);
+                    self.layout.add_tab(TabKind::of(TERMINAL), pane);
                 }
             }
             self.layout.dock_mut(side).open = true;
@@ -639,13 +631,13 @@ impl Workspace {
         let open_in = registry::settings::<AgentSettings>(cx, None).open_in;
         let l = &mut self.layout;
         let tab = match open_in {
-            OpenIn::RightDock => l.add_tab(TabKind::Agent, l.dock_pane(DockSide::Right)),
+            OpenIn::RightDock => l.add_tab(TabKind::of(AGENT), l.dock_pane(DockSide::Right)),
             // The editor-area pane that holds agents already, else one split
             // off the right of the active pane (an empty one takes it as is).
             OpenIn::Split => {
-                let agents = l.center_panes().into_iter().find(|p| l.panes[p].tabs.iter().any(|t| l.tabs[t] == TabKind::Agent));
+                let agents = l.center_panes().into_iter().find(|p| l.panes[p].tabs.iter().any(|t| l.tabs[t] .is(AGENT)));
                 let pane = agents.unwrap_or(l.active_center);
-                let tab = l.add_tab(TabKind::Agent, pane);
+                let tab = l.add_tab(TabKind::of(AGENT), pane);
                 if agents.is_none() {
                     l.move_tab(tab, Target::Split { pane, edge: Edge::Right });
                 }
@@ -658,15 +650,15 @@ impl Workspace {
     }
 
     /// Ctrl Shift J: a new agent session.
-    fn new_agent(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn new_agent(&mut self, cx: &mut Context<Self>) {
         self.add_agent(cx);
         self.changed(cx);
     }
 
     /// A past session, reopened in a new agent tab.
-    fn reopen_agent(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn reopen_agent(&mut self, id: String, cx: &mut Context<Self>) {
         let tab = self.add_agent(cx);
-        self.ensure_item(tab, &TabKind::Agent, cx);
+        self.ensure_item(tab, &TabKind::of(AGENT), cx);
         if let Some(view) = self.view_of::<AgentView>(tab) {
             view.update(cx, |v, cx| v.reopen(id, cx));
         }
@@ -719,9 +711,9 @@ impl Workspace {
     }
 
     /// Ctrl Shift `: a new shell, as a tab in the bottom dock.
-    fn new_terminal(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn new_terminal(&mut self, cx: &mut Context<Self>) {
         let pane = self.layout.dock_pane(DockSide::Bottom);
-        let tab = self.layout.add_tab(TabKind::Terminal, pane);
+        let tab = self.layout.add_tab(TabKind::of(TERMINAL), pane);
         self.layout.activate(tab);
         self.focus_terminal = true;
         self.changed(cx);
@@ -729,7 +721,7 @@ impl Workspace {
 
     /// An agent wrote a file (already on disk): it becomes that session's
     /// change in the file's buffer, shown for review in any open tab of it.
-    fn on_agent_edit(&mut self, session: &str, edit: &yaat_agent::FileEdit, cx: &mut Context<Self>) {
+    pub(crate) fn on_agent_edit(&mut self, session: &str, edit: &yaat_agent::FileEdit, cx: &mut Context<Self>) {
         let before = edit.before.as_deref();
         let buffer = self
             .buffers
@@ -745,7 +737,7 @@ impl Workspace {
             cx.notify();
         });
         let relative = edit.path.strip_prefix(&self.root).unwrap_or(&edit.path).to_path_buf();
-        if let Some(tab) = self.layout.find_tab(&TabKind::File(relative)) {
+        if let Some(tab) = self.layout.find_tab(&TabKind::with_path(FILE, relative)) {
             self.origin = Origin::Agent;
             self.flash(Flash::Tab(tab));
         }
@@ -789,7 +781,7 @@ impl Workspace {
     /// Opens the target file; `side`: in a new pane right of the last-used
     /// one (unless that pane would be left empty).
     fn open_target(&mut self, side: bool, cx: &mut Context<Self>) {
-        let Some((path, false)) = self.target_path() else { return };
+        let Some((path, false)) = self.target_path(cx) else { return };
         let beside = self.layout.active_center;
         let kind = self.file_tab_kind(&path, None, cx);
         let tab = self.layout.open(kind);
@@ -803,7 +795,7 @@ impl Workspace {
     /// the file manager, so no confirmation). Its open tabs close, their
     /// buffers go, and the tree re-reads the folder.
     fn move_target_to_trash(&mut self, cx: &mut Context<Self>) {
-        let Some((path, _)) = self.target_path() else { return };
+        let Some((path, _)) = self.target_path(cx) else { return };
         if path == self.root {
             return;
         }
@@ -815,7 +807,7 @@ impl Workspace {
             .layout
             .tabs
             .iter()
-            .filter(|(_, k)| k.file().is_some_and(|rel| self.root.join(rel).starts_with(&path)))
+            .filter(|(_, k)| self.shown_file(k, cx).is_some_and(|rel| self.root.join(rel).starts_with(&path)))
             .map(|(t, _)| *t)
             .collect();
         for tab in gone {
@@ -827,7 +819,7 @@ impl Workspace {
         for tree in self.views_of::<FileTreeView>() {
             tree.update(cx, |tree, cx| tree.refresh(cx));
         }
-        if let Some(tree) = self.layout.find_tab(&TabKind::FileTree).and_then(|t| self.layout.pane_of(t)) {
+        if let Some(tree) = self.layout.find_tab(&TabKind::of(FILE_TREE)).and_then(|t| self.layout.pane_of(t)) {
             self.flash(Flash::Pane(tree));
         }
         self.changed(cx);
@@ -836,7 +828,7 @@ impl Workspace {
     /// Open With: the target file in viewer `viewer` (`Some("")`: the text
     /// editor; `None`: its default).
     pub fn open_target_with(&mut self, viewer: Option<&str>, cx: &mut Context<Self>) {
-        let Some((path, false)) = self.target_path() else { return };
+        let Some((path, false)) = self.target_path(cx) else { return };
         let kind = self.file_tab_kind(&path, viewer, cx);
         self.origin = Origin::User;
         let tab = self.layout.open(kind);
@@ -845,7 +837,7 @@ impl Workspace {
     }
 
     fn copy_target_path(&mut self, relative: bool, cx: &mut Context<Self>) {
-        let Some((path, _)) = self.target_path() else { return };
+        let Some((path, _)) = self.target_path(cx) else { return };
         let text = match path.strip_prefix(&self.root) {
             Ok(rel) if relative => rel.display().to_string(),
             _ => path.display().to_string(),
@@ -857,7 +849,7 @@ impl Workspace {
     /// one if there is none), opens the folders above the file and glides
     /// its row into view.
     fn reveal_in_tree(&mut self, cx: &mut Context<Self>) {
-        let Some((path, _)) = self.target_path() else { return };
+        let Some((path, _)) = self.target_path(cx) else { return };
         if let Some(tree) = self.show_tree(cx) {
             tree.update(cx, |tree, cx| tree.reveal(&path, cx));
         }
@@ -865,12 +857,12 @@ impl Workspace {
 
     /// Brings the file tree up, making one if there is none.
     fn show_tree(&mut self, cx: &mut Context<Self>) -> Option<Entity<FileTreeView>> {
-        let tree_tab = match self.layout.find_tab(&TabKind::FileTree) {
+        let tree_tab = match self.layout.find_tab(&TabKind::of(FILE_TREE)) {
             Some(tab) => tab,
-            None => self.layout.add_tab(TabKind::FileTree, self.layout.dock_pane(DockSide::Left)),
+            None => self.layout.add_tab(TabKind::of(FILE_TREE), self.layout.dock_pane(DockSide::Left)),
         };
         self.layout.activate(tree_tab);
-        self.ensure_item(tree_tab, &TabKind::FileTree, cx);
+        self.ensure_item(tree_tab, &TabKind::of(FILE_TREE), cx);
         self.changed(cx);
         self.view_of::<FileTreeView>(tree_tab)
     }
@@ -878,7 +870,7 @@ impl Workspace {
     /// New File / New Folder: a name field in the tree, in the target folder
     /// (the target file's folder; the project's when there is none).
     fn new_in_tree(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = match self.target_path() {
+        let dir = match self.target_path(cx) {
             Some((path, true)) => path,
             Some((path, false)) => path.parent().map_or_else(|| self.root.clone(), Path::to_path_buf),
             None => self.root.clone(),
@@ -890,7 +882,7 @@ impl Workspace {
 
     /// Rename: the target's row in the tree becomes a name field.
     fn rename_in_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, _)) = self.target_path() else { return };
+        let Some((path, _)) = self.target_path(cx) else { return };
         if path == self.root {
             return;
         }
@@ -901,7 +893,7 @@ impl Workspace {
 
     /// `from` was renamed to `to`: the open files under it follow, unsaved
     /// changes and all; their tabs re-open on the new path.
-    fn moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn moved(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         let follow = |path: &Path| path.strip_prefix(from).ok().map(|rest| to.join(rest));
         let moved: Vec<(PathBuf, PathBuf)> =
             self.buffers.keys().filter_map(|old| Some((old.clone(), follow(old)?))).collect();
@@ -919,13 +911,9 @@ impl Workspace {
         }
         let tabs: Vec<(TabId, TabKind)> = self.layout.tabs.iter().map(|(t, k)| (*t, k.clone())).collect();
         for (tab, kind) in tabs {
-            let Some(new) = kind.file().and_then(|rel| follow(&self.root.join(rel))) else { continue };
+            let Some(new) = self.shown_file(&kind, cx).and_then(|rel| follow(&self.root.join(rel))) else { continue };
             let Ok(rel) = new.strip_prefix(&self.root).map(Path::to_path_buf) else { continue };
-            let kind = match kind {
-                TabKind::Viewer { viewer, .. } => TabKind::Viewer { viewer, path: rel },
-                _ => TabKind::File(rel),
-            };
-            self.layout.tabs.insert(tab, kind);
+            self.layout.tabs.insert(tab, TabKind { path: Some(rel), ..kind });
             // Made again on the next frame, over the same buffer.
             self.items.remove(&tab);
             self.tab_titles.remove(&tab);
@@ -959,19 +947,19 @@ impl Workspace {
 
     /// The file or folder a command acts on, and whether it is a folder: the
     /// right-clicked tree entry, else the target tab's file.
-    pub(crate) fn target_path(&self) -> Option<(PathBuf, bool)> {
+    pub(crate) fn target_path(&self, cx: &App) -> Option<(PathBuf, bool)> {
         match &self.menus.target {
             Some(menus::MenuTarget::Entry { path, is_dir }) => return Some((path.clone(), *is_dir)),
             Some(menus::MenuTarget::Project { path, .. }) => return Some((path.clone(), true)),
             _ => {}
         }
-        let relative = self.layout.tabs.get(&self.target_tab()?)?.file()?;
+        let relative = self.shown_file(self.layout.tabs.get(&self.target_tab()?)?, cx)?;
         Some((self.root.join(relative), false))
     }
 
-    fn active_file(&self) -> Option<PathBuf> {
+    fn active_file(&self, cx: &App) -> Option<PathBuf> {
         let tab = self.layout.panes[&self.layout.active_center].active_tab()?;
-        Some(self.root.join(self.layout.tabs[&tab].file()?))
+        Some(self.root.join(self.shown_file(&self.layout.tabs[&tab], cx)?))
     }
 }
 

@@ -15,8 +15,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     git::Tint,
-    shell::registry::{self, Module, Registry},
+    shell::registry::{self, Module, Registry, TabKindDef},
+    shell::tab::Item,
+    shell::workspace::{MenuTarget, Origin},
 };
+
+/// The file tree's tab kind.
+pub const FILE_TREE: &str = "file_tree";
 
 /// `"file_tree"` settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +56,40 @@ pub struct FileTreeModule;
 impl Module for FileTreeModule {
     fn register(&self, r: &mut Registry) {
         r.settings::<FileTreeSettings>();
+        r.tab_kind(TabKindDef {
+            id: FILE_TREE,
+            panel: true,
+            shows_file: false,
+            title: std::rc::Rc::new(|_, root, _| {
+                root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()).into()
+            }),
+            build: std::rc::Rc::new(|w, tab, _, cx| {
+                let (root, expanded, theme) = (w.root().to_path_buf(), w.layout().expanded.clone(), w.theme());
+                let view = cx.new(|cx| FileTreeView::new(root, &expanded, theme, cx));
+                let sub = cx.subscribe(&view, |this, view, event, cx| match event {
+                    FileTreeEvent::Open(path) => {
+                        this.set_origin(Origin::User);
+                        this.open_file(path, cx)
+                    }
+                    FileTreeEvent::ExpandedChanged => {
+                        let expanded = view.read(cx).expanded();
+                        this.edit_layout(|l| l.expanded = expanded, cx);
+                    }
+                    FileTreeEvent::ContextMenu { path, is_dir, position } => {
+                        let target = MenuTarget::Entry { path: path.clone(), is_dir: *is_dir };
+                        this.open_context_menu(target, *position, cx);
+                    }
+                    FileTreeEvent::Created { path, is_dir: false } => {
+                        this.set_origin(Origin::User);
+                        this.open_file(path, cx)
+                    }
+                    FileTreeEvent::Created { .. } => {}
+                    FileTreeEvent::Renamed { from, to } => this.moved(from, to, cx),
+                });
+                w.keep_subscription(tab, sub);
+                Some(Item::new(&view, cx))
+            }),
+        });
     }
 }
 use yaat_ui::{

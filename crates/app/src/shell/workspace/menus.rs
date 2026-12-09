@@ -172,7 +172,7 @@ impl Workspace {
 
     /// Opens the context menu for `target` at `position` (window
     /// coordinates). Nothing opens when nothing in it applies.
-    pub(super) fn open_context_menu(&mut self, target: MenuTarget, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+    pub(crate) fn open_context_menu(&mut self, target: MenuTarget, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let menu = target.menu();
         self.menus.target = Some(target);
         *self.menus.shown.borrow_mut() = Shown { keys: self.context_keys(cx), unavailable: Unavailable::Hide };

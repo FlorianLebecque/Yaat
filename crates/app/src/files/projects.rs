@@ -31,8 +31,13 @@ use yaat_ui::{
 use crate::{
     editor::{Editor, EditorEvent},
     files::project_icons,
-    shell::registry::{self, Module, Registry, RunCommand},
+    shell::registry::{self, Module, Registry, RunCommand, TabKindDef},
+    shell::tab::Item,
+    shell::workspace::MenuTarget,
 };
+
+/// The Projects panel's tab kind.
+pub const PROJECTS: &str = "projects";
 
 /// Rows Page Up and Page Down move by.
 const PAGE: isize = 10;
@@ -211,6 +216,28 @@ impl Module for ProjectsModule {
         r.menu_command("projects.entry", "projects.edit_tags").group("1_tags");
         r.menu_command("projects.entry", "file.reveal_in_file_manager").group("2_reveal");
         r.menu_command("projects.entry", "file.copy_path").group("3_path");
+        r.tab_kind(TabKindDef {
+            id: PROJECTS,
+            panel: true,
+            shows_file: false,
+            title: std::rc::Rc::new(|_, _, _| "Projects".into()),
+            build: std::rc::Rc::new(|w, tab, _, cx| {
+                let (root, theme) = (w.root().to_path_buf(), w.theme());
+                let view = cx.new(|cx| ProjectsView::new(root, theme, cx));
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    // The project chosen opens in this window in place of
+                    // this one, whose layout is saved first.
+                    ProjectsEvent::Open { path, new_window } => this.open_project(path, *new_window, cx),
+                    ProjectsEvent::ContextMenu { path, is_project, position } => {
+                        let target = MenuTarget::Project { path: path.clone(), is_project: *is_project };
+                        this.open_context_menu(target, *position, cx);
+                    }
+                    ProjectsEvent::Dismiss => this.focus_workspace(cx),
+                });
+                w.keep_subscription(tab, sub);
+                Some(Item::new(&view, cx))
+            }),
+        });
     }
 }
 

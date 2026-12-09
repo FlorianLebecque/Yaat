@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::shell::layout::Layout;
+use crate::shell::{layout::Layout, registry::Registry};
 
 /// Layouts are saved per project under `$XDG_STATE_HOME/yaat/layouts`,
 /// outside the project so they never show up in its git status.
@@ -26,13 +26,13 @@ fn shared_docks_path() -> Option<PathBuf> {
 }
 
 /// The project's layout, its docks arranged as every project shares them.
-pub(super) fn load_layout(root: &Path) -> Layout {
+pub(super) fn load_layout(root: &Path, registry: &Registry) -> Layout {
     let saved = layout_path(root)
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|json| serde_json::from_str::<Layout>(&json).ok());
     let mut layout = match saved {
         Some(mut layout) => {
-            layout.sanitize(root);
+            layout.sanitize(root, &|k| registry.shown_file(k).is_some());
             layout
         }
         None => Layout::default(),
@@ -41,12 +41,12 @@ pub(super) fn load_layout(root: &Path) -> Layout {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|json| serde_json::from_str::<crate::shell::layout::SharedDocks>(&json).ok());
     if let Some(shared) = shared {
-        layout.apply_shared_docks(&shared);
+        layout.apply_shared_docks(&shared, &|k| registry.is_panel(k));
     }
     layout
 }
 
-pub(super) fn save_layout(root: &Path, layout: &Layout) {
+pub(super) fn save_layout(root: &Path, layout: &Layout, registry: &Registry) {
     let Some(path) = layout_path(root) else { return };
     let result = path
         .parent()
@@ -57,7 +57,7 @@ pub(super) fn save_layout(root: &Path, layout: &Layout) {
     }
     // The docks' arrangement, for every project.
     if let Some(path) = shared_docks_path()
-        && let Err(e) = std::fs::write(&path, serde_json::to_string_pretty(&layout.shared_docks()).unwrap_or_default())
+        && let Err(e) = std::fs::write(&path, serde_json::to_string_pretty(&layout.shared_docks(&|k| registry.is_panel(k))).unwrap_or_default())
     {
         eprintln!("yaat: cannot save the docks to {}: {e}", path.display());
     }

@@ -1,7 +1,13 @@
 use super::*;
+use crate::git::DiffOf;
+
+/// The panels, as the modules register them.
+fn is_panel(kind: &TabKind) -> bool {
+    [FILE_TREE, AGENTS, TERMINALS, PROJECTS, REFERENCES, PROBLEMS, SOURCE_CONTROL].contains(&kind.kind.as_str())
+}
 
 fn file(layout: &mut Layout, name: &str) -> TabId {
-    layout.open(TabKind::File(name.into()))
+    layout.open(TabKind::with_path(FILE, name))
 }
 
 fn kinds(l: &Layout, side: DockSide) -> Vec<Vec<TabKind>> {
@@ -12,29 +18,29 @@ fn kinds(l: &Layout, side: DockSide) -> Vec<Vec<TabKind>> {
 fn docks_arranged_in_one_project_arrange_every_other() {
     // Project A: Terminals in the right dock, Projects under the file tree, wider docks.
     let mut a = Layout::default();
-    let terminals = a.add_tab(TabKind::Terminals, a.dock_pane(DockSide::Right));
-    let projects = a.add_tab(TabKind::Projects, a.dock_pane(DockSide::Left));
+    let terminals = a.add_tab(TabKind::of(TERMINALS), a.dock_pane(DockSide::Right));
+    let projects = a.add_tab(TabKind::of(PROJECTS), a.dock_pane(DockSide::Left));
     a.move_tab(projects, Target::Split { pane: a.dock_pane(DockSide::Left), edge: Edge::Bottom });
     a.left.size = 300.;
     a.right.open = true;
     a.activate(terminals);
-    let shared = a.shared_docks();
+    let shared = a.shared_docks(&is_panel);
     // Its agent session is its own: not shared.
-    assert_eq!(shared.right.root, SharedNode::Pane { panels: vec![TabKind::Terminals], active: 0 });
+    assert_eq!(shared.right.root, SharedNode::Pane { panels: vec![TabKind::of(TERMINALS)], active: 0 });
 
     // Project B: its own agent in the right dock, a file open, Terminals in the bottom dock.
     let mut b = Layout::default();
-    let agent = b.find_tab(&TabKind::Agent).unwrap();
-    let file = b.open(TabKind::File("main.rs".into()));
-    let old_terminals = b.add_tab(TabKind::Terminals, b.dock_pane(DockSide::Bottom));
-    let tree = b.find_tab(&TabKind::FileTree).unwrap();
-    b.apply_shared_docks(&shared);
-    assert_eq!(kinds(&b, DockSide::Left), [vec![TabKind::FileTree], vec![TabKind::Projects]]);
-    assert_eq!(kinds(&b, DockSide::Right), [vec![TabKind::Terminals, TabKind::Agent]]);
+    let agent = b.find_tab(&TabKind::of(AGENT)).unwrap();
+    let file = b.open(TabKind::with_path(FILE, "main.rs"));
+    let old_terminals = b.add_tab(TabKind::of(TERMINALS), b.dock_pane(DockSide::Bottom));
+    let tree = b.find_tab(&TabKind::of(FILE_TREE)).unwrap();
+    b.apply_shared_docks(&shared, &is_panel);
+    assert_eq!(kinds(&b, DockSide::Left), [vec![TabKind::of(FILE_TREE)], vec![TabKind::of(PROJECTS)]]);
+    assert_eq!(kinds(&b, DockSide::Right), [vec![TabKind::of(TERMINALS), TabKind::of(AGENT)]]);
     assert_eq!(kinds(&b, DockSide::Bottom), [Vec::<TabKind>::new()]);
     // Panels keep their tab (and so their state), the agent its session, the file its pane.
-    assert_eq!(b.find_tab(&TabKind::Terminals), Some(old_terminals));
-    assert_eq!(b.find_tab(&TabKind::FileTree), Some(tree));
+    assert_eq!(b.find_tab(&TabKind::of(TERMINALS)), Some(old_terminals));
+    assert_eq!(b.find_tab(&TabKind::of(FILE_TREE)), Some(tree));
     assert!(b.pane_of(agent).is_some() && b.center_panes().contains(&b.pane_of(file).unwrap()));
     assert_eq!((b.left.size, b.right.open), (300., true));
     // The right pane shows the panel that was shown.
@@ -48,12 +54,12 @@ fn docks_arranged_in_one_project_arrange_every_other() {
 #[test]
 fn a_panel_the_editor_area_holds_stays_there() {
     let mut a = Layout::default();
-    a.add_tab(TabKind::Problems, a.dock_pane(DockSide::Bottom));
-    let shared = a.shared_docks();
+    a.add_tab(TabKind::of(PROBLEMS), a.dock_pane(DockSide::Bottom));
+    let shared = a.shared_docks(&is_panel);
     let mut b = Layout::default();
-    let problems = b.open(TabKind::Problems);
-    b.apply_shared_docks(&shared);
-    assert_eq!(b.tabs.values().filter(|k| **k == TabKind::Problems).count(), 1);
+    let problems = b.open(TabKind::of(PROBLEMS));
+    b.apply_shared_docks(&shared, &is_panel);
+    assert_eq!(b.tabs.values().filter(|k| **k == TabKind::of(PROBLEMS)).count(), 1);
     assert!(b.center_panes().contains(&b.pane_of(problems).unwrap()));
 }
 
@@ -106,7 +112,7 @@ fn drop_edges() {
 #[test]
 fn docks_split_along_their_free_space() {
     let mut l = Layout::default();
-    let tree = l.find_tab(&TabKind::FileTree).unwrap();
+    let tree = l.find_tab(&TabKind::of(FILE_TREE)).unwrap();
     let left = l.dock_pane(DockSide::Left);
     let a = file(&mut l, "a.rs");
     let b = file(&mut l, "b.rs");
@@ -202,7 +208,7 @@ fn tab_moves_into_dock_and_opens_it() {
     assert_eq!(l.center_panes().len(), 1, "the last editor pane stays, empty");
 
     // The file tree leaves the left dock: the dock hides.
-    let tree = l.find_tab(&TabKind::FileTree).unwrap();
+    let tree = l.find_tab(&TabKind::of(FILE_TREE)).unwrap();
     l.move_tab(tree, Target::Pane { pane: l.active_center, index: None });
     assert!(!l.dock_visible(DockSide::Left));
 }
@@ -238,7 +244,7 @@ fn round_trips_through_json_and_drops_missing_files() {
     std::fs::write(root.join("kept.rs"), "").unwrap();
     let mut l = Layout::default();
     let kept = file(&mut l, "kept.rs");
-    let viewer = |path: &str| TabKind::Viewer { viewer: "c4".into(), path: path.into() };
+    let viewer = |path: &str| TabKind::with_path(VIEWER, path).with_detail("c4");
     let kept_view = l.open(viewer("kept.rs"));
     assert_eq!(l.open(viewer("kept.rs")), kept_view, "one tab per viewer and path");
     let gone = file(&mut l, "gone.rs");
@@ -247,11 +253,66 @@ fn round_trips_through_json_and_drops_missing_files() {
 
     let mut back: Layout = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
     assert_eq!(back, l);
-    back.sanitize(&root);
-    assert!(back.find_tab(&TabKind::File("gone.rs".into())).is_none());
+    back.sanitize(&root, &|k| k.is(FILE) || k.is(VIEWER));
+    assert!(back.find_tab(&TabKind::with_path(FILE, "gone.rs")).is_none());
     assert!(back.find_tab(&viewer("gone.rs")).is_none());
     assert_eq!(back.find_tab(&viewer("kept.rs")), Some(kept_view));
     assert_eq!(back.center_panes().len(), 1, "its emptied split collapsed");
     assert!(back.pane_of(kept).is_some());
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn layouts_saved_before_tab_kinds_were_registered_still_load() {
+    let old = r#"[
+        "FileTree", "Agent", "Agents", "Terminal", "Terminals", "Projects", "References", "Problems", "SourceControl",
+        {"File": "src/a.rs"},
+        {"Viewer": {"viewer": "c4", "path": "a.c4"}},
+        {"GitDiff": {"path": "a.rs", "of": "Staged"}},
+        {"GitDiff": {"path": "a.rs", "of": {"Commit": "abc123"}}},
+        {"GitHistory": "a.rs"},
+        {"GitGraph": ""},
+        {"Issue": 51}
+    ]"#;
+    let kinds: Vec<TabKind> = serde_json::from_str(old).unwrap();
+    let plain = [FILE_TREE, AGENT, AGENTS, TERMINAL, TERMINALS, PROJECTS, REFERENCES, PROBLEMS, SOURCE_CONTROL];
+    assert_eq!(kinds[..9], plain.map(TabKind::of));
+    assert_eq!(kinds[9], TabKind::with_path(FILE, "src/a.rs"));
+    assert_eq!(kinds[10], TabKind::with_path(VIEWER, "a.c4").with_detail("c4"));
+    assert_eq!(kinds[11], TabKind::with_path(GIT_DIFF, "a.rs").with_detail("staged"));
+    assert_eq!(crate::git::diff_of(&kinds[11]), Some(DiffOf::Staged));
+    assert_eq!(crate::git::diff_of(&kinds[12]), Some(DiffOf::Commit("abc123".into())));
+    assert_eq!(kinds[13], TabKind::with_path(GIT_HISTORY, "a.rs"));
+    assert_eq!(kinds[14], TabKind::with_path(GIT_GRAPH, ""));
+    assert_eq!(kinds[15], TabKind::of(ISSUE).with_detail("51"));
+
+    // A whole layout, and the shared docks, in the old form.
+    let mut l = Layout::default();
+    file(&mut l, "a.rs");
+    l.add_tab(TabKind::of(TERMINALS), l.dock_pane(DockSide::Bottom));
+    let json = serde_json::to_string(&l).unwrap();
+    let old = json
+        .replace(r#"{"kind":"file_tree"}"#, r#""FileTree""#)
+        .replace(r#"{"kind":"agent"}"#, r#""Agent""#)
+        .replace(r#"{"kind":"terminals"}"#, r#""Terminals""#)
+        .replace(r#"{"kind":"file","path":"a.rs"}"#, r#"{"File":"a.rs"}"#);
+    assert!(!old.contains("kind"), "{old}");
+    assert_eq!(serde_json::from_str::<Layout>(&old).unwrap(), l);
+    let shared = serde_json::to_string(&l.shared_docks(&is_panel)).unwrap().replace(r#"{"kind":"terminals"}"#, r#""Terminals""#);
+    assert_eq!(serde_json::from_str::<SharedDocks>(&shared).unwrap(), l.shared_docks(&is_panel));
+}
+
+#[test]
+fn tab_kinds_round_trip_without_empty_fields() {
+    let kinds = [
+        TabKind::of(FILE_TREE),
+        TabKind::with_path(FILE, "src/a.rs"),
+        TabKind::with_path(GIT_DIFF, "a.rs").with_detail(DiffOf::Commit("abc".into()).detail()),
+        TabKind::of(ISSUE).with_detail("51"),
+        TabKind::with_path("a_kind_from_another_build", "x"),
+    ];
+    let json = serde_json::to_string(&kinds).unwrap();
+    assert!(json.starts_with(r#"[{"kind":"file_tree"},{"kind":"file","path":"src/a.rs"}"#), "{json}");
+    assert_eq!(serde_json::from_str::<Vec<TabKind>>(&json).unwrap(), kinds);
+    assert_eq!(crate::git::diff_of(&kinds[2]), Some(DiffOf::Commit("abc".into())));
 }

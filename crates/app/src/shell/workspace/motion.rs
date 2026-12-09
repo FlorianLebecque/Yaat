@@ -4,7 +4,7 @@
 
 use std::{collections::HashSet, time::Instant};
 
-use gpui::{Context, SharedString, Window};
+use gpui::{App, Context, SharedString, Window};
 use yaat_ui::motion::{self, GLIDE_TAU, Glide};
 
 use super::{Origin, Workspace, chrome::Chrome};
@@ -151,7 +151,7 @@ impl Workspace {
 
     /// Aims every pane and tab at where `shown` puts it and advances one
     /// frame. Returns true while anything still moves.
-    pub(super) fn animate(&mut self, shown: &Layout, ghost_target: Option<Rect>, window: &Window, snap: bool) -> bool {
+    pub(super) fn animate(&mut self, shown: &Layout, ghost_target: Option<Rect>, window: &Window, snap: bool, cx: &App) -> bool {
         let now = Instant::now();
         let dt = self.last_frame.map_or(0., |t| (now - t).as_secs_f32().min(0.05));
 
@@ -189,9 +189,9 @@ impl Workspace {
         let strips = shown.all_panes();
         let mut seen = HashSet::new();
         for &pane in &strips {
-            let slots = self.tab_slots(shown, pane, window);
+            let slots = self.tab_slots(shown, pane, window, cx);
             // Keep the strip in range, and bring a newly active tab into view.
-            let max = self.strip_max(shown, pane, window);
+            let max = self.strip_max(shown, pane, window, cx);
             let width = self.strip_widths.borrow().get(&pane).copied();
             let active = shown.panes[&pane].active_tab();
             let newly_active = active.is_some() && self.strip_active.get(&pane).copied() != active;
@@ -217,7 +217,7 @@ impl Workspace {
             }
             for &(tab, x, w) in &slots {
                 seen.insert(tab);
-                let title = self.tab_title(tab, &shown.tabs[&tab]);
+                let title = self.tab_title(tab, &shown.tabs[&tab], cx);
                 let arriving = match self.tabs.get(&tab) {
                     None => true,
                     Some(anim) if anim.pane != pane => {

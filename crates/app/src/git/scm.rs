@@ -23,8 +23,8 @@ use yaat_ui::{
 use crate::{
     editor::buffers::FileBuffer,
     editor::{Editor, EditorEvent},
-    git::{self, Git, Open, Repo, RevealBranches},
-    shell::layout::{DiffOf, TabKind},
+    git::{self, DiffOf, Git, Open, Repo, RevealBranches},
+    shell::layout::TabKind,
 };
 
 /// Which list a file is in.
@@ -674,7 +674,7 @@ impl Render for ScmView {
                     .child(remote("scm-fetch", FETCH_ICON, "Fetch", "Fetching", core_git::fetch))
                     .child(
                         icon(&t, ("scm-graph", n), GRAPH_ICON, "Commit Graph", false)
-                            .on_click(opener(Open::Tab(TabKind::GitGraph(graph)))),
+                            .on_click(opener(Open::Tab(TabKind::with_path(git::GIT_GRAPH, graph)))),
                     )
                     .into_any_element(),
             );

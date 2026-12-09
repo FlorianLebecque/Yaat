@@ -62,7 +62,7 @@ use crate::{
     shell::registry,
 };
 
-pub use commands::EditorModule;
+pub use commands::{EditorModule, FILE};
 pub(crate) use language::severity_color;
 pub(crate) use render::highlight_style;
 pub use settings::{EditorSettings, Guides, LineHighlight, motion_scale};
