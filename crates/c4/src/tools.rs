@@ -102,7 +102,7 @@ fn each_workspace(call: &Call, f: impl Fn(&crate::Model, &Path) -> String) -> Re
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, mpsc};
+    use std::sync::Arc;
 
     use serde_json::Value;
     use yaat_mcp::{Server, Session};
@@ -114,11 +114,10 @@ mod tests {
         let mut tools = Tools::new();
         register(&mut tools);
         let server = Server::new(vec![Arc::new(tools)]);
-        let (tx, rx) = mpsc::channel();
-        let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
-        server.handle(&msg, &Session { token: "t".into(), root: root.into() }, move |r| tx.send(r).unwrap());
-        let r = rx.recv().unwrap()["result"].clone();
-        (r["isError"] == true, r["content"][0]["text"].as_str().unwrap().to_string())
+        match server.call(&Session { token: "t".into(), root: root.into() }, name, args) {
+            Ok(text) => (false, text),
+            Err(text) => (true, text),
+        }
     }
 
     #[test]

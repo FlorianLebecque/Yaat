@@ -6898,7 +6898,9 @@ dependencies = [
 name = "yaat-mermaid"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "yaat-graph",
+ "yaat-mcp",
 ]
 
 [[package]]

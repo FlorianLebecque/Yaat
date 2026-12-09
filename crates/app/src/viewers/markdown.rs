@@ -25,6 +25,8 @@ impl Module for MarkdownModule {
         r.viewer("markdown", "Markdown Preview", &["md", "markdown"], true, |host, cx| {
             cx.new(|cx| MarkdownView::new(host, cx)).into()
         });
+        // The preview and agent replies draw Mermaid: agents check theirs.
+        yaat_mermaid::tools::register(r.mcp());
     }
 }
 

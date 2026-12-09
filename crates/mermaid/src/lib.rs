@@ -14,8 +14,10 @@
 //! Layout never guesses font metrics: it takes a `measure` callback giving
 //! the size (width, height) of a label, which may hold `\n` line breaks.
 
+pub mod describe;
 pub mod flowchart;
 pub mod sequence;
+pub mod tools;
 
 pub use flowchart::Flowchart;
 pub use sequence::Sequence;

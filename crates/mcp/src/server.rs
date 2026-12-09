@@ -38,6 +38,19 @@ impl Server {
         self.layers.iter().flat_map(|l| l.instructions()).cloned().collect::<Vec<_>>().join("\n\n")
     }
 
+    /// Calls tool `name` and waits for its answer: its text, or its error.
+    /// For tests and terminal examples; agents go through `handle`.
+    pub fn call(&self, session: &Session, name: &str, args: Value) -> Result<String, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        self.handle(&msg, session, move |r| {
+            let _ = tx.send(r);
+        });
+        let r = rx.recv().map_err(|_| "no answer".to_string())?;
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        if r["result"]["isError"] == true { Err(text) } else { Ok(text) }
+    }
+
     /// Answers one JSON-RPC message from `session`'s agent. `respond` gets
     /// the response, at once or later from another thread. A notification
     /// has none: `respond` is dropped and this returns false.
