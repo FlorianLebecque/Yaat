@@ -7,6 +7,7 @@
 
 pub mod acp;
 pub mod claude;
+pub mod tasks;
 mod events;
 
 pub use events::*;

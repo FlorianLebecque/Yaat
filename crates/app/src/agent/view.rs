@@ -21,9 +21,10 @@ use yaat_agent::{
     SlashCommand, TokenUsage,
     acp::{AcpConfig, AcpSession},
     claude::{
-        ClaudeConfig, ClaudeSession,
+        ClaudeConfig, ClaudeSession, ask,
         history::{self, Replay},
     },
+    tasks::{self, Task, TaskStatus},
 };
 use yaat_ui::{
     Theme,
@@ -36,9 +37,8 @@ use serde_json::Value;
 
 use crate::{
     agent::{
-        ask, graph,
+        graph,
         sounds::{self, Tune},
-        tasks::{self, Task, TaskStatus},
     },
     editor::{Editor, EditorEvent},
     render::markdown::{self, Markdown},

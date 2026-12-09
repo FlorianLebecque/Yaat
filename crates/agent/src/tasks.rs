@@ -1,8 +1,8 @@
-//! An agent session's tasks (subagents, background commands) as the agent
-//! tab tracks them from Claude Code's `task_*` events, and which of them the
-//! agent graph stacks into one "N done" card. No GPUI.
+//! An agent session's tasks (subagents, background commands) as an agent tab
+//! tracks them from the `task_*` events, and which of them the agent graph
+//! stacks into one "N done" card.
 
-use yaat_agent::{TaskFinished, TaskInfo, TaskProgress, TaskStarted};
+use crate::{TaskFinished, TaskInfo, TaskProgress, TaskStarted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TaskStatus {

@@ -1,6 +1,6 @@
-//! Claude's AskUserQuestion, GPUI-free: its questions, what the user picked,
-//! and the answers sent back. The agent tab draws it and owns the "Other" fields;
-//! their text is copied in here as it changes.
+//! Claude's AskUserQuestion: its questions, what the user picked, and the
+//! answers sent back. The app's agent tab draws it and owns the "Other"
+//! fields; their text is copied in here as it changes.
 
 use serde_json::Value;
 
