@@ -25,11 +25,11 @@ use yaat_ui::{
 use serde_json::Value;
 
 use crate::{
-    appearance,
+    shell::appearance,
     buffers::FileBuffer,
     editor::{Editor, EditorEvent},
-    registry::{Module, Registry, RunCommand},
-    settings,
+    shell::registry::{Module, Registry, RunCommand},
+    shell::settings,
     viewers::ViewerHost,
 };
 
@@ -283,7 +283,7 @@ impl SettingsView {
             Kind::Choice(options) => segmented(&t)
                 .text_size(px(fonts::SECONDARY))
                 .children(options.iter().map(|&o| {
-                    let name = if (ns, f.key) == ("appearance", "theme") { crate::themes::label(o) } else { label(o) };
+                    let name = if (ns, f.key) == ("appearance", "theme") { crate::shell::themes::label(o) } else { label(o) };
                     segment(&t, id(o), value.as_str() == Some(o), set.is_some(), name, write(Some(o.into())))
                 }))
                 .into_any_element(),

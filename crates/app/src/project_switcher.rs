@@ -31,7 +31,7 @@ use yaat_ui::{
 use crate::{
     editor::{Editor, EditorEvent},
     project_icons,
-    registry::{self, Module, Registry, RunCommand},
+    shell::registry::{self, Module, Registry, RunCommand},
 };
 
 /// Rows Page Up and Page Down move by.

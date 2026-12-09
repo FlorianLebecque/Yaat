@@ -29,7 +29,7 @@ use yaat_ui::{
 
 use crate::{
     editor::{EditorSettings, motion_scale},
-    registry::{self, Module, Registry},
+    shell::registry::{self, Module, Registry},
 };
 
 /// The GPUI key context of selectable text that has the focus.

@@ -15,7 +15,7 @@ use yaat_ui::{
 
 use crate::{
     git::{self, Git, Open},
-    layout::DiffOf,
+    shell::layout::DiffOf,
 };
 
 pub struct HistoryView {

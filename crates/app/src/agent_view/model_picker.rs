@@ -10,7 +10,7 @@ use yaat_agent::{ModelChoice, acp, claude};
 use yaat_ui::menu::{At, MenuEvent, MenuRow, MenuStack};
 
 use super::{AgentSettings, AgentView, Backend, EntryKind};
-use crate::registry;
+use crate::shell::registry;
 
 /// Each backend's models, loaded once per run (each takes about a second):
 /// `None` while loading, `Err` when the backend could not be asked.

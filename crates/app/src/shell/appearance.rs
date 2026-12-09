@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    registry::{self, Module, Registry},
-    settings, themes,
-    workspace::Workspace,
+    shell::registry::{self, Module, Registry},
+    shell::settings, shell::themes,
+    shell::workspace::Workspace,
 };
 
 const NAMESPACE: &str = "appearance";

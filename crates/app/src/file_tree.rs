@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     git::Tint,
-    registry::{self, Module, Registry},
+    shell::registry::{self, Module, Registry},
 };
 
 /// `"file_tree"` settings.
@@ -110,7 +110,7 @@ pub struct FileTreeView {
     naming: Option<NameField>,
     /// The folders read are watched for changes on disk; `watched` is the
     /// tree's generation they were last handed to the watch at.
-    watch: crate::watch::Watch,
+    watch: crate::shell::watch::Watch,
     watched: u64,
     unfold: Unfold,
 }
@@ -123,7 +123,7 @@ impl FileTreeView {
         tree.set_expanded(expanded.iter().map(PathBuf::as_path));
         // Files made, renamed or deleted outside Yaat (a terminal, an agent,
         // git) show as the system reports them.
-        let watch = crate::watch::watch(
+        let watch = crate::shell::watch::watch(
             cx,
             |this: &mut Self, _| this.tree.folders().map(Path::to_path_buf).collect(),
             |this, cx| {

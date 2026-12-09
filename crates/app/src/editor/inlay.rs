@@ -13,7 +13,7 @@ use gpui::{Context, SharedString, Window};
 use yaat_lsp::{Position, Range};
 
 use super::{Editor, EditorSettings, Inline, Mode, TextMotion};
-use crate::{lsp::Lsp, registry};
+use crate::{lsp::Lsp, shell::registry};
 
 /// How long the text rests before the server is asked again.
 const DELAY: Duration = Duration::from_millis(250);

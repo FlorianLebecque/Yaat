@@ -24,7 +24,7 @@ use crate::{
     buffers::FileBuffer,
     editor::{Editor, EditorEvent},
     git::{self, Git, Open, Repo, RevealBranches},
-    layout::{DiffOf, TabKind},
+    shell::layout::{DiffOf, TabKind},
 };
 
 /// Which list a file is in.

@@ -34,7 +34,7 @@ use yaat_ui::{
 };
 
 use crate::{
-    registry::{Module, Registry},
+    shell::registry::{Module, Registry},
     viewers::ViewerHost,
     zoom::{self, Camera, Link, Rig},
 };
@@ -160,7 +160,7 @@ pub struct C4View {
     stamp: Stamp,
     /// The folders a source could be in, watched for changes.
     folders: Vec<PathBuf>,
-    watch: Option<crate::watch::Watch>,
+    watch: Option<crate::shell::watch::Watch>,
     reloading: bool,
     /// Bumped by every reload: layouts of an older model are dropped.
     generation: u64,
@@ -305,7 +305,7 @@ impl C4View {
     /// Watches the folders sources live in; on a change there, reloads when
     /// a source changed, appeared or went away, whoever wrote it.
     fn watch(&mut self, cx: &mut Context<Self>) {
-        let watch = crate::watch::watch(cx, |this: &mut Self, _| this.folders.clone(), |this, cx| this.check(cx));
+        let watch = crate::shell::watch::watch(cx, |this: &mut Self, _| this.folders.clone(), |this, cx| this.check(cx));
         self.watch = Some(watch);
     }
 

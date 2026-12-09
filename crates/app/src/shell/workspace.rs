@@ -32,7 +32,7 @@ use yaat_ui::{
 use crate::{
     agent_sounds::Tune,
     agent_view::{AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
-    appearance::{self, ThemeChoice},
+    shell::appearance::{self, ThemeChoice},
     buffers::FileBuffer,
     editor::{ActiveEditor, Editor, EditorEvent},
     file_tree::{FileTreeEvent, FileTreeView},
@@ -41,10 +41,10 @@ use crate::{
     terminal_view::{TerminalView, TerminalViewEvent},
     references::{self, ReferencesEvent, ReferencesView},
     terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
-    layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
-    registry::{self, Module, Registry, RunCommand, StatusCx, StatusItem, StatusSide},
+    shell::layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
+    shell::registry::{self, Module, Registry, RunCommand, StatusCx, StatusItem, StatusSide},
     sessions_view::{OpenAgent, SessionsEvent, SessionsView},
-    settings, settings_view, text_select,
+    shell::settings, shell::settings_view, text_select,
     viewers::{self, ViewerHost},
 };
 use yaat_core::{
@@ -1727,9 +1727,9 @@ impl Workspace {
             TabKind::GitDiff { path, of } => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 match of {
-                    crate::layout::DiffOf::Unstaged => format!("{name} (changes)"),
-                    crate::layout::DiffOf::Staged => format!("{name} (staged)"),
-                    crate::layout::DiffOf::Commit(sha) => format!("{name} ({})", &sha[..sha.len().min(7)]),
+                    crate::shell::layout::DiffOf::Unstaged => format!("{name} (changes)"),
+                    crate::shell::layout::DiffOf::Staged => format!("{name} (staged)"),
+                    crate::shell::layout::DiffOf::Commit(sha) => format!("{name} ({})", &sha[..sha.len().min(7)]),
                 }
                 .into()
             }
@@ -3268,7 +3268,7 @@ fn load_layout(root: &Path) -> Layout {
     };
     let shared = shared_docks_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|json| serde_json::from_str::<crate::layout::SharedDocks>(&json).ok());
+        .and_then(|json| serde_json::from_str::<crate::shell::layout::SharedDocks>(&json).ok());
     if let Some(shared) = shared {
         layout.apply_shared_docks(&shared);
     }

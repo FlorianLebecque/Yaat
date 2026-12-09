@@ -1,9 +1,9 @@
+mod shell;
 mod agent_graph;
 mod agent_sounds;
 mod agent_tasks;
 mod agent_view;
 mod ask;
-mod appearance;
 mod buffers;
 mod c4_view;
 mod editor;
@@ -17,12 +17,8 @@ mod image_view;
 mod issues;
 mod scm_view;
 mod graph_paint;
-mod layout;
 mod lsp;
-mod registry;
 mod sessions_view;
-mod settings;
-mod settings_view;
 mod markdown;
 mod markdown_view;
 mod project_icons;
@@ -32,11 +28,8 @@ mod references;
 mod terminal_view;
 mod terminals_view;
 mod text_select;
-mod themes;
 mod mermaid;
 mod viewers;
-mod watch;
-mod workspace;
 mod zoom;
 
 use std::borrow::Cow;
@@ -44,14 +37,14 @@ use std::borrow::Cow;
 use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
 use agent_view::AgentModule;
-use appearance::AppearanceModule;
+use shell::appearance::AppearanceModule;
 use c4_view::C4Module;
 use markdown_view::MarkdownModule;
 use editor::EditorModule;
 use file_tree::FileTreeModule;
-use registry::Registry;
+use shell::registry::Registry;
 use terminal_view::TerminalModule;
-use workspace::{Workspace, WorkspaceModule};
+use shell::workspace::{Workspace, WorkspaceModule};
 
 /// The typefaces Yaat bundles for its themes (`assets/fonts/`, SIL OFL,
 /// static weights: GPUI picks a face by weight and applies no variation axes).
@@ -86,12 +79,12 @@ fn main() {
         }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &image_view::ImageModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git::GitModule, &issues::IssuesModule, &encoding::EncodingModule],
-            settings::user_path().as_deref(),
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &image_view::ImageModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &shell::settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git::GitModule, &issues::IssuesModule, &encoding::EncodingModule],
+            shell::settings::user_path().as_deref(),
             cx,
         );
 
-        cx.on_system_notification_response(workspace::on_notification_click);
+        cx.on_system_notification_response(shell::workspace::on_notification_click);
 
         let root = std::env::args()
             .nth(1)
@@ -107,8 +100,8 @@ fn main() {
                 // styles (Hyprland blurs any transparent window per
                 // `decoration:blur`; KDE honours the blur protocol; GNOME
                 // shows plain transparency), else opaque. A theme switch
-                // changes it (`appearance::step`).
-                window_background: appearance::startup_background(cx),
+                // changes it (`shell::appearance::step`).
+                window_background: shell::appearance::startup_background(cx),
                 // We draw our own title bar.
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("yaat".into()),

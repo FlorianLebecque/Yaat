@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     editor::{CARET_W, EditorSettings},
-    registry::{self, Module, Registry},
+    shell::registry::{self, Module, Registry},
 };
 
 /// Cell size until the font is measured on first paint.

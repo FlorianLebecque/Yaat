@@ -54,7 +54,7 @@ use crate::{
     git::Git,
     lsp::Lsp,
     markdown::{self as md_view, Markdown},
-    registry::{self, Module, Registry, StatusSide},
+    shell::registry::{self, Module, Registry, StatusSide},
     text_select::Selectable,
 };
 

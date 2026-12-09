@@ -15,7 +15,7 @@ use yaat_ui::{
 
 use crate::{
     git::{self, Git, Open},
-    layout::DiffOf,
+    shell::layout::DiffOf,
 };
 
 /// How many commits are read.

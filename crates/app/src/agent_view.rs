@@ -41,7 +41,7 @@ use crate::{
     ask,
     editor::{Editor, EditorEvent},
     markdown::{self, Markdown},
-    registry::{self, Module, Registry},
+    shell::registry::{self, Module, Registry},
     text_select::{Pieces, Selectable},
 };
 use yaat_core::text_select::Break;

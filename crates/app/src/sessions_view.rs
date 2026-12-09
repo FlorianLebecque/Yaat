@@ -17,7 +17,7 @@ use yaat_ui::{
     theme::{fonts, metrics, space},
 };
 
-use crate::{agent_view::Backend, git::Git, layout::TabId};
+use crate::{agent_view::Backend, git::Git, shell::layout::TabId};
 
 /// How often the open agents' folders are read again: an agent can move
 /// to a worktree in the middle of a turn.

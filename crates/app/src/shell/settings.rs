@@ -11,7 +11,7 @@ use std::{
 use gpui::{BorrowAppContext as _, Context};
 use yaat_core::settings::Source;
 
-use crate::{appearance, registry::Registry, themes, workspace::Workspace};
+use crate::{shell::appearance, shell::registry::Registry, shell::themes, shell::workspace::Workspace};
 
 /// `$XDG_CONFIG_HOME/yaat/settings.json`, else `~/.config/yaat/settings.json`.
 pub fn user_path() -> Option<PathBuf> {
@@ -94,7 +94,7 @@ pub fn watch(root: &Path, cx: &mut Context<Workspace>) {
         theme_file: (None, None),
         themes_dir: themes::dir().as_deref().and_then(modified),
     });
-    crate::watch::watch(cx, move |_, _| folders.clone(), move |this, cx| reload(&mut seen.borrow_mut(), this, cx));
+    crate::shell::watch::watch(cx, move |_, _| folders.clone(), move |this, cx| reload(&mut seen.borrow_mut(), this, cx));
 }
 
 /// Reloads what changed since `seen`.

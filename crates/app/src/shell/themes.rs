@@ -38,7 +38,7 @@ use yaat_ui::{
 };
 use serde_json::{Map, Value};
 
-use crate::settings;
+use crate::shell::settings;
 
 /// The themes in code, in the order `next_theme` offers them.
 pub const BUILT_IN: [&str; 2] = ["solid", "glass"];
@@ -55,7 +55,7 @@ pub struct Embedded {
 
 macro_rules! embedded {
     ($($name:literal => $label:literal),* $(,)?) => {
-        &[$(Embedded { name: $name, label: $label, text: include_str!(concat!("../themes/", $name, ".json")) }),*]
+        &[$(Embedded { name: $name, label: $label, text: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/themes/", $name, ".json")) }),*]
     };
 }
 

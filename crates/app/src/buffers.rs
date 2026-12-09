@@ -145,7 +145,7 @@ impl Backups {
     /// Where `root`'s are kept, in Yaat's state folder.
     pub fn path(root: &Path) -> Option<PathBuf> {
         let name = root.to_string_lossy().replace('/', "%");
-        Some(crate::workspace::state_dir()?.join("unsaved").join(format!("{name}.json")))
+        Some(crate::shell::workspace::state_dir()?.join("unsaved").join(format!("{name}.json")))
     }
 
     pub fn load(file: &Path) -> Self {

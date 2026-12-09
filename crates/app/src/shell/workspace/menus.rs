@@ -18,8 +18,8 @@ use yaat_ui::{
 };
 
 use super::{Origin, TITLEBAR_H, Workspace};
-use crate::layout::{PaneId, TabId};
-use crate::registry::{self, MenuEntry, Registry, ShownItem, Unavailable};
+use crate::shell::layout::{PaneId, TabId};
+use crate::shell::registry::{self, MenuEntry, Registry, ShownItem, Unavailable};
 
 /// What a context menu was opened on.
 #[derive(Clone, Debug, PartialEq)]

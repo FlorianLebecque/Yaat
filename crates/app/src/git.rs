@@ -17,9 +17,9 @@ use yaat_core::git::{self, BranchRef, Change, Stash, State, Status, Worktree};
 use yaat_ui::theme::space;
 
 use crate::{
-    layout::{DiffOf, TabKind},
-    registry::{self, Module, Registry, RunCommand, StatusSide},
-    watch::Watch,
+    shell::layout::{DiffOf, TabKind},
+    shell::registry::{self, Module, Registry, RunCommand, StatusSide},
+    shell::watch::Watch,
 };
 
 /// A repo whose branches the Source Control tab is to open, its field
@@ -281,7 +281,7 @@ impl Git {
                 again: false,
             };
             // The project folder too, for a repo made in it (`git init`).
-            let watch = crate::watch::watch(
+            let watch = crate::shell::watch::watch(
                 cx,
                 |git: &mut Self, _| {
                     std::iter::once(git.root.clone()).chain(git.repos.iter().flat_map(|r| r.folders.clone())).collect()

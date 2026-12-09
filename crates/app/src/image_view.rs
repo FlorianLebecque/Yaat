@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui::{Context, ObjectFit, StyledImage as _, Window, div, img, prelude::*, px};
 use yaat_ui::{Theme, theme::metrics};
 
-use crate::registry::{Module, Registry};
+use crate::shell::registry::{Module, Registry};
 
 pub struct ImageModule;
 

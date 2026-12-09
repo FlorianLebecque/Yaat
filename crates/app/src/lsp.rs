@@ -18,7 +18,7 @@ use yaat_ui::{
     theme::{metrics, space},
 };
 
-use crate::registry::{self, Module, Registry, StatusSide};
+use crate::shell::registry::{self, Module, Registry, StatusSide};
 
 /// `"lsp"` settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

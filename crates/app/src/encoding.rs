@@ -10,7 +10,7 @@ use yaat_core::{
 
 use crate::{
     editor,
-    registry::{Module, Registry, StatusSide},
+    shell::registry::{Module, Registry, StatusSide},
 };
 
 /// The encodings offered: id (a WHATWG label), title, with a BOM.

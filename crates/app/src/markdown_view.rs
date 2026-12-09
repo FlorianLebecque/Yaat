@@ -13,7 +13,7 @@ use yaat_ui::{
 use crate::{
     buffers::FileBuffer,
     markdown::{Markdown, render},
-    registry::{Module, Registry},
+    shell::registry::{Module, Registry},
     text_select::Selectable,
     viewers::ViewerHost,
 };

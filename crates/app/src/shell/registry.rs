@@ -21,7 +21,7 @@ use yaat_core::{
 
 use crate::{
     viewers::{Viewer, ViewerHost},
-    workspace::{Origin, Workspace},
+    shell::workspace::{Origin, Workspace},
 };
 
 /// The Open With submenu: the text editor, then every viewer for the file.
@@ -682,7 +682,7 @@ mod tests {
     #[test]
     fn the_workspace_menus_offer_what_applies() {
         let mut r = Registry::default();
-        crate::workspace::WorkspaceModule.register(&mut r);
+        crate::shell::workspace::WorkspaceModule.register(&mut r);
         assert_eq!(r.problems(), Vec::<String>::new(), "every condition and key parses");
 
         let titles = |keys: &when::Context, menu: &str| -> Vec<String> {

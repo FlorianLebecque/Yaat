@@ -8,7 +8,7 @@ use yaat_ui::{
     theme::{fonts, metrics, space},
 };
 
-use crate::layout::TabId;
+use crate::shell::layout::TabId;
 
 /// A terminal tab, as the workspace sees it.
 #[derive(Clone, PartialEq)]

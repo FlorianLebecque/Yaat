@@ -498,7 +498,7 @@ fn link_style(t: &Theme) -> HighlightStyle {
 pub fn open_link(link: &str, base: Option<&Path>, window: &mut Window, cx: &mut App) {
     match Target::parse(link) {
         Target::Url(url) => cx.open_url(&url),
-        Target::Issue(n) => git::open(Open::Beside(crate::layout::TabKind::Issue(n)), window, cx),
+        Target::Issue(n) => git::open(Open::Beside(crate::shell::layout::TabKind::Issue(n)), window, cx),
         Target::Path { path, line, column } => {
             let Some(root) = Git::global(cx).map(|g| g.read(cx).root().to_path_buf()) else { return };
             let files = || {
