@@ -48,9 +48,9 @@ use crate::{
     viewers::{self, ViewerHost},
 };
 use yaat_core::{
-    buffer::{Author, Buffer, Change},
+    text::buffer::{Author, Buffer, Change},
     settings::Source,
-    when,
+    settings::when,
 };
 
 mod menus;

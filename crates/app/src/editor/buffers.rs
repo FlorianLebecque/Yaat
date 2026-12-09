@@ -8,8 +8,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use yaat_core::{
-    buffer::{Author, Buffer, EditError, diff_changes},
-    text_file::{self, Format},
+    text::buffer::{Author, Buffer, EditError, diff_changes},
+    text::text_file::{self, Format},
 };
 
 /// `"files"` settings.

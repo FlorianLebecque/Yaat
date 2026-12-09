@@ -1,5 +1,5 @@
 //! The project's issues: the tracker serving its remote (registered
-//! forges, `yaat_core::forge`), issues fetched once and kept, the card
+//! forges, `yaat_core::vcs::forge`), issues fetched once and kept, the card
 //! shown over a `#51` link and the issue tab.
 
 use std::{
@@ -13,9 +13,9 @@ use gpui::{
     prelude::*, px,
 };
 use yaat_core::{
-    forge::{Comment, Forge, GitHub, GitLab, Gitea, Issue, Remote, State},
-    git::ago,
-    markdown::{self, Doc},
+    vcs::forge::{Comment, Forge, GitHub, GitLab, Gitea, Issue, Remote, State},
+    vcs::git::ago,
+    rendered::markdown::{self, Doc},
 };
 use yaat_ui::{
     Theme,

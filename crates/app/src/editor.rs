@@ -29,13 +29,13 @@ use gpui::{
     UTF16Selection, WeakEntity, Window, canvas, div, font, point, prelude::*, px, size,
 };
 use yaat_core::{
-    buffer::Author,
-    editing::{Delete, EditState, Motion, Selection},
-    fresh::Fresh,
-    git::{self as core_git, Mark},
-    review::Hunk,
-    text_file,
-    syntax::{self, Block, Kind, Language, LineSpans},
+    text::buffer::Author,
+    text::editing::{Delete, EditState, Motion, Selection},
+    text::fresh::Fresh,
+    vcs::git::{self as core_git, Mark},
+    text::review::Hunk,
+    text::text_file,
+    text::syntax::{self, Block, Kind, Language, LineSpans},
 };
 use yaat_ui::{
     Theme,
@@ -89,8 +89,8 @@ struct HoverCard {
     word: std::ops::Range<usize>,
     at: gpui::Point<Pixels>,
     /// Each problem's severity and readable message (Markdown, parsed).
-    problems: Vec<(Severity, String, yaat_core::markdown::Doc)>,
-    doc: Option<(String, yaat_core::markdown::Doc)>,
+    problems: Vec<(Severity, String, yaat_core::rendered::markdown::Doc)>,
+    doc: Option<(String, yaat_core::rendered::markdown::Doc)>,
     /// Its text, selectable to copy.
     select: Selectable,
     /// Where it was drawn last frame: the target of menu aim.
@@ -964,7 +964,7 @@ impl Editor {
         let old = self.base_text[h.head.clone()].to_string();
         self.peek = None;
         self.buffer.update(cx, |f, cx| {
-            if let Err(e) = f.buffer.edit(Author::User, [yaat_core::buffer::Change::new(h.current.clone(), old)]) {
+            if let Err(e) = f.buffer.edit(Author::User, [yaat_core::text::buffer::Change::new(h.current.clone(), old)]) {
                 eprintln!("yaat: revert failed: {e}");
             }
             cx.notify();
@@ -1115,7 +1115,7 @@ impl Editor {
 
     /// Runs a selection command that may add a caret, and brings what it
     /// returns into view.
-    fn add_carets(&mut self, add: impl FnOnce(&mut EditState, &yaat_core::buffer::Buffer) -> Option<usize>, cx: &mut Context<Self>) {
+    fn add_carets(&mut self, add: impl FnOnce(&mut EditState, &yaat_core::text::buffer::Buffer) -> Option<usize>, cx: &mut Context<Self>) {
         let at = add(&mut self.edit, &self.buffer.read(cx).buffer);
         self.open_folds_at_carets(cx);
         self.marked = None;
@@ -1189,7 +1189,7 @@ impl Editor {
                     Ok(edits) if !edits.is_empty() && e.buffer.read(cx).buffer.version() == version => {
                         let formatted = yaat_lsp::apply_edits(&text, &edits, client.encoding());
                         // The smallest change, so carets and review hunks stay put.
-                        let changes = yaat_core::buffer::diff_changes(&text, &formatted);
+                        let changes = yaat_core::text::buffer::diff_changes(&text, &formatted);
                         let buffer = e.buffer.clone();
                         buffer.update(cx, |f, cx| {
                             if let Err(err) = f.buffer.edit(Author::User, changes) {
@@ -1280,7 +1280,7 @@ impl Editor {
     fn edit_lines(
         &mut self,
         cx: &mut Context<Self>,
-        run: impl FnOnce(&mut EditState, &mut yaat_core::buffer::Buffer) -> Result<Option<yaat_core::buffer::TxId>, yaat_core::buffer::EditError>,
+        run: impl FnOnce(&mut EditState, &mut yaat_core::text::buffer::Buffer) -> Result<Option<yaat_core::text::buffer::TxId>, yaat_core::text::buffer::EditError>,
     ) {
         if self.mode == Mode::Field || self.unreadable(cx).is_some() {
             return;
@@ -1945,12 +1945,12 @@ impl Editor {
     /// word there when it answers.
     fn show_hover(&mut self, at: usize, p: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let word = self.word_at(at, cx);
-        let problems: Vec<(Severity, String, yaat_core::markdown::Doc)> = self
+        let problems: Vec<(Severity, String, yaat_core::rendered::markdown::Doc)> = self
             .problems(cx)
             .into_iter()
             .filter(|(r, ..)| r.start <= at && at <= r.end.max(r.start + 1))
             .map(|(_, s, m)| {
-                let doc = yaat_core::markdown::parse(&m);
+                let doc = yaat_core::rendered::markdown::parse(&m);
                 (s, m, doc)
             })
             .collect();
@@ -1980,7 +1980,7 @@ impl Editor {
             let Ok(Some(md)) = client.hover(&path, position).await else { return };
             this.update(cx, |e, cx| {
                 if let Some(h) = e.hover.as_mut().filter(|_| e.hover_gen == generation) {
-                    let doc = yaat_core::markdown::parse(&md);
+                    let doc = yaat_core::rendered::markdown::parse(&md);
                     h.doc = Some((md, doc));
                     cx.notify();
                 }
@@ -2389,7 +2389,7 @@ impl Editor {
         let Some(c) = self.conflicts.get(k).copied() else { return };
         self.buffer.update(cx, |f, cx| {
             let (range, kept) = core_git::resolve(&f.buffer.text(), &c, take);
-            if let Err(e) = f.buffer.edit(Author::User, [yaat_core::buffer::Change::new(range, kept)]) {
+            if let Err(e) = f.buffer.edit(Author::User, [yaat_core::text::buffer::Change::new(range, kept)]) {
                 eprintln!("yaat: cannot resolve the conflict: {e}");
             }
             cx.notify();
@@ -3185,7 +3185,7 @@ const MAX_SLIDE_LINES: usize = 40;
 
 impl Editor {
     /// Slides, fades and gaps for text inserted or deleted a moment ago.
-    fn text_motion(&self, b: &yaat_core::buffer::Buffer, now: Instant, text_in: Duration, text_out: Duration, window: &Window) -> TextMotion {
+    fn text_motion(&self, b: &yaat_core::text::buffer::Buffer, now: Instant, text_in: Duration, text_out: Duration, window: &Window) -> TextMotion {
         // Text moving aside is reflow: the `standard` curve, which keeps
         // easing to the end instead of jumping most of the way at once.
         let curve = motion::standard();

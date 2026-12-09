@@ -4,7 +4,7 @@
 
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 
-use crate::buffer::Change;
+use crate::text::buffer::Change;
 
 /// How a file's text is stored on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

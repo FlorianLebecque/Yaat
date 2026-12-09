@@ -11,7 +11,7 @@ use std::{
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, div, prelude::*, px};
 use serde::{Deserialize, Serialize};
-use yaat_core::syntax::Language;
+use yaat_core::text::syntax::Language;
 use yaat_lsp::{Client, Diagnostic, Encoding, ServerEvent, Severity, servers};
 use yaat_ui::{
     components::tip,

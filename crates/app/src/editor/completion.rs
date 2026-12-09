@@ -5,7 +5,7 @@
 //! caret leaving the word, a click or losing focus closes it too.
 
 use gpui::{Context, ElementId, Window, div, point, prelude::*, px};
-use yaat_core::buffer::{Author, Change};
+use yaat_core::text::buffer::{Author, Change};
 use yaat_lsp::CompletionItem;
 use yaat_ui::{
     components::{Surfaces, line, popover_row},
@@ -238,7 +238,7 @@ impl Editor {
         });
         let at = (start as isize + if imported { before } else { 0 }) as usize + text.len();
         let b = &self.buffer.read(cx).buffer;
-        self.edit.set_selections(b, vec![yaat_core::editing::Selection::caret(at)]);
+        self.edit.set_selections(b, vec![yaat_core::text::editing::Selection::caret(at)]);
         self.reveal_caret(cx);
         cx.notify();
     }

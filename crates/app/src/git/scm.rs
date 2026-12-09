@@ -9,7 +9,7 @@ use std::{
 };
 
 use gpui::{App, Context, Div, Entity, Hsla, ScrollEvent, SharedString, Stateful, Window, div, prelude::*, px};
-use yaat_core::git::{self as core_git, Change, FileStatus, StashOp, State};
+use yaat_core::vcs::git::{self as core_git, Change, FileStatus, StashOp, State};
 use yaat_ui::{
     Theme,
     components::{

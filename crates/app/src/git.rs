@@ -1,6 +1,6 @@
 //! The project's git repos (Stele: project/scroll/architecture/git-integration):
 //! the repo the project is in and those below it, each with its status, read
-//! with `yaat_core::git` off the UI thread and again whenever a file git
+//! with `yaat_core::vcs::git` off the UI thread and again whenever a file git
 //! knows or a git folder changes. A project switch replaces it. The status
 //! bar shows the branch from it.
 //!
@@ -22,7 +22,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use gpui::{App, AppContext, Context, Entity, Global, Window, div, prelude::*, px};
-use yaat_core::git::{self, BranchRef, Change, Stash, State, Status, Worktree};
+use yaat_core::vcs::git::{self, BranchRef, Change, Stash, State, Status, Worktree};
 use yaat_ui::theme::space;
 
 use crate::{
@@ -529,7 +529,7 @@ fn tints(root: &Path, status: &Status) -> HashMap<PathBuf, Tint> {
 
 #[test]
 fn files_and_the_folders_above_them_are_tinted() {
-    use yaat_core::git::FileStatus;
+    use yaat_core::vcs::git::FileStatus;
     let file = |path: &str, staged, unstaged| FileStatus { path: path.into(), staged, unstaged, from: None };
     let status = Status {
         files: vec![

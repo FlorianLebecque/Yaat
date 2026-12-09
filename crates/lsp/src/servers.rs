@@ -1,5 +1,5 @@
 //! Which language server runs for a language, by Yaat's language id
-//! (`yaat_core::syntax::Language::id`), and the id LSP knows it by.
+//! (`yaat_core::text::syntax::Language::id`), and the id LSP knows it by.
 
 /// A server to start: its command line, and the LSP `languageId` of the
 /// language it was picked for.

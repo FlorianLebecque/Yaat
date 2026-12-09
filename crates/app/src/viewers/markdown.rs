@@ -4,7 +4,7 @@
 
 use gpui::{App, Context, Entity, ScrollEvent, SharedString, Subscription, Window, div, prelude::*, px};
 use yaat_ui::components::ScrollArea;
-use yaat_core::markdown::{self, Doc};
+use yaat_core::rendered::markdown::{self, Doc};
 use yaat_ui::{
     Theme,
     theme::{fonts, metrics},

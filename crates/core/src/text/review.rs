@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use similar::{DiffOp, TextDiff};
 
-use crate::buffer::{Author, Buffer, Change, EditError, Transaction, TxId, line_starts};
+use crate::text::buffer::{Author, Buffer, Change, EditError, Transaction, TxId, line_starts};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Review {

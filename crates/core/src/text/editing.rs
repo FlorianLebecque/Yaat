@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use crate::buffer::{Author, Buffer, Change, EditError, TxId};
+use crate::text::buffer::{Author, Buffer, Change, EditError, TxId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {

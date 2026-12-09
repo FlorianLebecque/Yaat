@@ -45,8 +45,8 @@ use crate::{
     shell::registry::{self, Module, Registry},
     render::text_select::{Pieces, Selectable},
 };
-use yaat_core::text_select::Break;
-use yaat_core::markdown::{self as md, Doc};
+use yaat_core::rendered::text_select::Break;
+use yaat_core::rendered::markdown::{self as md, Doc};
 
 mod model_picker;
 

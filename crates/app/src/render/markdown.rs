@@ -14,10 +14,10 @@ use gpui::{
     InteractiveText, ObjectFit, SharedString, StyledImage as _, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, img, prelude::*, px,
 };
 use yaat_core::{
-    markdown::{Align, Block, Doc, Inline, Item},
-    refs::{self, Target},
-    syntax::{self, Language},
-    text_select::Break,
+    rendered::markdown::{Align, Block, Doc, Inline, Item},
+    rendered::refs::{self, Target},
+    text::syntax::{self, Language},
+    rendered::text_select::Break,
 };
 use yaat_ui::{
     Theme,
@@ -467,7 +467,7 @@ const IMAGE_MAX_H: f32 = 420.;
 /// A paragraph that is images only (and the spaces between them), each one
 /// `local_image` draws; else it is text, the images' alt text links.
 fn only_images(text: &Inline, base: Option<&Path>) -> bool {
-    let drawn = |r: &yaat_core::markdown::Run| r.image && r.link.as_deref().and_then(|l| local_image(l, base)).is_some();
+    let drawn = |r: &yaat_core::rendered::markdown::Run| r.image && r.link.as_deref().and_then(|l| local_image(l, base)).is_some();
     text.runs.iter().any(|r| r.image) && text.runs.iter().all(|r| drawn(r) || text.text[r.range.clone()].trim().is_empty())
 }
 
@@ -502,7 +502,7 @@ pub fn open_link(link: &str, base: Option<&Path>, window: &mut Window, cx: &mut 
         Target::Path { path, line, column } => {
             let Some(root) = Git::global(cx).map(|g| g.read(cx).root().to_path_buf()) else { return };
             let files = || {
-                let out = yaat_core::git::run(&root, &["ls-files", "--cached", "--others", "--exclude-standard"]);
+                let out = yaat_core::vcs::git::run(&root, &["ls-files", "--cached", "--others", "--exclude-standard"]);
                 out.map(|o| String::from_utf8_lossy(&o).lines().map(str::to_string).collect()).unwrap_or_default()
             };
             match refs::resolve(&path, base.unwrap_or(&root), &root, files) {

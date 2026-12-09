@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, fmt, ops::Range};
 
 use ropey::Rope;
 
-use crate::review::Review;
+use crate::text::review::Review;
 
 /// Who made a change.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -337,7 +337,7 @@ impl Buffer {
         // Typing changes the length, so the hash runs only when it could match.
         self.dirty = self.len() != self.saved.0 || hash_text(&self.rope) != self.saved.1;
         let tx = Transaction { id, author: author.clone(), reverts, reverted_by: None, group, changes: applied };
-        crate::review::on_transaction(self, &before, &tx);
+        crate::text::review::on_transaction(self, &before, &tx);
         self.history.push(tx);
         id
     }

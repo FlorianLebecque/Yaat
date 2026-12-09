@@ -4,8 +4,8 @@
 
 use gpui::{App, IntoElement, ParentElement, div};
 use yaat_core::{
-    buffer::Author,
-    text_file::{self, Format, LineEnding},
+    text::buffer::Author,
+    text::text_file::{self, Format, LineEnding},
 };
 
 use crate::{

@@ -17,6 +17,8 @@
 //! value of the wrong type is skipped (that layer's namespace falls back to
 //! the layers under it) and reported by [`SettingsStore::problems`].
 
+pub mod when;
+
 use std::collections::BTreeMap;
 
 use serde::{Serialize, de::DeserializeOwned};

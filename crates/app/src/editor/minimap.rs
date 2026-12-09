@@ -12,7 +12,7 @@ use gpui::{
 };
 use yaat_ui::Theme;
 
-use yaat_core::git::Mark;
+use yaat_core::vcs::git::Mark;
 use yaat_lsp::Severity;
 
 use super::{Editor, LineProblems, Mode, Row, highlight_style, severity_color};

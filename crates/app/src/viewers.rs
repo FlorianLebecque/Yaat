@@ -122,6 +122,6 @@ mod tests {
             v.condition(),
             "resource.path && !resource.is_dir && (resource.ext == 'png' || resource.ext == 'jpg')"
         );
-        assert!(yaat_core::when::When::parse(&v.condition()).is_ok());
+        assert!(yaat_core::settings::when::When::parse(&v.condition()).is_ok());
     }
 }

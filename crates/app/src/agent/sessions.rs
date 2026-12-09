@@ -179,7 +179,7 @@ const WORKTREE_MAX_W: f32 = 140.;
 /// `.claude/worktrees/<name>`), a tooltip with its branch and folder, and
 /// whether it is gone (no longer among `trees`, yet under the project's
 /// `.claude/worktrees`).
-fn worktree_of(cwd: &Path, root: &Path, trees: &[yaat_core::git::Worktree]) -> Option<(String, String, bool)> {
+fn worktree_of(cwd: &Path, root: &Path, trees: &[yaat_core::vcs::git::Worktree]) -> Option<(String, String, bool)> {
     let tree = trees.iter().filter(|w| cwd.starts_with(&w.path)).max_by_key(|w| w.path.components().count());
     match tree {
         // The project's own checkout, or a folder in it, unless that is a
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn worktree_names_only_other_checkouts() {
         let root = Path::new("/p");
-        let tree = |path: &str, branch: &str, main: bool| yaat_core::git::Worktree {
+        let tree = |path: &str, branch: &str, main: bool| yaat_core::vcs::git::Worktree {
             path: path.into(),
             branch: Some(branch.into()),
             main,

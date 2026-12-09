@@ -261,7 +261,7 @@ pub struct Hunk {
 
 /// What changed from `head` to `current`, by lines, as agent review sees it.
 pub fn hunks(head: &str, current: &str) -> Vec<Hunk> {
-    crate::review::regions(head, current, false)
+    crate::text::review::regions(head, current, false)
         .into_iter()
         .map(|(head, current, head_lines, current_lines)| Hunk { head, current, head_lines, current_lines })
         .collect()

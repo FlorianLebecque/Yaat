@@ -6,7 +6,7 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use gpui::{Context, Hsla, ScrollEvent, SharedString, Window, div, prelude::*, px};
-use yaat_core::git::{self as core_git, Change, GraphCommit, GraphRow};
+use yaat_core::vcs::git::{self as core_git, Change, GraphCommit, GraphRow};
 use yaat_ui::{
     Theme,
     components::{ScrollArea, line},

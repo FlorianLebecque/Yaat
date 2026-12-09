@@ -43,14 +43,14 @@ impl Remote {
 
     /// The remote `origin` of the repo at `repo`, else its first one.
     pub fn of_repo(repo: &Path) -> Option<Remote> {
-        let remotes = crate::git::run(repo, &["remote"]).ok()?;
+        let remotes = crate::vcs::git::run(repo, &["remote"]).ok()?;
         let remotes = String::from_utf8_lossy(&remotes).into_owned();
         let name = remotes
             .lines()
             .find(|r| *r == "origin")
             .or(remotes.lines().next())?;
         Remote::parse(&String::from_utf8_lossy(
-            &crate::git::run(repo, &["remote", "get-url", name]).ok()?,
+            &crate::vcs::git::run(repo, &["remote", "get-url", name]).ok()?,
         ))
     }
 }

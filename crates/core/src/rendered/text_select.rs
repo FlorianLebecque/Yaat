@@ -11,7 +11,7 @@
 
 use std::ops::Range;
 
-use crate::editing::{Class, class};
+use crate::text::editing::{Class, class};
 
 /// A piece of text, ordered first by `group` (a message, a document), then
 /// by `index` within it.

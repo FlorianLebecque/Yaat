@@ -207,8 +207,8 @@ mod tests {
     fn resolves_by_the_end_of_a_path() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(
-            resolve("src/refs.rs", root, root, Vec::new),
-            Some(root.join("src/refs.rs"))
+            resolve("src/rendered/refs.rs", root, root, Vec::new),
+            Some(root.join("src/rendered/refs.rs"))
         );
         let files = || {
             vec![

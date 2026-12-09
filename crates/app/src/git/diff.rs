@@ -9,7 +9,7 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use gpui::{App, Context, Div, Entity, Hsla, ScrollEvent, SharedString, Subscription, Window, div, prelude::*, px};
-use yaat_core::git::{self as core_git, DiffRow, SplitRow};
+use yaat_core::vcs::git::{self as core_git, DiffRow, SplitRow};
 use yaat_ui::{
     Theme,
     components::{ButtonKind, ButtonSize, ScrollArea, button_base},
@@ -172,7 +172,7 @@ impl DiffView {
             if f.buffer.text() != self.new_text {
                 return; // Changed since the diff was read: it reads again.
             }
-            if let Err(e) = f.buffer.edit(yaat_core::buffer::Author::User, [yaat_core::buffer::Change::new(range, old)])
+            if let Err(e) = f.buffer.edit(yaat_core::text::buffer::Author::User, [yaat_core::text::buffer::Change::new(range, old)])
             {
                 return eprintln!("yaat: cannot discard: {e}");
             }

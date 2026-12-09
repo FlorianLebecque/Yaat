@@ -11,7 +11,7 @@ use gpui::{
     App, Bounds, Context, ElementId, Entity, IntoElement, MouseButton, Pixels, Subscription, Window, canvas, div,
     point, prelude::*, px,
 };
-use yaat_core::when;
+use yaat_core::settings::when;
 use yaat_ui::{
     menu::{At, MenuEvent, MenuKey, MenuRow, MenuStack},
     theme::{fonts, space},

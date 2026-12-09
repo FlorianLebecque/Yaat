@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::buffer::Buffer;
+use crate::text::buffer::Buffer;
 
 /// More inserted text than this at once (a file loaded, a big paste) shows
 /// at once: fading a screenful reads as a flicker, not as typing.
@@ -87,7 +87,7 @@ impl Fresh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buffer::{Author, Change};
+    use crate::text::buffer::{Author, Change};
 
     const LIFE: Duration = Duration::from_millis(150);
 

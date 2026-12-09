@@ -14,9 +14,9 @@ use std::{
 
 use gpui::{Action, AnyView, App, Context, Global, KeyBinding, KeyBindingContextPredicate, SharedString, Window};
 use yaat_core::{
-    forge::Forge,
+    vcs::forge::Forge,
     settings::{Settings, SettingsStore, Source},
-    when::{self, When},
+    settings::when::{self, When},
 };
 
 use crate::{
@@ -198,7 +198,7 @@ impl CommandBuilder<'_> {
         self.registry.commands.get_mut(&self.id).unwrap()
     }
 
-    /// Available only when the condition holds (see `yaat_core::when`).
+    /// Available only when the condition holds (see `yaat_core::settings::when`).
     pub fn when(mut self, condition: &str) -> Self {
         match When::parse(condition) {
             Ok(w) => self.command().when = Some(w),
@@ -378,7 +378,7 @@ impl Registry {
         &self.viewers
     }
 
-    /// Registers an issue tracker (`yaat_core::forge`): a project's issues
+    /// Registers an issue tracker (`yaat_core::vcs::forge`): a project's issues
     /// come from the first one that serves its remote's host.
     pub fn forge(&mut self, forge: impl Forge + 'static) {
         self.forges.push(Arc::new(forge));

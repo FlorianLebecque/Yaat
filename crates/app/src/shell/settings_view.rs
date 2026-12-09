@@ -13,7 +13,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use yaat_core::{
-    buffer::Author,
+    text::buffer::Author,
     settings::{Field, Kind, Source, remove_value, set_value},
 };
 use yaat_ui::{

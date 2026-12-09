@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, Context, ElementId, Entity, EventEmitter, Hsla, ScrollEvent, Subscription, TouchPhase, Window, div,
     prelude::*, px,
 };
-use yaat_core::{project::ListOptions, tree::FileTree};
+use yaat_core::tree::{FileTree, ListOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::{

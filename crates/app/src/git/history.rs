@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use gpui::{Context, ScrollEvent, SharedString, Window, div, prelude::*, px};
-use yaat_core::git::{self as core_git, Commit};
+use yaat_core::vcs::git::{self as core_git, Commit};
 use yaat_ui::{
     Theme,
     components::{ScrollArea, line},
