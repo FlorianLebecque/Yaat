@@ -49,6 +49,29 @@ fn agent_tools(r: &mut Registry) {
         },
     );
     r.agent_tool(
+        "open_file",
+        "Open a file for the user in a tab beside yours, in Yaat's viewer for it: a .md file as its preview (its Mermaid \
+         diagrams drawn), a .c4 file as its diagram, an image as the image, else the text editor. With a line, the text \
+         editor at that line.",
+        json!({
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "path": { "type": "string", "description": "Absolute, or relative to the project root." },
+                "line": { "type": "integer", "description": "1-based; opens the text editor there." }
+            }
+        }),
+        |call, w, _, cx| {
+            let path = call.path("path")?;
+            if !path.is_file() {
+                return Err(format!("{} is not a file", path.display()));
+            }
+            let line = call.args["line"].as_u64().map(|l| l as u32);
+            w.open_file_beside(&path, line, None, cx);
+            Ok(format!("Opened {} for the user.", path.display()))
+        },
+    );
+    r.agent_tool(
         "run_command",
         "Run a Yaat editor command by id (from `commands`), as if the user ran it.",
         json!({
