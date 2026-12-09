@@ -338,6 +338,15 @@ impl Unfold {
         }
     }
 
+    /// How far the rows inside `folder` have come in (0 just shown, 1 at
+    /// rest), for lists whose rows are not paths of their own.
+    pub fn enter_in(&self, folder: &std::path::Path) -> f32 {
+        match self.progress(folder, false) {
+            Some((true, p)) => p,
+            _ => 1.,
+        }
+    }
+
     /// Something is moving: the view asks for another frame.
     pub fn running(&self) -> bool {
         self.last.as_ref().is_some_and(|(_, open, since)| since.elapsed() < if *open { OPEN } else { CLOSE })

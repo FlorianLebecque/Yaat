@@ -2,17 +2,14 @@
 //! grouped by file, errors first. A row opens its place; a file's header
 //! folds its rows away. It follows the servers as they report.
 
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use gpui::{Context, ElementId, EventEmitter, ScrollEvent, Subscription, Window, div, prelude::*, px};
 use yaat_lsp::{Diagnostic, Encoding, Position, Severity};
 use yaat_ui::{
     Theme,
-    components::ScrollArea,
-    theme::{fonts, metrics, space},
+    components::{FileGroups, ScrollArea, line, list_summary},
+    theme::{fonts, metrics},
 };
 
 use crate::{editor::severity_color, lang::lsp::Lsp};
@@ -60,7 +57,7 @@ pub enum ProblemsEvent {
 
 pub struct ProblemsView {
     root: PathBuf,
-    folded: HashSet<PathBuf>,
+    groups: FileGroups,
     scroll: ScrollArea,
     _observe: Option<Subscription>,
 }
@@ -70,13 +67,11 @@ impl EventEmitter<ProblemsEvent> for ProblemsView {}
 impl ProblemsView {
     pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
         let observe = Lsp::global(cx).map(|lsp| cx.observe(&lsp, |_, _, cx| cx.notify()));
-        Self { root, folded: HashSet::new(), scroll: ScrollArea::new(theme.style.row_h), _observe: observe }
+        Self { root, groups: FileGroups::default(), scroll: ScrollArea::new(theme.style.row_h), _observe: observe }
     }
 
     fn toggle(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !self.folded.remove(&path) {
-            self.folded.insert(path);
-        }
+        self.groups.toggle(&path, cx);
         cx.notify();
     }
 }
@@ -104,54 +99,19 @@ impl Render for ProblemsView {
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        let header = div()
-            .h(px(t.style.row_h))
-            .px(px(metrics::GAP))
-            .flex()
-            .items_center()
-            .text_size(px(fonts::BODY - 1.))
-            .text_color(t.text_faint)
-            .child(div().min_w_0().truncate().child(summary));
-        let row = |id: ElementId| {
-            div()
-                .id(id)
-                .h(px(t.style.row_h))
-                .mx(px(t.style.row_inset))
-                .px(px(metrics::GAP - t.style.row_inset))
-                .rounded(px(t.style.row_radius))
-                .flex()
-                .items_center()
-                .gap(px(space::S8))
-                .cursor_pointer()
-                .hover(|d| d.bg(t.card_hover))
-        };
+        let header = list_summary(&t).child(line(summary));
         let mut rows = Vec::new();
         let mut ix = 0u64;
         for file in &files {
-            let folded = self.folded.contains(&file.path);
-            let (dir, name) = match file.shown.rsplit_once('/') {
-                Some((dir, name)) => (dir.to_string(), name.to_string()),
-                None => (String::new(), file.shown.clone()),
-            };
             let path = file.path.clone();
             rows.push(
-                row(ElementId::NamedInteger("problem-file".into(), ix))
-                    .child(
-                        div()
-                            .w(px(space::S10))
-                            .flex_none()
-                            .text_size(px(fonts::MICRO))
-                            .text_color(t.text_faint)
-                            .child(if folded { "▸" } else { "▾" }),
-                    )
-                    .child(div().flex_none().text_color(t.text).child(name))
-                    .child(div().flex_1().min_w_0().truncate().text_color(t.text_faint).child(dir))
-                    .child(div().flex_none().text_color(t.text_faint).child(file.problems.len().to_string()))
+                self.groups
+                    .header(&t, ElementId::NamedInteger("problem-file".into(), ix), &file.path, &file.shown, file.problems.len())
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(path.clone(), cx)))
                     .into_any_element(),
             );
             ix += 1;
-            if folded {
+            if !self.groups.is_open(&file.path) {
                 continue;
             }
             for d in &file.problems {
@@ -159,10 +119,10 @@ impl Render for ProblemsView {
                 // The first line: the rest is in the hover card.
                 let message = d.message.lines().next().unwrap_or_default().to_string();
                 rows.push(
-                    row(ElementId::NamedInteger("problem".into(), ix))
-                        .pl(px(metrics::GAP - t.style.row_inset + space::S10 + space::S8))
+                    self.groups
+                        .row(&t, ElementId::NamedInteger("problem".into(), ix), &file.path)
                         .child(div().flex_none().size(px(metrics::DOT)).rounded_full().bg(severity_color(&t, d.severity)))
-                        .child(div().flex_1().min_w_0().truncate().text_color(t.text_muted).child(message))
+                        .child(line(message).flex_1().text_color(t.text_muted))
                         .children(by(d).map(|s| div().flex_none().text_color(t.text_faint).child(s)))
                         .child(
                             div()
@@ -177,6 +137,9 @@ impl Render for ProblemsView {
                 );
                 ix += 1;
             }
+        }
+        if self.groups.running() {
+            window.request_animation_frame();
         }
         self.scroll
             .render("problems", window, div().py(px(t.style.row_inset)).flex().flex_col().child(header).children(rows))

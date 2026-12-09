@@ -1,10 +1,16 @@
 //! Shared building blocks.
 
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Instant,
+};
 
 use gpui::{AnimationExt as _, App, Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
 
-use crate::{Shadow, Theme, scroll::SmoothScroll, scrollbar::ScrollBar, theme::{metrics, space}};
+use crate::{Shadow, Theme, motion::Unfold, scroll::SmoothScroll, scrollbar::ScrollBar, theme::{fonts, metrics, space}};
 
 /// Text in a row that stays on one line: it gives way to its neighbours and
 /// ends in "…" when there is no room. Text put straight into a flex row
@@ -722,4 +728,76 @@ pub fn disclosure(theme: &Theme, width: f32, turn: f32) -> Div {
 /// above. `p` is [`crate::motion::Unfold::enter`].
 pub fn entering<E: Styled>(row: E, p: f32) -> E {
     row.opacity(p).relative().top(px(-space::S4 * (1. - p)))
+}
+
+/// A grouped list's first line (Problems, References): what it holds, in
+/// the faint face; content added to it follows in a row.
+pub fn list_summary(theme: &Theme) -> Div {
+    div()
+        .h(px(theme.style.row_h))
+        .px(px(metrics::GAP))
+        .flex()
+        .items_center()
+        .gap(px(space::S8))
+        .text_size(px(fonts::BODY - 1.))
+        .text_color(theme.text_faint)
+}
+
+/// The chevron's column in a file group's header, and the gap after it.
+const GROUP_CHEVRON: f32 = space::S10;
+
+/// A list grouped by file under headers that fold (Problems, References):
+/// which files are folded, and the motion of the last fold. A header's
+/// chevron turns and the rows it shows settle in, as trees unfold.
+#[derive(Default)]
+pub struct FileGroups {
+    folded: HashSet<PathBuf>,
+    unfold: Unfold,
+}
+
+impl FileGroups {
+    /// Folds or unfolds `path`'s group.
+    pub fn toggle(&mut self, path: &Path, cx: &App) {
+        let open = self.folded.remove(path);
+        if !open {
+            self.folded.insert(path.to_path_buf());
+        }
+        if !cx.reduce_motion() {
+            self.unfold.toggled(path, open);
+        }
+    }
+
+    pub fn is_open(&self, path: &Path) -> bool {
+        !self.folded.contains(path)
+    }
+
+    /// Every group open again (a new search's results).
+    pub fn clear(&mut self) {
+        self.folded.clear();
+    }
+
+    /// A fold is moving: the view asks for another frame.
+    pub fn running(&self) -> bool {
+        self.unfold.running()
+    }
+
+    /// `path`'s header: its chevron, file name, folder (`shown` is the path
+    /// as the list shows it) and `count`. Clicking it is the view's: call
+    /// [`Self::toggle`].
+    pub fn header(&self, theme: &Theme, id: impl Into<ElementId>, path: &Path, shown: &str, count: usize) -> Stateful<Div> {
+        let t = theme;
+        let (dir, name) = shown.rsplit_once('/').unwrap_or(("", shown));
+        list_row(t, id, 0., false)
+            .gap(px(space::S8))
+            .child(disclosure(t, GROUP_CHEVRON, self.unfold.turn(path, self.is_open(path))))
+            .child(div().flex_none().text_color(t.text).child(name.to_string()))
+            .child(line(dir.to_string()).flex_1().text_color(t.text_faint))
+            .child(div().flex_none().text_color(t.text_faint).child(count.to_string()))
+    }
+
+    /// A row of `path`'s open group, its content in line with the header's
+    /// file name, settling in as the group opens.
+    pub fn row(&self, theme: &Theme, id: impl Into<ElementId>, path: &Path) -> Stateful<Div> {
+        entering(list_row(theme, id, GROUP_CHEVRON + space::S8, false).gap(px(space::S8)), self.unfold.enter_in(path))
+    }
 }
