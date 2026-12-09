@@ -1,6 +1,7 @@
 //! The workspace's commands and their keys (docks, tabs, agents, settings,
 //! quitting), and where they sit in the menus.
 
+use serde_json::json;
 use yaat_core::settings::Source;
 
 use std::rc::Rc;
@@ -9,7 +10,8 @@ use super::menus;
 use crate::{
     shell::{
         layout::{DockSide, Edge, Target},
-        registry::{self, Module, Registry, TabKindDef},
+        registry::{self, Module, Registry, RunError, TabKindDef},
+        workspace::Origin,
         tab::Item,
     },
     viewers::ViewerHost,
@@ -21,6 +23,49 @@ pub const VIEWER: &str = "viewer";
 
 /// The workspace's own commands: docks, tabs, agents, settings, quitting.
 pub struct WorkspaceModule;
+
+/// What every agent is told about Yaat, and the tools that run its commands.
+fn agent_tools(r: &mut Registry) {
+    r.mcp().instruct(
+        "You run inside Yaat, the editor the user works in, and its `yaat` tools act on it: what they open shows in the \
+         user's window, next to your tab. `commands` lists the editor commands you may run, `run_command` runs one.",
+    );
+    r.agent_tool(
+        "commands",
+        "List the Yaat editor commands you may run: id, title, and whether it can run right now.",
+        json!({ "type": "object", "properties": {} }),
+        |_, w, _, cx| {
+            let keys = w.context_keys(cx);
+            let registry = cx.global::<Registry>();
+            let lines: Vec<String> = registry
+                .commands()
+                .filter(|c| c.agent_callable)
+                .map(|c| {
+                    let now = if registry.check(&c.id, Origin::Agent, &keys).is_ok() { "" } else { " (not available now)" };
+                    format!("{}: {}{now}", c.id, c.title)
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        },
+    );
+    r.agent_tool(
+        "run_command",
+        "Run a Yaat editor command by id (from `commands`), as if the user ran it.",
+        json!({
+            "type": "object",
+            "required": ["id"],
+            "properties": { "id": { "type": "string", "description": "The command's id, e.g. workspace.toggle_left_dock." } }
+        }),
+        |call, w, window, cx| {
+            let id = call.str("id")?;
+            registry::run(id, Origin::Agent, w, window, cx).map(|()| format!("Ran {id}.")).map_err(|e| match e {
+                RunError::Unknown => format!("Yaat has no command {id}; `commands` lists them"),
+                RunError::Unavailable => format!("{id} cannot run right now"),
+                RunError::NotForAgents => format!("{id} is not for agents; `commands` lists those that are"),
+            })
+        },
+    );
+}
 
 impl Module for WorkspaceModule {
     fn register(&self, r: &mut Registry) {
@@ -48,6 +93,7 @@ impl Module for WorkspaceModule {
                 Some(Item::any(build(host, cx)))
             }),
         });
+        agent_tools(r);
         r.command("workspace.toggle_left_dock", "Toggle Left Dock", |w, _, cx| w.toggle_dock(DockSide::Left, cx))
             .key("ctrl-b")
             .agent_callable();

@@ -48,7 +48,6 @@ pub type Handler = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace
 pub struct Command {
     pub id: SharedString,
     /// What the command palette and menus show.
-    #[allow(dead_code)] // The palette (and #28's menus) read it next.
     pub title: SharedString,
     pub when: Option<When>,
     /// Agents may run it (through Yaat's MCP server). Off unless a module
@@ -569,21 +568,18 @@ impl Registry {
     }
 
     /// Every command, by id: for the command palette and agents.
-    #[allow(dead_code)] // The palette and the MCP listing read it next.
     pub fn commands(&self) -> impl Iterator<Item = &Command> {
         self.commands.values()
     }
 
     /// Agent tools that need no app (a GPUI-free crate's `register`), and
     /// the paragraphs of `instructions` agents get.
-    #[allow(dead_code)] // crates/c4's tools register here next (Gitea #56).
     pub fn mcp(&mut self) -> &mut yaat_mcp::Tools {
         Arc::get_mut(&mut self.mcp).expect("agent tools are registered at start")
     }
 
     /// Registers an agent tool that runs in the app, on the workspace of the
     /// agent that called it.
-    #[allow(dead_code)] // `commands`, `run_command` and `c4_open` use it next (Gitea #56).
     pub fn agent_tool(
         &mut self,
         name: &str,
