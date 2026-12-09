@@ -6810,6 +6810,7 @@ dependencies = [
  "yaat-core",
  "yaat-graph",
  "yaat-lsp",
+ "yaat-mcp",
  "yaat-mermaid",
  "yaat-terminal",
  "yaat-ui",

@@ -1,6 +1,7 @@
 //! The registry modules plug into: commands (with keybindings and `when`
-//! conditions), typed settings, viewers, tab kinds and status items
-//! (Stele: project/yaat/architecture/registries-commands-menus-settings).
+//! conditions), typed settings, viewers, tab kinds, status items and the
+//! tools agents may call (Stele: project/yaat/architecture/registries-commands-menus-settings,
+//! project/yaat/architecture/agent-tools-over-mcp).
 //! A later WASM plugin API wraps these same calls.
 
 use std::{
@@ -12,7 +13,8 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{Action, AnyView, App, Context, Global, KeyBinding, KeyBindingContextPredicate, SharedString, Window};
+use gpui::{Action, AnyView, App, Context, EntityId, Global, KeyBinding, KeyBindingContextPredicate, SharedString, Window};
+use serde_json::Value;
 use yaat_core::{
     vcs::forge::Forge,
     settings::{Settings, SettingsStore, Source},
@@ -189,9 +191,39 @@ pub struct TabKindDef {
     pub build: TabBuild,
 }
 
+/// An agent tool that runs in the app, on the workspace of the agent that
+/// called it: its text, or an error the agent reads.
+pub type AgentToolHandler =
+    Rc<dyn Fn(&yaat_mcp::Call, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Result<String, String>>;
+
+/// A call to an app tool, on its way from an agent session's thread to the
+/// main thread.
+struct AppCall {
+    tool: String,
+    call: yaat_mcp::Call,
+    reply: yaat_mcp::Reply,
+}
+
+struct AppCalls {
+    tx: async_channel::Sender<AppCall>,
+    rx: async_channel::Receiver<AppCall>,
+}
+
+impl Default for AppCalls {
+    fn default() -> Self {
+        let (tx, rx) = async_channel::unbounded();
+        Self { tx, rx }
+    }
+}
+
 #[derive(Default)]
 pub struct Registry {
     commands: BTreeMap<SharedString, Command>,
+    /// Every tool agents may call, handed to each session; shared once
+    /// registering is over.
+    mcp: Arc<yaat_mcp::Tools>,
+    agent_tools: BTreeMap<String, AgentToolHandler>,
+    app_calls: AppCalls,
     menu_items: Vec<MenuItem>,
     menu_bar: Vec<MenuBarEntry>,
     viewers: Vec<Viewer>,
@@ -542,6 +574,38 @@ impl Registry {
         self.commands.values()
     }
 
+    /// Agent tools that need no app (a GPUI-free crate's `register`), and
+    /// the paragraphs of `instructions` agents get.
+    #[allow(dead_code)] // crates/c4's tools register here next (Gitea #56).
+    pub fn mcp(&mut self) -> &mut yaat_mcp::Tools {
+        Arc::get_mut(&mut self.mcp).expect("agent tools are registered at start")
+    }
+
+    /// Registers an agent tool that runs in the app, on the workspace of the
+    /// agent that called it.
+    #[allow(dead_code)] // `commands`, `run_command` and `c4_open` use it next (Gitea #56).
+    pub fn agent_tool(
+        &mut self,
+        name: &str,
+        description: &str,
+        schema: Value,
+        handler: impl Fn(&yaat_mcp::Call, &mut Workspace, &mut Window, &mut Context<Workspace>) -> Result<String, String>
+        + 'static,
+    ) {
+        self.agent_tools.insert(name.to_string(), Rc::new(handler));
+        let (calls, tool) = (self.app_calls.tx.clone(), name.to_string());
+        self.mcp().add(name, description, schema, move |call, reply| {
+            if let Err(e) = calls.try_send(AppCall { tool: tool.clone(), call, reply }) {
+                e.into_inner().reply.error("Yaat is closing");
+            }
+        });
+    }
+
+    /// Every agent tool, for a new session.
+    pub fn agent_tools(&self) -> Arc<yaat_mcp::Tools> {
+        self.mcp.clone()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Command> {
         self.commands.get(id)
     }
@@ -606,7 +670,14 @@ impl Registry {
             eprintln!("scroll: {problem}");
         }
         cx.bind_keys(bindings);
+        let calls = registry.app_calls.rx.clone();
         cx.set_global(registry);
+        cx.spawn(async move |cx| {
+            while let Ok(call) = calls.recv().await {
+                cx.update(|cx| answer(call, cx));
+            }
+        })
+        .detach();
     }
 }
 
@@ -624,6 +695,32 @@ pub fn settings<T: Settings + Clone>(cx: &App, language: Option<&str>) -> T {
     let value: T = registry.settings.get(language);
     registry.cache.borrow_mut().insert(key, (registry.settings_generation, Rc::new(value.clone())));
     value
+}
+
+/// The token naming an agent view's session to Yaat's tools.
+pub fn session_token(view: EntityId) -> String {
+    format!("agent-{}", view.as_u64())
+}
+
+/// Runs an app tool on the workspace holding the agent that called it.
+fn answer(c: AppCall, cx: &mut App) {
+    let AppCall { tool, call, reply } = c;
+    let Some(handler) = cx.global::<Registry>().agent_tools.get(&tool).cloned() else {
+        return reply.error(format!("Yaat has no tool {tool}"));
+    };
+    for window in cx.windows() {
+        let Some(workspace) = window.downcast::<Workspace>() else { continue };
+        let result = workspace.update(cx, |w, window, cx| {
+            w.holds_agent(&call.session.token).then(|| {
+                w.set_origin(Origin::Agent);
+                handler(&call, w, window, cx)
+            })
+        });
+        if let Ok(Some(result)) = result {
+            return reply.done(result);
+        }
+    }
+    reply.error("the agent's tab is closed");
 }
 
 /// Runs a command for whoever asked. Checks its condition against the
@@ -785,5 +882,18 @@ mod tests {
         assert!(r.problems().iter().any(|p| p.starts_with("command broken: when")));
         let titles: Vec<_> = r.commands().map(|c| (c.id.to_string(), c.title.to_string(), c.keys.len())).collect();
         assert!(titles.contains(&("tab.close".into(), "Close Tab".into(), 1)));
+    }
+
+    #[test]
+    fn app_tools_queue_their_calls_for_the_main_thread() {
+        let mut r = Registry::default();
+        r.agent_tool("where", "", serde_json::json!({ "type": "object" }), |_, _, _, _| Ok(String::new()));
+        let server = yaat_mcp::Server::new(vec![r.agent_tools()]);
+        let token = session_token(EntityId::from(3u64));
+        let session = yaat_mcp::Session { token: token.clone(), root: "/p".into() };
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "where", "arguments": {} } });
+        server.handle(&msg, &session, |_| {});
+        let queued = r.app_calls.rx.try_recv().unwrap();
+        assert_eq!((queued.tool.as_str(), queued.call.session.token), ("where", token));
     }
 }

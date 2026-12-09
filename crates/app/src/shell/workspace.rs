@@ -236,7 +236,12 @@ impl Workspace {
     }
 
     /// Who the next change is from; `registry::run` sets it per command.
-    pub fn set_origin(&mut self, origin: Origin) {
+    /// Whether an agent tab of this window runs the session `token` names.
+    pub(crate) fn holds_agent(&self, token: &str) -> bool {
+        self.items.values().any(|i| crate::shell::registry::session_token(i.view.entity_id()) == token)
+    }
+
+        pub fn set_origin(&mut self, origin: Origin) {
         self.origin = origin;
     }
 

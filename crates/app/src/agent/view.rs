@@ -497,6 +497,8 @@ impl AgentView {
                 config.permission_mode = self.mode.clone();
                 config.effort = self.effort.clone();
                 config.resume = self.resume.take();
+                config.tools = cx.global::<crate::shell::registry::Registry>().agent_tools();
+                config.token = crate::shell::registry::session_token(cx.entity_id());
                 let (s, events) = ClaudeSession::spawn(config)?;
                 (Arc::new(s), events)
             }
