@@ -46,7 +46,10 @@ impl Module for C4Module {
     fn register(&self, r: &mut Registry) {
         r.viewer("c4", "C4 Diagram", &["c4", "likec4"], false, |host, cx| cx.new(|cx| C4View::new(host, cx)).into());
         yaat_c4::tools::register(r.mcp());
-        r.mcp().instruct("`c4_open` shows a LikeC4 view to the user, in a C4 tab beside yours.");
+        r.mcp().instruct(
+            "`c4_open` shows a LikeC4 view to the user, in a C4 tab beside yours. Once you have written or changed views and \
+             `c4_check` finds no problems, open the main one with `c4_open` so the user sees the diagram.",
+        );
         r.agent_tool(
             "c4_open",
             "Show a LikeC4 view to the user: Yaat draws it in a C4 tab beside the agent's. It follows later edits of the .c4 files.",

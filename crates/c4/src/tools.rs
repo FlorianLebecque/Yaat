@@ -10,7 +10,11 @@ use yaat_mcp::{Call, Tools};
 
 use crate::{describe, view};
 
-const INSTRUCTIONS: &str = "Yaat draws LikeC4 architecture diagrams (`.c4` files) itself. A LikeC4 workspace is the \
+const INSTRUCTIONS: &str = "Yaat draws LikeC4 architecture diagrams (`.c4` files) itself. When the user asks for an \
+architecture, C4, system context, container, component, deployment or flow diagram, write it as LikeC4 in `.c4` \
+files: it is the only C4 format Yaat draws, so not Structurizr DSL, PlantUML or Mermaid. Run `c4_views` first: extend \
+the project's LikeC4 workspace if it has one, else create a `likec4/` folder with `specification.c4` (element kinds), \
+`model.c4` (elements and relations) and `views.c4` (one view per level asked for). A LikeC4 workspace is the \
 folder holding `likec4.config.json`, else the topmost folder of a chain of folders holding `.c4` files; all its files \
 make one model. Yaat reads: `specification` (element kinds with `style`, `notation`, `technology`; tags; relationship \
 kinds; deployment node kinds); `model` (nested elements `name = kind 'Title'` or `kind name 'Title'` with properties, \
