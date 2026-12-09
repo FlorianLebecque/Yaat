@@ -2,7 +2,8 @@
 //! camera that maps a laid-out diagram to the screen, how one view sits
 //! inside a card of another (a drill-down), the rig that glides the camera
 //! and eases it through a drill-down and back, and the step a drill-down
-//! returns to. No GPUI.
+//! returns to. It draws nothing, but runs on the design's motion tokens
+//! (`yaat_ui::motion`), so it lives above `ui`, not in `crates/graph`.
 
 use std::time::{Duration, Instant};
 
