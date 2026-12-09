@@ -279,6 +279,7 @@ pub struct AgentView {
 }
 
 impl EventEmitter<AgentViewEvent> for AgentView {}
+impl crate::shell::tab::Tab for AgentView {}
 
 impl Drop for AgentView {
     fn drop(&mut self) {

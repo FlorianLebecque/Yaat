@@ -114,6 +114,12 @@ pub enum EditorEvent {
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
 
+impl crate::shell::tab::Tab for Editor {
+    fn focus_handle(&self, _cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        Some(Editor::focus_handle(self))
+    }
+}
+
 /// Every live text field, so commands find the focused one.
 #[derive(Default)]
 struct TextEdits(Vec<WeakEntity<Editor>>);

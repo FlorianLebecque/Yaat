@@ -81,6 +81,7 @@ pub struct ReferencesView {
 }
 
 impl EventEmitter<ReferencesEvent> for ReferencesView {}
+impl crate::shell::tab::Tab for ReferencesView {}
 
 impl ReferencesView {
     pub fn new(theme: Theme) -> Self {

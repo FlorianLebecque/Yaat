@@ -49,6 +49,7 @@ pub struct SessionsView {
 }
 
 impl EventEmitter<SessionsEvent> for SessionsView {}
+impl crate::shell::tab::Tab for SessionsView {}
 
 impl SessionsView {
     pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {

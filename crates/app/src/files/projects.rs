@@ -348,6 +348,12 @@ struct TagField {
 
 impl EventEmitter<ProjectsEvent> for ProjectsView {}
 
+impl crate::shell::tab::Tab for ProjectsView {
+    fn focus_handle(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        Some(ProjectsView::focus_handle(self, cx))
+    }
+}
+
 impl ProjectsView {
     pub fn new(current: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Editor::new_field(theme, cx).with_placeholder("Search projects…"));

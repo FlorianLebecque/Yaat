@@ -30,6 +30,7 @@ pub struct TerminalsView {
 }
 
 impl EventEmitter<TerminalsEvent> for TerminalsView {}
+impl crate::shell::tab::Tab for TerminalsView {}
 
 impl TerminalsView {
     pub fn new(theme: Theme) -> Self {

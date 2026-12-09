@@ -138,6 +138,12 @@ pub struct TerminalView {
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
 
+impl crate::shell::tab::Tab for TerminalView {
+    fn focus_handle(&self, _cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        Some(TerminalView::focus_handle(self))
+    }
+}
+
 impl TerminalView {
     pub fn new(root: std::path::PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
         let me = cx.entity().downgrade();

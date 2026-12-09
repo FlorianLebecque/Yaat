@@ -21,13 +21,13 @@ use yaat_ui::{Theme, motion::Glide};
 
 use crate::{
     agent::sounds::Tune,
-    agent::view::{AccountLimits, AgentSettings, OpenIn},
+    agent::view::{AccountLimits, AgentSettings, AgentView, OpenIn},
     shell::appearance,
-    editor::buffers::FileBuffer,
+    editor::{Editor, buffers::FileBuffer},
     files::tree::FileTreeView,
     lang::lsp::Lsp,
-    files::projects,
-    lang::references,
+    files::projects::{self, ProjectsView},
+    lang::references::{self, ReferencesView},
     shell::layout::{DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target},
     shell::registry::{self, Registry},
     shell::settings, shell::settings_view, render::text_select,
@@ -54,7 +54,7 @@ pub(crate) use persist::state_dir;
 use drag::DragKind;
 use motion::{DockAnim, Flash, Ghost, LeavingTab, PaneAnim, TabAnim};
 use persist::{load_layout, save_layout};
-use tabs::Item;
+use crate::shell::tab::Item;
 use unsaved::sync_lsp;
 
 const TITLEBAR_H: f32 = 40.;
@@ -304,7 +304,7 @@ impl Workspace {
         let text = text_select::active(cx)?;
         match &self.menus.target {
             Some(menus::MenuTarget::Text(tab)) => {
-                let view = self.items.get(tab)?.view().entity_id();
+                let view = self.items.get(tab)?.view.entity_id();
                 (text.view() == Some(view)).then_some(text)
             }
             Some(_) => None,
@@ -389,19 +389,15 @@ impl Workspace {
     /// The Projects panel's menu: edits its project's tags.
     pub fn edit_project_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menus::MenuTarget::Project { path, .. }) = self.menus.target.clone() else { return };
-        for item in self.items.values() {
-            if let Item::Projects(view) = item {
-                view.update(cx, |view, cx| view.edit_tags(&path, window, cx));
-            }
+        for view in self.views_of::<ProjectsView>() {
+            view.update(cx, |view, cx| view.edit_tags(&path, window, cx));
         }
     }
 
     /// Searches the project folders again.
     pub fn refresh_projects(&mut self, cx: &mut Context<Self>) {
-        for item in self.items.values() {
-            if let Item::Projects(view) = item {
-                view.update(cx, |view, cx| view.scan(cx));
-            }
+        for view in self.views_of::<ProjectsView>() {
+            view.update(cx, |view, cx| view.scan(cx));
         }
     }
 
@@ -484,7 +480,7 @@ impl Workspace {
         let tab = self.open_beside(kind.clone(), cx);
         let Some(line) = line else { return };
         self.ensure_item(tab, &kind, cx);
-        if let Some(Item::Editor(editor)) = self.items.get(&tab) {
+        if let Some(editor) = self.view_of::<Editor>(tab) {
             let at = yaat_lsp::Position { line: line.saturating_sub(1), character: column.unwrap_or(1).saturating_sub(1) };
             editor.update(cx, |e, cx| e.go_to_position(at, yaat_lsp::Encoding::Utf8, cx));
         }
@@ -496,7 +492,7 @@ impl Workspace {
         let kind = self.file_tab_kind(path, Some(""), cx);
         let tab = self.layout.open(kind.clone());
         self.ensure_item(tab, &kind, cx);
-        if let Some(Item::Editor(editor)) = self.items.get(&tab) {
+        if let Some(editor) = self.view_of::<Editor>(tab) {
             editor.update(cx, |e, cx| e.go_to_position(at, encoding, cx));
         }
         self.focus_tab = Some(tab);
@@ -533,7 +529,7 @@ impl Workspace {
         };
         self.layout.activate(tab);
         self.ensure_item(tab, &TabKind::References, cx);
-        if let Some(Item::References(view)) = self.items.get(&tab) {
+        if let Some(view) = self.view_of::<ReferencesView>(tab) {
             view.update(cx, |v, cx| v.set(symbol.to_string(), files, encoding, cx));
         }
         self.changed(cx);
@@ -671,7 +667,7 @@ impl Workspace {
     fn reopen_agent(&mut self, id: String, cx: &mut Context<Self>) {
         let tab = self.add_agent(cx);
         self.ensure_item(tab, &TabKind::Agent, cx);
-        if let Some(Item::Agent(view)) = self.items.get(&tab) {
+        if let Some(view) = self.view_of::<AgentView>(tab) {
             view.update(cx, |v, cx| v.reopen(id, cx));
         }
         self.changed(cx);
@@ -828,10 +824,8 @@ impl Workspace {
         self.buffers.retain(|p, _| !p.starts_with(&path));
         self.buffer_subscriptions.retain(|p, _| !p.starts_with(&path));
         self.unsaved.retain(|p, _| !p.starts_with(&path));
-        for item in self.items.values() {
-            if let Item::Tree(tree) = item {
-                tree.update(cx, |tree, cx| tree.refresh(cx));
-            }
+        for tree in self.views_of::<FileTreeView>() {
+            tree.update(cx, |tree, cx| tree.refresh(cx));
         }
         if let Some(tree) = self.layout.find_tab(&TabKind::FileTree).and_then(|t| self.layout.pane_of(t)) {
             self.flash(Flash::Pane(tree));
@@ -878,10 +872,7 @@ impl Workspace {
         self.layout.activate(tree_tab);
         self.ensure_item(tree_tab, &TabKind::FileTree, cx);
         self.changed(cx);
-        match self.items.get(&tree_tab) {
-            Some(Item::Tree(tree)) => Some(tree.clone()),
-            _ => None,
-        }
+        self.view_of::<FileTreeView>(tree_tab)
     }
 
     /// New File / New Folder: a name field in the tree, in the target folder

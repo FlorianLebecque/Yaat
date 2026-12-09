@@ -3,7 +3,7 @@
 
 use std::{path::Path, rc::Rc};
 
-use gpui::{AnyView, App, Context, Entity, SharedString, prelude::*};
+use gpui::{App, Context, Entity, SharedString, prelude::*};
 
 use super::{Origin, Workspace, chrome::notification_tag, menus};
 use crate::{
@@ -15,41 +15,24 @@ use crate::{
     files::tree::{FileTreeEvent, FileTreeView},
     lang::references::{ReferencesEvent, ReferencesView},
     shell::layout::{TabId, TabKind},
+    shell::tab::Item,
     shell::registry::{self, Registry},
     terminal::list::{TerminalsEvent, TerminalsView},
     terminal::view::{TerminalView, TerminalViewEvent},
     viewers::{self, ViewerHost},
 };
 
-pub(super) enum Item {
-    Tree(Entity<FileTreeView>),
-    Editor(Entity<Editor>),
-    Agent(Entity<AgentView>),
-    Sessions(Entity<SessionsView>),
-    Terminal(Entity<TerminalView>),
-    Terminals(Entity<TerminalsView>),
-    Projects(Entity<ProjectsView>),
-    References(Entity<ReferencesView>),
-    Viewer(AnyView),
-}
-
-impl Item {
-    pub(super) fn view(&self) -> AnyView {
-        match self {
-            Item::Tree(e) => e.clone().into(),
-            Item::Editor(e) => e.clone().into(),
-            Item::Agent(e) => e.clone().into(),
-            Item::Sessions(e) => e.clone().into(),
-            Item::Terminal(e) => e.clone().into(),
-            Item::Terminals(e) => e.clone().into(),
-            Item::Projects(e) => e.clone().into(),
-            Item::References(e) => e.clone().into(),
-            Item::Viewer(v) => v.clone(),
-        }
-    }
-}
-
 impl Workspace {
+    /// The view `tab` shows, if it is a `V`.
+    pub(super) fn view_of<V: 'static>(&self, tab: TabId) -> Option<Entity<V>> {
+        self.items.get(&tab)?.view.clone().downcast::<V>().ok()
+    }
+
+    /// Every open view that is a `V`.
+    pub(super) fn views_of<V: 'static>(&self) -> impl Iterator<Item = Entity<V>> + '_ {
+        self.items.values().filter_map(|item| item.view.clone().downcast::<V>().ok())
+    }
+
     pub(super) fn ensure_item(&mut self, tab: TabId, kind: &TabKind, cx: &mut Context<Self>) {
         if self.items.contains_key(&tab) {
             return;
@@ -80,7 +63,7 @@ impl Workspace {
                     FileTreeEvent::Renamed { from, to } => this.moved(from, to, cx),
                 });
                 self.subscriptions.insert(tab, sub);
-                Item::Tree(view)
+                Item::new(&view, cx)
             }
             TabKind::File(relative) => {
                 let buffer = self.buffer_for(self.root.join(relative), cx);
@@ -106,7 +89,7 @@ impl Workspace {
                     _ => {}
                 });
                 self.subscriptions.insert(tab, sub);
-                Item::Editor(editor)
+                Item::new(&editor, cx)
             }
             TabKind::Agent => {
                 let root = self.root.clone();
@@ -153,7 +136,7 @@ impl Workspace {
                 if let Some(id) = self.layout.sessions.get(&tab).cloned() {
                     view.update(cx, |v, cx| v.reopen(id, cx));
                 }
-                Item::Agent(view)
+                Item::new(&view, cx)
             }
             TabKind::Agents => {
                 let view = cx.new(|cx| SessionsView::new(self.root.clone(), theme, cx));
@@ -163,7 +146,7 @@ impl Workspace {
                     SessionsEvent::New => this.new_agent(cx),
                 });
                 self.subscriptions.insert(tab, sub);
-                Item::Sessions(view)
+                Item::new(&view, cx)
             }
             TabKind::Terminal => {
                 let view = cx.new(|cx| TerminalView::new(self.root.clone(), theme, cx));
@@ -177,7 +160,7 @@ impl Workspace {
                     TerminalViewEvent::Exited => this.close_tab(tab, cx),
                 });
                 self.subscriptions.insert(tab, sub);
-                Item::Terminal(view)
+                Item::new(&view, cx)
             }
             TabKind::Projects => {
                 let view = cx.new(|cx| ProjectsView::new(self.root.clone(), theme, cx));
@@ -195,7 +178,7 @@ impl Workspace {
                     }
                 });
                 self.subscriptions.insert(tab, sub);
-                Item::Projects(view)
+                Item::new(&view, cx)
             }
             TabKind::Terminals => {
                 let view = cx.new(|_| TerminalsView::new(theme));
@@ -207,7 +190,7 @@ impl Workspace {
                     TerminalsEvent::New => this.new_terminal(cx),
                 });
                 self.subscriptions.insert(tab, sub);
-                Item::Terminals(view)
+                Item::new(&view, cx)
             }
             TabKind::SourceControl => {
                 let workspace = cx.entity().downgrade();
@@ -218,11 +201,11 @@ impl Workspace {
                         })
                         .unwrap_or_default()
                 });
-                Item::Viewer(cx.new(|cx| crate::git::scm::ScmView::new(open, theme, cx)).into())
+                Item::any(cx.new(|cx| crate::git::scm::ScmView::new(open, theme, cx)).into())
             }
             TabKind::GitGraph(path) => {
                 let path = self.root.join(path);
-                Item::Viewer(cx.new(|cx| crate::git::commit_graph::GraphView::new(path, theme, cx)).into())
+                Item::any(cx.new(|cx| crate::git::commit_graph::GraphView::new(path, theme, cx)).into())
             }
             TabKind::Issue(number) => {
                 let workspace = cx.entity().downgrade();
@@ -234,11 +217,11 @@ impl Workspace {
                         })
                         .ok();
                 });
-                Item::Viewer(cx.new(|cx| crate::git::issues::IssueView::new(*number, set_title, theme, cx)).into())
+                Item::any(cx.new(|cx| crate::git::issues::IssueView::new(*number, set_title, theme, cx)).into())
             }
             TabKind::GitHistory(path) => {
                 let path = self.root.join(path);
-                Item::Viewer(cx.new(|cx| crate::git::history::HistoryView::new(path, theme, cx)).into())
+                Item::any(cx.new(|cx| crate::git::history::HistoryView::new(path, theme, cx)).into())
             }
             TabKind::GitDiff { path, of } => {
                 let workspace = cx.entity().downgrade();
@@ -246,7 +229,7 @@ impl Workspace {
                 let buffer: crate::git::diff::BufferFor =
                     Rc::new(move |cx| workspace.update(cx, |this, cx| this.buffer_for(full.clone(), cx)).ok());
                 let path = self.root.join(path);
-                Item::Viewer(cx.new(|cx| crate::git::diff::DiffView::new(path, of.clone(), buffer, theme, cx)).into())
+                Item::any(cx.new(|cx| crate::git::diff::DiffView::new(path, of.clone(), buffer, theme, cx)).into())
             }
             TabKind::References => {
                 let view = cx.new(|_| ReferencesView::new(theme));
@@ -254,7 +237,7 @@ impl Workspace {
                     ReferencesEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
                 });
                 self.subscriptions.insert(tab, sub);
-                Item::References(view)
+                Item::new(&view, cx)
             }
             TabKind::Problems => {
                 let view = cx.new(|cx| crate::lang::problems::ProblemsView::new(self.root.clone(), theme, cx));
@@ -262,7 +245,7 @@ impl Workspace {
                     crate::lang::problems::ProblemsEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
                 });
                 self.subscriptions.insert(tab, sub);
-                Item::Viewer(view.into())
+                Item::new(&view, cx)
             }
             TabKind::Viewer { viewer, path } => {
                 let workspace = cx.entity().downgrade();
@@ -288,7 +271,7 @@ impl Workspace {
                     self.layout.tabs.insert(tab, kind.clone());
                     return self.ensure_item(tab, &kind, cx);
                 };
-                Item::Viewer(build(host, cx))
+                Item::any(build(host, cx))
             }
         };
         self.items.insert(tab, item);

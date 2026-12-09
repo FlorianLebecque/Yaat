@@ -116,6 +116,7 @@ pub struct FileTreeView {
 }
 
 impl EventEmitter<FileTreeEvent> for FileTreeView {}
+impl crate::shell::tab::Tab for FileTreeView {}
 
 impl FileTreeView {
     pub fn new(root: PathBuf, expanded: &[PathBuf], theme: Theme, cx: &mut Context<Self>) -> Self {

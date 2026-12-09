@@ -18,16 +18,18 @@ use super::{
     drag::{DockResize, DragKind, DraggedTab, SplitResize, TabChip},
     menus,
     motion::Flash,
-    tabs::Item,
 };
 use crate::{
     agent::sounds::Tune,
-    agent::sessions::OpenAgent,
+    agent::sessions::{OpenAgent, SessionsView},
+    agent::view::AgentView,
     editor::{ActiveEditor, Editor},
+    files::tree::FileTreeView,
     shell::appearance,
     shell::layout::{Axis, DockSide, Layout, PaneId, Rect, Region, TabId, TabKind},
     shell::registry::{self, RunCommand},
-    terminal::list::OpenTerminal,
+    terminal::list::{OpenTerminal, TerminalsView},
+    terminal::view::TerminalView,
 };
 
 /// A tab's unsaved dot, full size (it grows in from half).
@@ -46,10 +48,13 @@ impl Render for Workspace {
         self.refresh_menu_keys(cx);
         let t = self.theme;
         // Status items read the file shown in the editor area.
-        let active = match self.layout.panes.get(&self.layout.active_center).and_then(|p| p.active_tab()).and_then(|tab| self.items.get(&tab)) {
-            Some(Item::Editor(e)) => Some(e.downgrade()),
-            _ => None,
-        };
+        let active = self
+            .layout
+            .panes
+            .get(&self.layout.active_center)
+            .and_then(|p| p.active_tab())
+            .and_then(|tab| self.view_of::<Editor>(tab))
+            .map(|e| e.downgrade());
         let id = |a: &Option<gpui::WeakEntity<Editor>>| a.as_ref().map(|w| w.entity_id());
         if cx.try_global::<ActiveEditor>().map(|a| id(&a.0)) != Some(id(&active)) {
             cx.set_global(ActiveEditor(active));
@@ -70,13 +75,7 @@ impl Render for Workspace {
             }
         }
         if let Some(tab) = self.focus_tab.take() {
-            let focus = match self.items.get(&tab) {
-                Some(Item::Editor(editor)) => Some(editor.read(cx).focus_handle()),
-                Some(Item::Terminal(view)) => Some(view.read(cx).focus_handle()),
-                Some(Item::Projects(view)) => Some(view.read(cx).focus_handle(cx)),
-                _ => None,
-            };
-            if let Some(focus) = focus {
+            if let Some(focus) = self.items.get(&tab).and_then(|item| item.focus.clone()) {
                 window.focus(&focus, cx);
             }
         }
@@ -90,14 +89,14 @@ impl Render for Workspace {
             });
         }
         if let Some(tab) = self.focus_agent.take()
-            && let Some(Item::Agent(view)) = self.items.get(&tab)
+            && let Some(view) = self.view_of::<AgentView>(tab)
         {
             let focus = view.read(cx).input_focus(cx);
             window.focus(&focus, cx);
         }
         if std::mem::take(&mut self.focus_terminal)
             && let Some(tab) = shown.panes[&shown.dock_pane(DockSide::Bottom)].active_tab()
-            && let Some(Item::Terminal(view)) = self.items.get(&tab)
+            && let Some(view) = self.view_of::<TerminalView>(tab)
         {
             let focus = view.read(cx).focus_handle();
             window.focus(&focus, cx);
@@ -110,10 +109,7 @@ impl Render for Workspace {
             .map(|(&tab, kind)| OpenAgent {
                 tab,
                 title: self.tab_title(tab, kind),
-                session: match self.items.get(&tab) {
-                    Some(Item::Agent(v)) => v.read(cx).session_id(),
-                    _ => None,
-                },
+                session: self.view_of::<AgentView>(tab).and_then(|v| v.read(cx).session_id()),
             })
             .collect();
         let terminals: Vec<OpenTerminal> = shown
@@ -132,13 +128,14 @@ impl Render for Workspace {
                 .into(),
             })
             .collect();
-        for item in self.items.values() {
-            match item {
-                Item::Tree(tree) => tree.update(cx, |tree, cx| tree.set_selected(active_file.clone(), cx)),
-                Item::Sessions(view) => view.update(cx, |view, cx| view.set_open(agents.clone(), cx)),
-                Item::Terminals(view) => view.update(cx, |view, cx| view.set_open(terminals.clone(), cx)),
-                _ => {}
-            }
+        for tree in self.views_of::<FileTreeView>() {
+            tree.update(cx, |tree, cx| tree.set_selected(active_file.clone(), cx));
+        }
+        for view in self.views_of::<SessionsView>() {
+            view.update(cx, |view, cx| view.set_open(agents.clone(), cx));
+        }
+        for view in self.views_of::<TerminalsView>() {
+            view.update(cx, |view, cx| view.set_open(terminals.clone(), cx));
         }
         for side in DockSide::ALL {
             self.sync_dock_anim(side, shown.dock_visible(side), cx);
@@ -390,7 +387,7 @@ impl Workspace {
             // Switching tabs: the new content fades in.
             Some(item) => div()
                 .size_full()
-                .child(item.view())
+                .child(item.view.clone())
                 .fade_in(ElementId::NamedInteger(format!("content-{pane_id}").into(), pane.active_tab().unwrap_or(0)))
                 .into_any_element(),
             None if dock.is_none() => div()

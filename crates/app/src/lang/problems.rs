@@ -63,6 +63,7 @@ pub struct ProblemsView {
 }
 
 impl EventEmitter<ProblemsEvent> for ProblemsView {}
+impl crate::shell::tab::Tab for ProblemsView {}
 
 impl ProblemsView {
     pub fn new(root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
