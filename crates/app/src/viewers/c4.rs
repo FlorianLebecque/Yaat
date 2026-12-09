@@ -45,6 +45,7 @@ pub struct C4Module;
 impl Module for C4Module {
     fn register(&self, r: &mut Registry) {
         r.viewer("c4", "C4 Diagram", &["c4", "likec4"], false, |host, cx| cx.new(|cx| C4View::new(host, cx)).into());
+        yaat_c4::tools::register(r.mcp());
     }
 }
 

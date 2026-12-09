@@ -7,7 +7,7 @@ use std::{fmt::Write, path::Path};
 use crate::{
     model::{Model, Source, ViewKind},
     parse::Direction,
-    view::ComputedView,
+    view::{self, ComputedView},
 };
 
 /// One line per view: its id, title, kind and where it is written.
@@ -46,7 +46,7 @@ pub fn view(model: &Model, v: &ComputedView) -> String {
         }
         out.push(']');
         if let Some(d) = &n.description {
-            let _ = write!(out, " ({})", d.replace('\n', " "));
+            let _ = write!(out, " ({})", one_line(d));
         }
         if let Some(to) = n.navigate_to.as_deref().filter(|to| *to != v.id) {
             let _ = write!(out, ", opens view {to}");
@@ -65,8 +65,17 @@ pub fn view(model: &Model, v: &ComputedView) -> String {
             let _ = write!(out, "{step}. ");
         }
         let _ = write!(out, "{} -> {}", v.nodes[e.source].fqn, v.nodes[e.target].fqn);
-        if let Some(l) = &e.label {
-            let _ = write!(out, ": {l}");
+        // The diagram labels merged relations `[...]`; here each one is named.
+        let mut labels: Vec<&str> = e.relations.iter().filter_map(|&r| view::relation(model, r).title.as_deref()).collect();
+        labels.dedup();
+        match (labels.len(), &e.label) {
+            (0 | 1, Some(l)) => {
+                let _ = write!(out, ": {l}");
+            }
+            (0 | 1, None) => {}
+            _ => {
+                let _ = write!(out, ": {}", labels.join("; "));
+            }
         }
         if let Some(t) = &e.technology {
             let _ = write!(out, " [{t}]");
@@ -90,6 +99,10 @@ pub fn problems(model: &Model, root: &Path) -> String {
         }
     }
     out
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn kind(model: &Model, kind: &ViewKind) -> String {
@@ -151,6 +164,14 @@ mod tests {
              - cloud.api -> mail: sends\n"
         );
         assert!(view(&m, &compute(&m, "index").unwrap()).contains("- cloud: Cloud [system], opens view cloud\n"));
+    }
+
+    #[test]
+    fn merged_edges_name_each_relation_and_descriptions_fit_one_line() {
+        let m = model(&["model {\n  a = system {\n    description '\n      two\n      lines'\n  }\n  b = system\n  a -> b 'reads'\n  a -> b 'writes'\n}\nviews { view v { include * } }"]);
+        let text = view(&m, &compute(&m, "v").unwrap());
+        assert!(text.contains("- a: a [system] (two lines)\n"), "{text}");
+        assert!(text.contains("- a -> b: reads; writes\n"), "{text}");
     }
 
     #[test]

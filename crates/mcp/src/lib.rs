@@ -124,8 +124,17 @@ impl Call {
 
     /// A required path argument, resolved against the project root.
     pub fn path(&self, key: &str) -> Result<PathBuf, String> {
-        let p = Path::new(self.str(key)?);
-        Ok(if p.is_absolute() { p.to_path_buf() } else { self.session.root.join(p) })
+        Ok(self.resolve(self.str(key)?))
+    }
+
+    /// An optional path argument, resolved against the project root.
+    pub fn opt_path(&self, key: &str) -> Option<PathBuf> {
+        self.args[key].as_str().map(|p| self.resolve(p))
+    }
+
+    fn resolve(&self, p: &str) -> PathBuf {
+        let p = Path::new(p);
+        if p.is_absolute() { p.to_path_buf() } else { self.session.root.join(p) }
     }
 }
 

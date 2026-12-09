@@ -6,6 +6,7 @@ pub mod layout;
 pub mod lexer;
 pub mod model;
 pub mod parse;
+pub mod tools;
 pub mod view;
 
 use std::path::{Path, PathBuf};
