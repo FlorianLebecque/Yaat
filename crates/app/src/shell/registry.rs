@@ -8,7 +8,7 @@ use std::{
     any::{Any, TypeId},
     cell::RefCell,
     collections::{BTreeMap, HashMap},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
 };
@@ -223,6 +223,9 @@ pub struct Registry {
     mcp: Arc<yaat_mcp::Tools>,
     agent_tools: BTreeMap<String, AgentToolHandler>,
     app_calls: AppCalls,
+    /// The agent tools on a Unix socket, for agents that start MCP servers
+    /// as processes (`yaat mcp`).
+    mcp_socket: Option<(PathBuf, yaat_mcp::socket::Listener)>,
     menu_items: Vec<MenuItem>,
     menu_bar: Vec<MenuBarEntry>,
     viewers: Vec<Viewer>,
@@ -597,6 +600,12 @@ impl Registry {
         });
     }
 
+    /// The socket agents reach the agent tools at (through `yaat mcp`).
+    #[allow(dead_code)] // ACP sessions read it next (Gitea #56).
+    pub fn mcp_socket(&self) -> Option<&Path> {
+        self.mcp_socket.as_ref().map(|(path, _)| path.as_path())
+    }
+
     /// Every agent tool, for a new session.
     pub fn agent_tools(&self) -> Arc<yaat_mcp::Tools> {
         self.mcp.clone()
@@ -667,6 +676,14 @@ impl Registry {
         }
         cx.bind_keys(bindings);
         let calls = registry.app_calls.rx.clone();
+        let server = yaat_mcp::Server::new(vec![registry.agent_tools()]);
+        registry.mcp_socket = yaat_mcp::socket::path().and_then(|path| match yaat_mcp::socket::listen(&path, server) {
+            Ok(listener) => Some((path, listener)),
+            Err(e) => {
+                eprintln!("scroll: agent tools: cannot listen at {}: {e}", path.display());
+                None
+            }
+        });
         cx.set_global(registry);
         cx.spawn(async move |cx| {
             while let Ok(call) = calls.recv().await {

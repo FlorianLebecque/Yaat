@@ -3,7 +3,8 @@
 //! (`c4::tools::register`, the app's modules), with a paragraph of
 //! `instructions` telling agents how to use them. `Server` answers MCP
 //! JSON-RPC from a stack of `Tools`; the transports (Claude's SDK channel,
-//! the Unix socket) hand it messages and send back what it answers.
+//! the Unix socket in `socket`) hand it messages and send back what it
+//! answers.
 //!
 //! A handler gets a `Call` and a `Reply` it answers once, from any thread:
 //! a GPUI-free tool answers on the spot, an app tool after a trip to the
@@ -12,6 +13,7 @@
 //! Decision: Stele `project/scroll/architecture/agent-tools-over-mcp`.
 
 mod server;
+pub mod socket;
 
 use std::{
     collections::BTreeMap,
