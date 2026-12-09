@@ -1,17 +1,12 @@
+mod agent;
 mod lang;
 mod shell;
-mod agent_graph;
-mod agent_sounds;
-mod agent_tasks;
-mod agent_view;
-mod ask;
 mod c4_view;
 mod editor;
 mod file_tree;
 mod git;
 mod image_view;
 mod graph_paint;
-mod sessions_view;
 mod markdown;
 mod markdown_view;
 mod project_icons;
@@ -27,7 +22,7 @@ use std::borrow::Cow;
 
 use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 
-use agent_view::AgentModule;
+use agent::view::AgentModule;
 use shell::appearance::AppearanceModule;
 use c4_view::C4Module;
 use markdown_view::MarkdownModule;

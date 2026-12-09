@@ -30,8 +30,8 @@ use yaat_ui::{
 };
 
 use crate::{
-    agent_sounds::Tune,
-    agent_view::{AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
+    agent::sounds::Tune,
+    agent::view::{AccountLimits, AgentSettings, AgentView, AgentViewEvent, OpenIn},
     shell::appearance::{self, ThemeChoice},
     editor::buffers::FileBuffer,
     editor::{ActiveEditor, Editor, EditorEvent},
@@ -43,7 +43,7 @@ use crate::{
     terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
     shell::layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     shell::registry::{self, Module, Registry, RunCommand, StatusCx, StatusItem, StatusSide},
-    sessions_view::{OpenAgent, SessionsEvent, SessionsView},
+    agent::sessions::{OpenAgent, SessionsEvent, SessionsView},
     shell::settings, shell::settings_view, text_select,
     viewers::{self, ViewerHost},
 };
