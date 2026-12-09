@@ -54,7 +54,7 @@ use yaat_lsp::{Encoding, FileEdits, Position, Renamable, Severity};
 use crate::{
     editor::buffers::FileBuffer,
     git::Git,
-    lsp::Lsp,
+    lang::lsp::Lsp,
     markdown::{self as md_view, Markdown},
     shell::registry::{self, Module, Registry, StatusSide},
     text_select::Selectable,

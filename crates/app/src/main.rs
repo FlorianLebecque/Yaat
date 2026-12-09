@@ -1,3 +1,4 @@
+mod lang;
 mod shell;
 mod agent_graph;
 mod agent_sounds;
@@ -15,14 +16,11 @@ mod image_view;
 mod issues;
 mod scm_view;
 mod graph_paint;
-mod lsp;
 mod sessions_view;
 mod markdown;
 mod markdown_view;
 mod project_icons;
 mod project_switcher;
-mod problems;
-mod references;
 mod terminal_view;
 mod terminals_view;
 mod text_select;
@@ -77,7 +75,7 @@ fn main() {
         }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &image_view::ImageModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &shell::settings_view::SettingsModule, &project_switcher::ProjectsModule, &lsp::LspModule, &git::GitModule, &issues::IssuesModule, &editor::encoding::EncodingModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &image_view::ImageModule, &TerminalModule, &AgentModule, &text_select::TextSelectModule, &shell::settings_view::SettingsModule, &project_switcher::ProjectsModule, &lang::lsp::LspModule, &git::GitModule, &issues::IssuesModule, &editor::encoding::EncodingModule],
             shell::settings::user_path().as_deref(),
             cx,
         );

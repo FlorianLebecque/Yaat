@@ -14,7 +14,7 @@ use yaat_ui::{
 };
 
 use super::{Editor, Mode};
-use crate::lsp::Lsp;
+use crate::lang::lsp::Lsp;
 
 /// Rows shown at once; the list scrolls to keep the picked one in them.
 const ROWS: usize = 10;

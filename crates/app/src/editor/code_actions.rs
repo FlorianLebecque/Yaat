@@ -14,7 +14,7 @@ use yaat_ui::{
 };
 
 use super::{Editor, EditorEvent};
-use crate::lsp::Lsp;
+use crate::lang::lsp::Lsp;
 
 const MENU: &str = "code-actions";
 

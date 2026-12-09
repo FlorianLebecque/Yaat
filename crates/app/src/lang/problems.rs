@@ -15,7 +15,7 @@ use yaat_ui::{
     theme::{fonts, metrics, space},
 };
 
-use crate::{editor::severity_color, lsp::Lsp};
+use crate::{editor::severity_color, lang::lsp::Lsp};
 
 /// One file's problems, worst first then in order.
 #[derive(Clone, Debug, PartialEq)]

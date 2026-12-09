@@ -36,10 +36,10 @@ use crate::{
     editor::buffers::FileBuffer,
     editor::{ActiveEditor, Editor, EditorEvent},
     file_tree::{FileTreeEvent, FileTreeView},
-    lsp::Lsp,
+    lang::lsp::Lsp,
     project_switcher::{self, ProjectsEvent, ProjectsView},
     terminal_view::{TerminalView, TerminalViewEvent},
-    references::{self, ReferencesEvent, ReferencesView},
+    lang::references::{self, ReferencesEvent, ReferencesView},
     terminals_view::{OpenTerminal, TerminalsEvent, TerminalsView},
     shell::layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge},
     shell::registry::{self, Module, Registry, RunCommand, StatusCx, StatusItem, StatusSide},
@@ -1042,9 +1042,9 @@ impl Workspace {
                 Item::References(view)
             }
             TabKind::Problems => {
-                let view = cx.new(|cx| crate::problems::ProblemsView::new(self.root.clone(), theme, cx));
+                let view = cx.new(|cx| crate::lang::problems::ProblemsView::new(self.root.clone(), theme, cx));
                 let sub = cx.subscribe(&view, |this, _, event, cx| match event {
-                    crate::problems::ProblemsEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
+                    crate::lang::problems::ProblemsEvent::Open { path, at, encoding } => this.open_file_at(path, *at, *encoding, cx),
                 });
                 self.subscriptions.insert(tab, sub);
                 Item::Viewer(view.into())
