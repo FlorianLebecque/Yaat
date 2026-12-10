@@ -126,6 +126,9 @@ const COLORS: &[(&str, Slot<Theme, Hsla>)] = &[
     ("accent_fill", |t| &mut t.accent_fill),
     ("accent_fill_strong", |t| &mut t.accent_fill_strong),
     ("warning", |t| &mut t.warning),
+    ("error", |t| &mut t.error),
+    ("success", |t| &mut t.success),
+    ("info", |t| &mut t.info),
     ("shadow", |t| &mut t.shadow),
 ];
 const SYNTAX: &[(&str, Slot<Theme, Hsla>)] = &[
@@ -272,7 +275,21 @@ pub fn apply_colors(theme: &mut Theme, v: &Value, variant: &str, out: &mut Probl
             _ => out.push(&at, "unknown key (ignored)"),
         }
     }
+    // A port's terminal colours are its red, green and blue: a status
+    // colour the variant does not name follows the ANSI colour it gives.
+    if let Some(list) = map.get("ansi").and_then(Value::as_array).filter(|l| l.len() <= 16) {
+        for (key, slot, i) in STATUS_FROM_ANSI {
+            if !map.contains_key(*key) && let Some(Ok(c)) = list.get(*i).map(color_of) {
+                *slot(theme) = c;
+            }
+        }
+    }
 }
+
+/// The status colours a variant's `ansi` stands in for when it leaves them
+/// out: red, green, blue.
+const STATUS_FROM_ANSI: &[(&str, Slot<Theme, Hsla>, usize)] =
+    &[("error", |t| &mut t.error, 1), ("success", |t| &mut t.success, 2), ("info", |t| &mut t.info, 4)];
 
 fn color_of(v: &Value) -> Result<Hsla, String> {
     match v.as_str() {

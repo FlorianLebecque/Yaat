@@ -42,8 +42,14 @@ pub struct Theme {
     /// Accent fill behind active items (16 %, strong 24 %).
     pub accent_fill: Hsla,
     pub accent_fill_strong: Hsla,
-    /// The one other hue: warnings (a nearly full context, a failed tool).
+    /// Status colours, each readable as text on the editor and the panels:
+    /// warnings (a nearly full context, a failed tool), errors (problems,
+    /// deletions, a failed sync), successes (additions, an open issue) and
+    /// information (changed lines, info problems).
     pub warning: Hsla,
+    pub error: Hsla,
+    pub success: Hsla,
+    pub info: Hsla,
     /// Neutral shadow; never tinted.
     pub shadow: Hsla,
     pub syntax: Syntax,
@@ -325,6 +331,9 @@ impl Theme {
             accent_fill: alpha(ACCENT, 0.16),
             accent_fill_strong: alpha(ACCENT, 0.24),
             warning: alpha(0xe0a84a, 1.),
+            error: alpha(0xf28b82, 1.),
+            success: alpha(0xb9d98c, 1.),
+            info: alpha(0x8fc8ff, 1.),
             shadow: alpha(0x000000, 0.35),
             syntax: Syntax::dark(),
             ansi: [0x2a2c31, 0xf28b82, 0xb9d98c, 0xe6c87a, 0x8fc8ff, 0xc3a6ff, 0x7fd8c4, 0xc8ccd3, 0x5c626d, 0xffa69e, 0xcfe8a8, 0xf2d892, 0xb0d8ff, 0xd8c4ff, 0xa0ead8, 0xeceef1].map(|c| alpha(c, 1.)),
@@ -362,6 +371,9 @@ impl Theme {
             accent_fill: alpha(ACCENT_LIGHT, 0.12),
             accent_fill_strong: alpha(ACCENT_LIGHT, 0.18),
             warning: alpha(0x9a6700, 1.),
+            error: alpha(0xb3261e, 1.),
+            success: alpha(0x4f7a1f, 1.),
+            info: alpha(0x2f6db3, 1.),
             shadow: alpha(0x000000, 0.14),
             syntax: Syntax::light(),
             // "White" stays readable on the light surface.
@@ -482,6 +494,9 @@ impl Theme {
             accent_fill: m(self.accent_fill, to.accent_fill),
             accent_fill_strong: m(self.accent_fill_strong, to.accent_fill_strong),
             warning: m(self.warning, to.warning),
+            error: m(self.error, to.error),
+            success: m(self.success, to.success),
+            info: m(self.info, to.info),
             shadow: m(self.shadow, to.shadow),
             syntax: self.syntax.mix(&to.syntax, t),
             ansi: std::array::from_fn(|i| m(self.ansi[i], to.ansi[i])),

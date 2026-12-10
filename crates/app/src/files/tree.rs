@@ -452,8 +452,8 @@ impl Render for FileTreeView {
             let (svg, color) = icons::for_entry(&row.entry.name, row.entry.is_dir, row.expanded, &t);
             let tint = git.as_ref().and_then(|g| g.read(cx).tint(&row.entry.path)).map(|tint| match tint {
                 Tint::Ignored => t.text_faint,
-                Tint::Added => t.ansi[2],
-                Tint::Modified => t.ansi[3],
+                Tint::Added => t.success,
+                Tint::Modified => t.warning,
                 Tint::Conflicted => t.ansi[5],
             });
             let shell = row_shell(ElementId::NamedInteger("tree-row".into(), ix as u64), row.depth, selected);

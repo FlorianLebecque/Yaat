@@ -36,6 +36,9 @@
     "accent_fill": "oklch(0.56 0.23 266 / 0.14)",
     "accent_fill_strong": "oklch(0.56 0.23 266 / 0.24)",
     "warning": "oklch(0.87 0.17 95)",           // --warning-text
+    "error": "oklch(0.56 0.21 27)",  // --destructive
+    "success": "oklch(0.72 0.17 150)",  // --success
+    "info": "oklch(0.74 0.12 222)",  // --info
     "shadow": "oklch(0.82 0.01 95)",            // --brut-shadow
     "origin": {
       "user": "oklch(0.62 0.2 266)",
@@ -81,6 +84,9 @@
     "accent_fill": "oklch(0.5 0.24 266 / 0.14)",
     "accent_fill_strong": "oklch(0.5 0.24 266 / 0.24)",
     "warning": "oklch(0.5 0.11 80)",
+    "error": "oklch(0.55 0.22 27)",  // --destructive
+    "success": "oklch(0.5 0.14 150)",  // --success
+    "info": "oklch(0.5 0.11 222)",  // --info
     "shadow": "oklch(0.16 0.005 270)",          // --brut-shadow
     "origin": {
       "user": "oklch(0.5 0.24 266)",

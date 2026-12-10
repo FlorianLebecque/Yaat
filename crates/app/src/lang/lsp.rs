@@ -134,7 +134,7 @@ impl Module for LspModule {
                         let color = match state {
                             ServerState::Starting => t.text_faint,
                             ServerState::Ready => t.text_muted,
-                            ServerState::Failed => t.ansi[1],
+                            ServerState::Failed => t.error,
                         };
                         let item = div()
                             .id(SharedString::from(name.clone()))
@@ -175,7 +175,7 @@ impl Module for LspModule {
                     .flex()
                     .items_center()
                     .gap(px(space::S10))
-                    .child(count(errors, t.ansi[1]))
+                    .child(count(errors, t.error))
                     .child(count(warnings, t.warning))
                     .into_any_element(),
             )

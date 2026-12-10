@@ -36,6 +36,9 @@
     "accent_fill": "oklch(0.66 0.235 13 / 0.14)",
     "accent_fill_strong": "oklch(0.66 0.235 13 / 0.24)",
     "warning": "oklch(0.82 0.16 82)",
+    "error": "oklch(0.575 0.2 38)",  // --destructive
+    "success": "oklch(0.68 0.16 152)",  // --success
+    "info": "oklch(0.68 0.15 245)",  // --info
     "shadow": "oklch(0.8 0.13 185 / 0.28)",     // the one glow: a teal halo
     "origin": {
       "user": "oklch(0.66 0.235 13)",
@@ -81,6 +84,9 @@
     "accent_fill": "oklch(0.55 0.215 13 / 0.14)",
     "accent_fill_strong": "oklch(0.55 0.215 13 / 0.24)",
     "warning": "oklch(0.52 0.13 70)",
+    "error": "oklch(0.55 0.2 38)",  // --destructive
+    "success": "oklch(0.53 0.17 150)",  // --success
+    "info": "oklch(0.55 0.16 245)",  // --info
     "shadow": "oklch(0.2 0.03 210 / 0.3)",      // daylight: a crisp teal-black drop, no glow
     "origin": {
       "user": "oklch(0.55 0.215 13)",

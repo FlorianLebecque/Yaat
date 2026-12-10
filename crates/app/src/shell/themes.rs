@@ -25,7 +25,9 @@
 //! Righteous and Nunito Sans). The old `"depth": true` / `false` still reads,
 //! as both shadows soft / none, and is reported as deprecated. Colours are
 //! `#rgb`, `#rrggbb`, `#rrggbbaa` or `oklch(L C H)` / `oklch(L C H / A)`;
-//! `ansi` overrides the first colours of the 16. A bad file falls back to the
+//! `ansi` overrides the first colours of the 16, and the status colours a
+//! variant leaves out (`error`, `success`, `info`) follow its red, green and
+//! blue there. A bad file falls back to the
 //! base (a bad value to the base's value) and says why, it never stops the app.
 
 use std::{io, path::PathBuf};

@@ -157,8 +157,8 @@ fn issue(number: u64, cx: &mut App) -> Option<(Fetch, PathBuf)> {
 
 fn state_color(t: &Theme, s: State) -> Hsla {
     match s {
-        State::Open => t.ansi[2],
-        State::Closed => t.ansi[1],
+        State::Open => t.success,
+        State::Closed => t.error,
         State::Merged => t.ansi[5],
     }
 }

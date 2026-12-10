@@ -42,6 +42,20 @@ fn depth_still_reads_as_both_shadows_and_is_deprecated() {
 }
 
 #[test]
+fn status_colours_follow_the_ansi_colours_unless_named() {
+    let text = r##"{ "dark": { "ansi": ["#000000", "#ff0000", "#00ff00", "#ffff00", "#0000ff"], "success": "#11aa11" } }"##;
+    let (dark, problems) = from_text("ports", text, true);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(close(dark.error, parse_color("#ff0000").unwrap()));
+    assert!(close(dark.info, parse_color("#0000ff").unwrap()));
+    assert!(close(dark.success, parse_color("#11aa11").unwrap()), "a named status colour wins");
+    assert!(close(dark.warning, Theme::solid(true).warning), "warning is not an ANSI colour");
+    // A short ansi list leaves the colours it lacks.
+    let (short, _) = from_text("short", r##"{ "dark": { "ansi": ["#000000", "#ff0000"] } }"##, true);
+    assert!(close(short.error, parse_color("#ff0000").unwrap()) && close(short.info, Theme::solid(true).info));
+}
+
+#[test]
 fn a_file_overrides_only_what_it_names() {
     let text = r##"{
             // A comment, and a trailing comma.
@@ -169,21 +183,22 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
 }
 
 /// Minimum contrasts: text on editor, muted on glass, faint on editor,
-/// syntax on editor, comment on editor.
+/// syntax on editor, comment on editor, status colours on editor and glass.
 struct Targets {
     text: f32,
     muted: f32,
     faint: f32,
     syntax: f32,
     comment: f32,
+    status: f32,
 }
 
 /// Yaat's own designs (Solid, Glass, the presets).
-const STRICT: Targets = Targets { text: 7., muted: 4.5, faint: 3., syntax: 3., comment: 2. };
+const STRICT: Targets = Targets { text: 7., muted: 4.5, faint: 3., syntax: 3., comment: 2., status: 3. };
 
 /// Ports of official themes keep their authors' colours, even under
 /// Yaat's targets; this floor only catches a broken file.
-const PORT_FLOOR: Targets = Targets { text: 4., muted: 2.5, faint: 1.8, syntax: 1.8, comment: 1.3 };
+const PORT_FLOOR: Targets = Targets { text: 4., muted: 2.5, faint: 1.8, syntax: 1.8, comment: 1.3, status: 1.8 };
 
 /// The embedded themes that are ports of official themes.
 const PORTS: &[&str] = &["catppuccin", "dracula", "github", "gruvbox", "nord", "one", "rose-pine", "solarized", "tokyo-night"];
@@ -218,6 +233,10 @@ fn contrast_failures(theme: &Theme, t: &Targets) -> Vec<String> {
         ("parameter", s.parameter),
     ];
     pairs.extend(syntax.map(|(k, c)| (k, c, "editor", editor, t.syntax)));
+    let status = [("warning", theme.warning), ("error", theme.error), ("success", theme.success), ("info", theme.info)];
+    for (bg_name, bg) in [("editor", editor), ("glass", glass)] {
+        pairs.extend(status.map(|(k, c)| (k, c, bg_name, bg, t.status)));
+    }
     pairs
         .into_iter()
         .filter_map(|(fg_name, fg, bg_name, bg, min)| {

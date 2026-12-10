@@ -34,6 +34,9 @@
     "accent_fill": "oklch(0.68 0.16 258 / 0.14)",
     "accent_fill_strong": "oklch(0.68 0.16 258 / 0.24)",
     "warning": "oklch(0.87 0.16 98)",
+    "error": "oklch(0.61 0.2 25)",  // --destructive (0.58), lifted to read as text on the panels
+    "success": "oklch(0.72 0.16 152)",  // --success
+    "info": "oklch(0.76 0.11 218)",  // --info
     "shadow": "oklch(0.55 0.11 192)",           // --memphis-offset, a colour not a shade
     "origin": {
       "user": "oklch(0.68 0.16 258)",
@@ -79,6 +82,9 @@
     "accent_fill": "oklch(0.5 0.22 262 / 0.14)",
     "accent_fill_strong": "oklch(0.5 0.22 262 / 0.24)",
     "warning": "oklch(0.49 0.11 85)",
+    "error": "oklch(0.55 0.21 25)",  // --destructive
+    "success": "oklch(0.5 0.13 150)",  // --success
+    "info": "oklch(0.52 0.11 218)",  // --info
     "shadow": "oklch(0.66 0.12 192)",           // teal offset
     "origin": {
       "user": "oklch(0.5 0.22 262)",

@@ -246,7 +246,7 @@ impl Module for GitModule {
             let t = s.theme;
             let (text, color) = match (&repo.sync, &b.upstream) {
                 (Sync::Running, _) => ("syncing…".to_string(), t.text_faint),
-                (Sync::Failed(e), _) => (format!("sync failed: {}", verdict(e)), t.ansi[1]),
+                (Sync::Failed(e), _) => (format!("sync failed: {}", verdict(e)), t.error),
                 (Sync::Idle, Some(_)) => (format!("↓{} ↑{}", b.behind, b.ahead), t.text_muted),
                 (Sync::Idle, None) => return None,
             };
