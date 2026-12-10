@@ -1,5 +1,5 @@
 use gpui::{Hsla, Rgba};
-use yaat_ui::theme::{Shadow, Style, color::{format_color, parse_color}};
+use yaat_ui::theme::{Corners, Shadow, Style, color::{format_color, parse_color}};
 
 use super::*;
 
@@ -35,6 +35,15 @@ fn letter_spacing_reads_either_sign_within_an_em() {
     let (theme, problems) = from_text("wide", r#"{ "style": { "label_tracking": 2, "display_tracking": "wide" } }"#, true);
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert_eq!(theme.style.label_tracking, 0.);
+}
+
+#[test]
+fn corners_are_round_or_bevelled() {
+    let (theme, problems) = from_text("cut", r#"{ "style": { "corners": "bevel" } }"#, true);
+    assert!(problems.is_empty() && theme.style.corners == Corners::Bevel, "{problems:?}");
+    let (theme, problems) = from_text("odd", r#"{ "style": { "corners": "scooped" } }"#, true);
+    assert!(problems.len() == 1 && problems[0].contains("style.corners") && theme.style.corners == Corners::Round);
+    assert_eq!(shipped("punk-runner", true).unwrap().0.style.corners, Corners::Bevel);
 }
 
 #[test]

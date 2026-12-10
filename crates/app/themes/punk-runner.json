@@ -9,11 +9,12 @@
     "label_tracking": 0.08,  // --label-tracking: 0.08em
     "display_tracking": 0.06,  // --heading-tracking: 0.06em
     "panel_gap": 3,           // --frame-gutter: 3px
-    "panel_radius": 8,        // --panel-radius: 8px (a chamfer in ORMI)
+    "panel_radius": 8,        // --panel-radius: 8px
     "raised_radius": 6,       // --radius: 6px
     "row_inset": 2,           // --tabstrip-inset: 2px
     "row_radius": 5,          // --radius-inner: 8 - 1 - 2, concentric
     "small_radius": 3,        // --radius-pill: 3px
+    "corners": "bevel",       // --corner-shape: bevel, every token radius cut straight
     "panel_border": 1,        // --panel-border-width: 1px, in --hud-edge
     "border_width": 1,        // --border-width (globals' 1px)
     "panel_shadow": "none",   // --panel-elevation: none

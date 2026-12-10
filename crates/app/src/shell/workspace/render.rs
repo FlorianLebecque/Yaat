@@ -8,7 +8,8 @@ use gpui::{
 };
 use yaat_ui::{
     Theme,
-    components::{IconShape, ShadowSize, glass, icon_button_base, shadows},
+    Shadow,
+    components::{IconShape, ShadowSize, Shape, Surface, glass, icon_button_base, panel},
     motion::{self, Enter},
     theme::{fonts, space},
 };
@@ -359,8 +360,13 @@ impl Workspace {
                     .left(px(x.value - self.strip_offset(pane_id)))
                     .w(px(w.value))
                     .h(px(TAB_H))
-                    .rounded(px(t.style.row_radius))
-                    .bg(if accent { t.accent_fill } else { t.card })
+                    .surface(&t, Surface {
+                        radius: t.style.row_radius,
+                        fill: if accent { t.accent_fill } else { t.card },
+                        edge: (0., t.hairline),
+                        shadow: (Shadow::None, ShadowSize::Panel),
+                        hover: None,
+                    })
             }))
             .children(self.leaving_tabs.iter().filter(|l| l.pane == pane_id).map(|l| {
                 div()
@@ -415,13 +421,7 @@ impl Workspace {
         let flush = t.style.flush();
         let island = match dock {
             Some(_) => glass(&t),
-            None => div()
-                .rounded(px(t.style.panel_radius))
-                .overflow_hidden()
-                .bg(t.editor)
-                .border(px(t.style.panel_border))
-                .border_color(t.hairline)
-                .shadow(shadows(&t, t.style.panel_shadow, ShadowSize::Panel)),
+            None => panel(&t, t.editor),
         };
         // Flush, the dividers between panes are drawn by `render_region` and
         // `render_dock`, not by each pane's own border; nor do flush panes
@@ -513,12 +513,7 @@ impl Workspace {
 
         let ghosts = self.ghosts.iter().map(|g| {
             place(div(), g.rect).opacity(g.opacity.value).child(
-                div()
-                    .size_full()
-                    .rounded(px(t.style.panel_radius))
-                    .bg(t.editor)
-                    .border(divider)
-                    .border_color(t.hairline),
+                panel(&t, t.editor).size_full(),
             )
         });
         let dock = match region {

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, Context, ElementId, SharedString, Window, div, prelude::*, px};
 use yaat_agent::tasks::{self, Task, TaskStatus};
 use yaat_ui::{
-    components::{ButtonKind, ButtonSize, Clickable, Surfaces, button},
+    components::{ButtonKind, ButtonSize, Surfaces, button},
     motion,
     theme::{fonts, metrics, space},
 };
@@ -317,8 +317,7 @@ impl AgentView {
                 .gap(px(space::S6))
                 .px(px(space::S10))
                 .py(px(space::S8))
-                .card(&t)
-                .clickable(&t)
+                .clickable_card(&t)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     open.open(ti);
                     cx.notify();

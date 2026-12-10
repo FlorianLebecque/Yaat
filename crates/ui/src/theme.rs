@@ -83,6 +83,16 @@ impl Shadow {
     }
 }
 
+/// How a surface's corners are drawn at its radius.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corners {
+    /// Rounded.
+    Round,
+    /// Cut straight across, a chamfer as long as the radius (CSS
+    /// `corner-shape: bevel`).
+    Bevel,
+}
+
 /// The design language: how surfaces are shaped, separated and raised,
 /// apart from their colours. Views read sizes from here, not from consts, so
 /// a theme can change them.
@@ -112,6 +122,9 @@ pub struct Style {
     pub panel_shadow: Shadow,
     /// Menus, popovers and modals.
     pub raised_shadow: Shadow,
+    /// Panels, raised surfaces, cards, fields and the active tab: rounded or
+    /// bevelled at their radius.
+    pub corners: Corners,
     pub font_ui: &'static str,
     pub font_code: &'static str,
     /// Panel titles and headings.
@@ -142,6 +155,7 @@ impl Style {
             border_width: 1.,
             panel_shadow: Shadow::Soft,
             raised_shadow: Shadow::Soft,
+            corners: Corners::Round,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
             font_display: FONT_UI,
@@ -167,6 +181,7 @@ impl Style {
             border_width: 1.,
             panel_shadow: Shadow::None,
             raised_shadow: Shadow::None,
+            corners: Corners::Round,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
             font_display: FONT_UI,
@@ -227,6 +242,7 @@ impl Style {
             border_width: l(self.border_width, to.border_width),
             panel_shadow: self.panel_shadow.mix(to.panel_shadow, t),
             raised_shadow: self.raised_shadow.mix(to.raised_shadow, t),
+            corners: pick.corners,
             font_ui: pick.font_ui,
             font_code: pick.font_code,
             font_display: pick.font_display,

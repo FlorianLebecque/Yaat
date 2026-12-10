@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, sync::Mutex};
 use gpui::Hsla;
 use serde_json::{Map, Value};
 
-use super::{Shadow, Style, Theme, color::{format_color, parse_color}};
+use super::{Corners, Shadow, Style, Theme, color::{format_color, parse_color}};
 
 /// The variants a theme has: both, or one shown in either mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,7 +184,13 @@ pub fn apply_style(style: &mut Style, v: &Value, out: &mut Problems) {
     }
     for (key, v) in map.iter().filter(|(k, _)| *k != DEPRECATED_DEPTH) {
         let at = format!("style.{key}");
-        if let Some(slot) = find(SHADOWS, key) {
+        if key == "corners" {
+            match v.as_str() {
+                Some("round") => style.corners = Corners::Round,
+                Some("bevel") => style.corners = Corners::Bevel,
+                _ => out.push(&at, &format!("{v} is not \"round\" or \"bevel\" (ignored)")),
+            }
+        } else if let Some(slot) = find(SHADOWS, key) {
             match shadow_of(v) {
                 Some(shadow) => *slot(style) = shadow,
                 None => out.push(&at, &format!("{v} is not \"none\", \"soft\" or {{ \"x\": n, \"y\": n }} (ignored)")),
@@ -325,6 +331,7 @@ pub fn commented_values(dark: Theme, light: Theme, modes: Modes) -> String {
     for (key, slot) in SHADOWS {
         text += &line(key, shadow_value(*slot(&mut style)).to_string());
     }
+    text += &line("corners", Value::from(if style.corners == Corners::Bevel { "bevel" } else { "round" }).to_string());
     for (key, slot) in FONTS {
         text += &line(key, Value::from(*slot(&mut style)).to_string());
     }

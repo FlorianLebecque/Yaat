@@ -6,7 +6,7 @@ use gpui::{AnyElement, Context, ElementId, FontWeight, SharedString, div, prelud
 use yaat_agent::claude::ask;
 use yaat_core::rendered::text_select::Break;
 use yaat_ui::{
-    components::{ButtonKind, ButtonSize, ChipTone, Clickable, Surfaces, button, button_base, chip, disabled_button, line},
+    components::{ButtonKind, ButtonSize, ChipTone, Surfaces, button, button_base, chip, disabled_button, line},
     motion::Enter,
     theme::{fonts, metrics, space},
 };
@@ -218,8 +218,7 @@ impl AgentView {
                     .gap(px(space::S4))
                     .px(px(space::S10))
                     .py(px(space::S8))
-                    .card(&t)
-                    .clickable(&t)
+                    .clickable_card(&t)
                     .text_size(px(fonts::SECONDARY))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_modal(Modal::Graph, at, window, cx)))
                     // In the graph's pages, its own page grows out of it.
