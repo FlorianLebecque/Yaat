@@ -66,12 +66,12 @@ const CAPTURES: &[(&str, Kind)] = &[
     ("type.builtin", Kind::Type),
     ("variable.builtin", Kind::VariableBuiltin),
     ("variable.parameter", Kind::Parameter),
+    // Markdown's.
+    ("text.title", Kind::Keyword),
+    ("text.literal", Kind::String),
+    ("text.reference", Kind::Function),
+    ("text.uri", Kind::Label),
 ];
-
-/// A capture that clears the color under it (`@none`), so code injected into
-/// a string-colored node keeps the default color where its own grammar sets
-/// none. Its index follows [`CAPTURES`].
-const NONE: &str = "none";
 
 /// Colored spans of one line: byte ranges into that line, without its newline.
 pub type LineSpans = Vec<(Range<usize>, Kind)>;
@@ -98,10 +98,11 @@ pub enum Language {
     Cmake,
     Sql,
     Vue,
+    Markdown,
 }
 
 impl Language {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Rust,
         Self::Python,
         Self::JavaScript,
@@ -122,6 +123,7 @@ impl Language {
         Self::Cmake,
         Self::Sql,
         Self::Vue,
+        Self::Markdown,
     ];
 
     /// The id settings use for per-language sections: `"[rust]"`.
@@ -147,6 +149,7 @@ impl Language {
             Self::Cmake => "cmake",
             Self::Sql => "sql",
             Self::Vue => "vue",
+            Self::Markdown => "markdown",
         }
     }
 
@@ -156,7 +159,7 @@ impl Language {
             Self::Rust | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Go | Self::CSharp | Self::Php => Some("//"),
             Self::Python | Self::Bash | Self::Toml | Self::Yaml | Self::Cmake => Some("#"),
             Self::Sql => Some("--"),
-            Self::Json | Self::Xml | Self::Html | Self::Css | Self::Vue => None,
+            Self::Json | Self::Xml | Self::Html | Self::Css | Self::Vue | Self::Markdown => None,
         }
     }
 
@@ -185,6 +188,7 @@ impl Language {
             "cmake" => Self::Cmake,
             "sql" => Self::Sql,
             "vue" => Self::Vue,
+            "md" | "markdown" | "mdx" => Self::Markdown,
             _ => match path.file_name()?.to_str()? {
                 "Cargo.lock" => Self::Toml,
                 "CMakeLists.txt" => Self::Cmake,
@@ -241,6 +245,8 @@ impl Language {
             Self::Cmake => tree_sitter_cmake::LANGUAGE.into(),
             Self::Sql => tree_sitter_sequel::LANGUAGE.into(),
             Self::Vue => tree_sitter_vue_next::LANGUAGE.into(),
+            // Blocks only: each block's inline text is injected (`markdown_inline`).
+            Self::Markdown => tree_sitter_md::LANGUAGE.into(),
         }
     }
 
@@ -298,15 +304,62 @@ impl Language {
                 include_str!("syntax/queries/vue-injections.scm").into(),
                 "",
             ),
+            // Headings, lists, quotes and fences; their text comes from the
+            // inline grammar, a fence's code from the language it names.
+            Self::Markdown => (
+                markdown_block_highlights(),
+                include_str!("syntax/queries/markdown-injections.scm").into(),
+                "",
+            ),
         };
-        let mut config =
-            HighlightConfiguration::new(self.grammar(), self.id(), &highlights, &injections, locals)
-                .inspect_err(|e| eprintln!("yaat: {self:?} highlight query: {e}"))
-                .ok()?;
-        let names: Vec<&str> = CAPTURES.iter().map(|(name, _)| *name).chain([NONE]).collect();
-        config.configure(&names);
-        Some(config)
+        configure(self.grammar(), self.id(), &highlights, &injections, locals)
     }
+}
+
+/// A highlight configuration naming our captures, `None` (and a message) when
+/// a query does not fit its grammar.
+fn configure(
+    grammar: tree_sitter::Language,
+    name: &str,
+    highlights: &str,
+    injections: &str,
+    locals: &str,
+) -> Option<HighlightConfiguration> {
+    let mut config = HighlightConfiguration::new(grammar, name, highlights, injections, locals)
+        .inspect_err(|e| eprintln!("yaat: {name} highlight query: {e}"))
+        .ok()?;
+    let names: Vec<&str> = CAPTURES.iter().map(|(name, _)| *name).collect();
+    config.configure(&names);
+    Some(config)
+}
+
+/// Markdown's block query without coloring a fence as a whole: a host's color
+/// stays under the code injected into it, so a fence's code would be a string
+/// wherever its own language colors nothing. (`@none` cannot clear it: when a
+/// host capture and an injected one start at the same byte, the injected one
+/// comes first and ends up under it.)
+fn markdown_block_highlights() -> String {
+    let query = tree_sitter_md::HIGHLIGHT_QUERY_BLOCK;
+    let fence = "  (fenced_code_block)\n";
+    debug_assert!(query.contains(fence), "tree-sitter-md's block query changed");
+    query.replacen(fence, "", 1)
+}
+
+/// Markdown's inline grammar (emphasis, code spans, links), which only ever
+/// comes injected into the block grammar's paragraphs and headings.
+fn markdown_inline() -> Option<&'static HighlightConfiguration> {
+    static CONFIG: OnceLock<Option<HighlightConfiguration>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            configure(
+                tree_sitter_md::INLINE_LANGUAGE.into(),
+                "markdown_inline",
+                tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+                tree_sitter_md::INJECTION_QUERY_INLINE,
+                "",
+            )
+        })
+        .as_ref()
 }
 
 /// The configuration for a language another one injects, by the name its
@@ -314,6 +367,9 @@ impl Language {
 /// a heredoc's `HTML`), or a whole start tag (`<script setup lang="ts">`,
 /// from the Vue query), read for its `lang`.
 fn injected(name: &str) -> Option<&'static HighlightConfiguration> {
+    if name == "markdown_inline" {
+        return markdown_inline();
+    }
     let language = match name.strip_prefix('<') {
         Some(tag) => tag_language(tag),
         None => Language::for_name(name),
@@ -349,17 +405,16 @@ pub fn highlight(language: Language, source: &str) -> Option<Vec<LineSpans>> {
         .chain(source.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
     let mut lines: Vec<LineSpans> = vec![Vec::new(); line_starts.len()];
-    // `None` for `@none`, which clears the color of what it wraps.
-    let mut stack: Vec<Option<Kind>> = Vec::new();
+    let mut stack: Vec<Kind> = Vec::new();
 
     for event in events {
         match event.ok()? {
-            HighlightEvent::HighlightStart(h) => stack.push(CAPTURES.get(h.0).map(|c| c.1)),
+            HighlightEvent::HighlightStart(h) => stack.push(CAPTURES[h.0].1),
             HighlightEvent::HighlightEnd => {
                 stack.pop();
             }
             HighlightEvent::Source { start, end } => {
-                let Some(&Some(kind)) = stack.last() else { continue };
+                let Some(&kind) = stack.last() else { continue };
                 // A span can cross lines (block comments, strings): cut it per line.
                 let mut line = line_starts.partition_point(|&s| s <= start) - 1;
                 let mut from = start;
@@ -539,6 +594,26 @@ mod tests {
         assert!(script.contains(&("const".into(), Kind::Keyword)));
         assert!(script.contains(&("number".into(), Kind::Type)), "{script:?}");
         assert!(colored(Language::Vue, src, 7).contains(&("color".into(), Kind::Property)));
+    }
+
+    #[test]
+    fn markdown_colors_blocks_inline_text_and_fences() {
+        let src = "# Title\n\nSome `code` and a [link](http://x).\n\n```rust\nfn main() {}\n```\n";
+        assert!(colored(Language::Markdown, src, 0).contains(&("Title".into(), Kind::Keyword)));
+        let para = colored(Language::Markdown, src, 2);
+        assert!(para.contains(&("code".into(), Kind::String)), "{para:?}");
+        assert!(para.contains(&("link".into(), Kind::Function)), "{para:?}");
+        assert!(para.contains(&("http://x".into(), Kind::Label)), "{para:?}");
+        let code = colored(Language::Markdown, src, 5);
+        assert!(code.contains(&("fn".into(), Kind::Keyword)), "{code:?}");
+        // The fence's code is not a string where Rust colors nothing.
+        assert!(!code.iter().any(|(t, k)| t.contains("main") && *k == Kind::String), "{code:?}");
+    }
+
+    #[test]
+    fn markdown_folds_by_section() {
+        let src = "# A\ntext\n## B\nmore\n# C\n";
+        assert_eq!(shown(Language::Markdown, src), vec![(0, 1..4, 0), (2, 3..4, 0)]);
     }
 
     #[test]

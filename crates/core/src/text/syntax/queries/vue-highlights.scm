@@ -36,7 +36,3 @@
   "]"
 ] @punctuation.delimiter
 
-; Code inside {{ }} and directive values keeps the default color where the
-; injected TypeScript leaves it.
-(interpolation (raw_text) @none)
-(directive_attribute (quoted_attribute_value) @none)
