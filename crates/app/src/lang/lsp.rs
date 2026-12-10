@@ -11,7 +11,6 @@ use std::{
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, div, prelude::*, px};
 use serde::{Deserialize, Serialize};
-use yaat_core::text::syntax::Language;
 use yaat_lsp::{Client, Diagnostic, Encoding, ServerEvent, Severity, servers};
 use yaat_ui::{
     components::tip,
@@ -314,7 +313,7 @@ impl Lsp {
             return;
         }
         let settings = registry::settings::<LspSettings>(cx, None);
-        let Some(language) = Language::for_path(path) else { return };
+        let Some(language) = crate::editor::buffers::language_of(path, cx) else { return };
         if !settings.enabled {
             return;
         }

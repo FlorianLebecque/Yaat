@@ -11,6 +11,9 @@ use std::{ops::Range, path::Path, sync::OnceLock};
 
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
+mod associations;
+pub use associations::Associations;
+
 /// What a span of code is. The theme maps each kind to a color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
