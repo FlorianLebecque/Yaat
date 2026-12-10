@@ -25,7 +25,7 @@ Yaat is an editor built around coding agents. Claude Code, OpenCode or any other
 - Mermaid flowcharts and sequence diagrams, drawn in Markdown previews and in agent replies.
 - Images, SVG (redrawn sharp at any size) and PDF (rendered with [hayro](https://github.com/LaurenzV/hayro), pure Rust).
 
-![A PDF and the SVG logo, side by side](docs/screenshots/pdf-and-svg.png)
+![A PDF and the SVG icon, side by side](docs/screenshots/pdf-and-svg.png)
 
 ![Yaat's own architecture as a LikeC4 system context view](docs/screenshots/c4.png)
 
