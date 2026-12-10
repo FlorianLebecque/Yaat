@@ -59,7 +59,7 @@ fn main() {
         }
         // Every feature registers its commands, keys and settings here.
         Registry::install(
-            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &viewers::image::ImageModule, &TerminalModule, &AgentModule, &render::text_select::TextSelectModule, &shell::settings_view::SettingsModule, &files::projects::ProjectsModule, &lang::lsp::LspModule, &git::GitModule, &git::issues::IssuesModule, &editor::encoding::EncodingModule],
+            &[&WorkspaceModule, &AppearanceModule, &EditorModule, &FileTreeModule, &C4Module, &MarkdownModule, &viewers::image::ImageModule, &viewers::pdf::PdfModule, &TerminalModule, &AgentModule, &render::text_select::TextSelectModule, &shell::settings_view::SettingsModule, &files::projects::ProjectsModule, &lang::lsp::LspModule, &git::GitModule, &git::issues::IssuesModule, &editor::encoding::EncodingModule],
             shell::settings::user_path().as_deref(),
             cx,
         );

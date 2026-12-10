@@ -7116,6 +7116,7 @@ dependencies = [
  "encoding_rs",
  "gpui",
  "gpui_platform",
+ "image",
  "notify",
  "rodio",
  "serde",
