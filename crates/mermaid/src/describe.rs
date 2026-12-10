@@ -1,5 +1,6 @@
 //! A parsed Mermaid diagram as text an agent reads (Yaat's `mermaid_check`):
-//! whether Yaat draws it, what it shows, and the lines it could not read.
+//! whether Yaat draws it, what it shows, the lines it could not read, and
+//! those it draws but other Mermaid renderers reject.
 //! Line numbers are offset by `first_line - 1`, so they point into the file
 //! the diagram came from.
 
@@ -14,14 +15,14 @@ use crate::{
 /// `first_line`: the line of the file the diagram's source starts on.
 pub fn diagram(d: &Diagram, first_line: usize) -> String {
     let mut out = String::new();
-    let errors = match d {
+    let (errors, warnings) = match d {
         Diagram::Flowchart(f) => {
             flowchart_text(f, &mut out);
-            &f.errors
+            (&f.errors, f.warnings.as_slice())
         }
         Diagram::Sequence(s) => {
             sequence_text(s, &mut out);
-            &s.errors
+            (&s.errors, [].as_slice())
         }
         Diagram::Unsupported { kind } if kind.is_empty() => return "Empty: no diagram.\n".into(),
         Diagram::Unsupported { kind } => {
@@ -30,7 +31,8 @@ pub fn diagram(d: &Diagram, first_line: usize) -> String {
             );
         }
     };
-    problems(errors, first_line, &mut out);
+    problems("Lines Yaat could not read (skipped in the drawing):", errors, first_line, &mut out);
+    problems("Lines Yaat draws but other Mermaid renderers (GitHub, mermaid.js) reject:", warnings, first_line, &mut out);
     out
 }
 
@@ -146,11 +148,12 @@ fn sequence_text(s: &Sequence, out: &mut String) {
     }
 }
 
-fn problems(errors: &[ParseError], first_line: usize, out: &mut String) {
+fn problems(heading: &str, errors: &[ParseError], first_line: usize, out: &mut String) {
     if errors.is_empty() {
         return;
     }
-    out.push_str("Lines Yaat could not read (skipped in the drawing):\n");
+    out.push_str(heading);
+    out.push('\n');
     for e in errors {
         let _ = writeln!(out, "- line {}: {}", e.line + first_line - 1, e.message);
     }
@@ -201,5 +204,15 @@ mod tests {
         let text = diagram(&d, 10);
         assert!(text.contains("- line 12: "), "{text}");
         assert!(diagram(&parse("gantt\n  title Plan"), 1).starts_with("A `gantt` diagram: Yaat does not draw this type"));
+    }
+
+    #[test]
+    fn keyword_node_ids_are_drawn_but_warned_about() {
+        let d = parse("graph LR\n  c4 --> graph[graph: Graphviz]\n  mermaid --> graph & graph\n  A --> End");
+        let text = diagram(&d, 5);
+        assert!(text.contains("Yaat draws it."), "{text}");
+        assert!(text.contains("reject:\n- line 6: node id `graph` is a Mermaid keyword"), "{text}");
+        assert_eq!(text.matches("- line 7: node id `graph`").count(), 1, "{text}");
+        assert!(!text.contains("`End`"), "{text}");
     }
 }
