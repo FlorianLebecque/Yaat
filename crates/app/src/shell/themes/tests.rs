@@ -1,5 +1,5 @@
 use gpui::{Hsla, Rgba};
-use yaat_ui::theme::{Corners, Shadow, Style, color::{format_color, parse_color}};
+use yaat_ui::theme::{Corners, Shadow, Style, Texture, color::{format_color, parse_color}};
 
 use super::*;
 
@@ -285,6 +285,35 @@ fn embedded_themes_have_enough_contrast() {
         }
     }
     assert!(failures.is_empty(), "{} pairs below their contrast:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A texture's lines stay a whisper on the backdrop they lie on: they mark
+/// the gutters and never compete with anything drawn over them.
+#[test]
+fn textures_are_faint_and_read_from_files() {
+    for e in EMBEDDED {
+        for dark in [true, false] {
+            let theme = shipped(e.name, dark).unwrap().0;
+            if theme.style.texture == Texture::None {
+                continue;
+            }
+            let ground = over(theme.backdrop, if theme.is_dark { gpui::black() } else { gpui::white() });
+            let ratio = contrast(over(theme.texture, ground), ground);
+            assert!(ratio < 1.15, "{}: texture {} on the backdrop at {ratio:.2}:1", e.name, format_color(theme.texture));
+        }
+    }
+    assert_eq!(shipped("amber", true).unwrap().0.style.texture, Texture::Scanlines);
+    assert_eq!(shipped("punk-runner", false).unwrap().0.style.texture, Texture::Grid);
+    assert_eq!(shipped("retro-arcade", true).unwrap().0.style.texture, Texture::Confetti);
+    let (theme, problems) = from_text(
+        "dots",
+        r##"{ "style": { "texture": "confetti" }, "dark": { "texture": "#ffffff08", "confetti": ["#ff000040", "#00ff0040"] } }"##,
+        true,
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(close(theme.confetti[1], parse_color("#00ff0040").unwrap()) && theme.confetti[2].a == 0.);
+    let (_, problems) = from_text("bad", r#"{ "style": { "texture": "plaid" }, "dark": { "confetti": "red" } }"#, true);
+    assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
 #[test]

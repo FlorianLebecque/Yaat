@@ -2,6 +2,7 @@
 {
   "extends": "solid",
   "style": {
+    "texture": "scanlines",  // --surface-texture: scanlines, 1px every 3px
     "label_tracking": 0.01,  // --label-tracking: 0.01em
     "display_tracking": 0.04,  // --heading-tracking: 0.04em
     "panel_gap": 4,  // --frame-gutter 4px: viewports in a thin bezel
@@ -49,6 +50,7 @@
     "info": "oklch(0.68 0.15 245)",  // --info
     // no shadows in this preset
     "shadow": "oklch(0 0 0 / 0.3)",
+    "texture": "oklch(0.8 0.15 68 / 0.035)",  // --scanline, phosphor on the glass
     // agent: red-orange, the one warm hue apart from amber
     "origin": { "user": "oklch(0.8 0.15 68)", "agent": "oklch(0.72 0.14 40)", "system": "oklch(0.86 0.11 76 / 0.7)" },
     // designed: near-monochrome phosphor, varied by lightness and chroma (hue 45-95); comments dim amber
@@ -117,6 +119,7 @@
     "success": "oklch(0.53 0.17 150)",  // --success
     "info": "oklch(0.55 0.16 245)",  // --info
     "shadow": "oklch(0 0 0 / 0.3)",
+    "texture": "oklch(0.45 0.06 60 / 0.05)",  // --scanline, ink on the paper
     // agent: red-orange ink
     "origin": { "user": "oklch(0.62 0.15 62)", "agent": "oklch(0.55 0.15 38)", "system": "oklch(0.29 0.05 58 / 0.7)" },
     // designed: brown-amber inks of one hue family, varied by lightness and chroma

@@ -9,6 +9,8 @@ pub mod file;
 
 use gpui::{Hsla, Rgba, rgb};
 
+pub use crate::texture::Texture;
+
 fn alpha(hex: u32, a: f32) -> Hsla {
     let c: Rgba = rgb(hex);
     Hsla::from(Rgba { a, ..c })
@@ -52,6 +54,10 @@ pub struct Theme {
     pub info: Hsla,
     /// Neutral shadow; never tinted.
     pub shadow: Hsla,
+    /// The texture's lines (scanlines, grid, the confetti's stripes), and
+    /// the confetti's four hues: faint, it lies only in the gutters.
+    pub texture: Hsla,
+    pub confetti: [Hsla; 4],
     pub syntax: Syntax,
     /// The terminal's 16 ANSI colours, from the syntax hues.
     pub ansi: [Hsla; 16],
@@ -125,6 +131,8 @@ pub struct Style {
     /// Panels, raised surfaces, cards, fields and the active tab: rounded or
     /// bevelled at their radius.
     pub corners: Corners,
+    /// The pattern behind the panels, in the gutters between them.
+    pub texture: Texture,
     pub font_ui: &'static str,
     pub font_code: &'static str,
     /// Panel titles and headings.
@@ -156,6 +164,7 @@ impl Style {
             panel_shadow: Shadow::Soft,
             raised_shadow: Shadow::Soft,
             corners: Corners::Round,
+            texture: Texture::None,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
             font_display: FONT_UI,
@@ -182,6 +191,7 @@ impl Style {
             panel_shadow: Shadow::None,
             raised_shadow: Shadow::None,
             corners: Corners::Round,
+            texture: Texture::None,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
             font_display: FONT_UI,
@@ -243,6 +253,7 @@ impl Style {
             panel_shadow: self.panel_shadow.mix(to.panel_shadow, t),
             raised_shadow: self.raised_shadow.mix(to.raised_shadow, t),
             corners: pick.corners,
+            texture: pick.texture,
             font_ui: pick.font_ui,
             font_code: pick.font_code,
             font_display: pick.font_display,
@@ -361,6 +372,8 @@ impl Theme {
             success: alpha(0xb9d98c, 1.),
             info: alpha(0x8fc8ff, 1.),
             shadow: alpha(0x000000, 0.35),
+            texture: alpha(0xffffff, 0.),
+            confetti: [alpha(0xffffff, 0.); 4],
             syntax: Syntax::dark(),
             ansi: [0x2a2c31, 0xf28b82, 0xb9d98c, 0xe6c87a, 0x8fc8ff, 0xc3a6ff, 0x7fd8c4, 0xc8ccd3, 0x5c626d, 0xffa69e, 0xcfe8a8, 0xf2d892, 0xb0d8ff, 0xd8c4ff, 0xa0ead8, 0xeceef1].map(|c| alpha(c, 1.)),
             origin: Origins {
@@ -401,6 +414,8 @@ impl Theme {
             success: alpha(0x4f7a1f, 1.),
             info: alpha(0x2f6db3, 1.),
             shadow: alpha(0x000000, 0.14),
+            texture: alpha(0x000000, 0.),
+            confetti: [alpha(0x000000, 0.); 4],
             syntax: Syntax::light(),
             // "White" stays readable on the light surface.
             ansi: [0x1c1f24, 0xb3261e, 0x4f7a1f, 0x8a6a10, 0x2f6db3, 0x7a4fd0, 0x167a6a, 0x6b717c, 0x434852, 0xd0453a, 0x5f8f2a, 0x9a6700, 0x3f82cc, 0x8f62e0, 0x1d8f7c, 0x80868f].map(|c| alpha(c, 1.)),
@@ -524,6 +539,8 @@ impl Theme {
             success: m(self.success, to.success),
             info: m(self.info, to.info),
             shadow: m(self.shadow, to.shadow),
+            texture: m(self.texture, to.texture),
+            confetti: std::array::from_fn(|i| m(self.confetti[i], to.confetti[i])),
             syntax: self.syntax.mix(&to.syntax, t),
             ansi: std::array::from_fn(|i| m(self.ansi[i], to.ansi[i])),
             origin: Origins {

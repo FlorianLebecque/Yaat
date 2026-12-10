@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, sync::Mutex};
 use gpui::Hsla;
 use serde_json::{Map, Value};
 
-use super::{Corners, Shadow, Style, Theme, color::{format_color, parse_color}};
+use super::{Corners, Shadow, Style, Texture, Theme, color::{format_color, parse_color}};
 
 /// The variants a theme has: both, or one shown in either mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +133,7 @@ const COLORS: &[(&str, Slot<Theme, Hsla>)] = &[
     ("success", |t| &mut t.success),
     ("info", |t| &mut t.info),
     ("shadow", |t| &mut t.shadow),
+    ("texture", |t| &mut t.texture),
 ];
 const SYNTAX: &[(&str, Slot<Theme, Hsla>)] = &[
     ("keyword", |t| &mut t.syntax.keyword),
@@ -184,7 +185,12 @@ pub fn apply_style(style: &mut Style, v: &Value, out: &mut Problems) {
     }
     for (key, v) in map.iter().filter(|(k, _)| *k != DEPRECATED_DEPTH) {
         let at = format!("style.{key}");
-        if key == "corners" {
+        if key == "texture" {
+            match v.as_str().and_then(Texture::from_name) {
+                Some(texture) => style.texture = texture,
+                None => out.push(&at, &format!("{v} is not \"none\", \"scanlines\", \"grid\" or \"confetti\" (ignored)")),
+            }
+        } else if key == "corners" {
             match v.as_str() {
                 Some("round") => style.corners = Corners::Round,
                 Some("bevel") => style.corners = Corners::Bevel,
@@ -275,6 +281,17 @@ pub fn apply_colors(theme: &mut Theme, v: &Value, variant: &str, out: &mut Probl
                     }
                 }
             }
+            "confetti" => match v.as_array() {
+                Some(list) if list.len() <= 4 => {
+                    for (i, v) in list.iter().enumerate() {
+                        match color_of(v) {
+                            Ok(c) => theme.confetti[i] = c,
+                            Err(e) => out.push(&format!("{at}[{i}]"), &format!("{e} (ignored)")),
+                        }
+                    }
+                }
+                _ => out.push(&at, "must be a list of at most 4 colours (ignored)"),
+            },
             "ansi" => match v.as_array() {
                 Some(list) if list.len() <= 16 => {
                     for (i, v) in list.iter().enumerate() {
@@ -332,6 +349,7 @@ pub fn commented_values(dark: Theme, light: Theme, modes: Modes) -> String {
         text += &line(key, shadow_value(*slot(&mut style)).to_string());
     }
     text += &line("corners", Value::from(if style.corners == Corners::Bevel { "bevel" } else { "round" }).to_string());
+    text += &line("texture", Value::from(style.texture.name()).to_string());
     for (key, slot) in FONTS {
         text += &line(key, Value::from(*slot(&mut style)).to_string());
     }
@@ -351,6 +369,8 @@ pub fn commented_values(dark: Theme, light: Theme, modes: Modes) -> String {
             }
             text += "    // },\n";
         }
+        let confetti: Vec<String> = theme.confetti.iter().map(|c| format!("\"{}\"", format_color(*c))).collect();
+        text += &format!("    // \"confetti\": [{}],\n", confetti.join(", "));
         let ansi: Vec<String> = theme.ansi.iter().map(|c| format!("\"{}\"", format_color(*c))).collect();
         text += &format!("    // \"ansi\": [{}],\n  }},\n", ansi.join(", "));
     }

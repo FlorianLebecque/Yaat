@@ -23,7 +23,9 @@
 //! `raised_shadow` are `"none"`, `"soft"` or a hard offset `{ "x": 4, "y": 4 }`,
 //! fonts are family names (Yaat bundles Space Grotesk, Chakra Petch,
 //! Righteous and Nunito Sans), `label_tracking` and `display_tracking` letter
-//! spacing in em (negative tightens), `corners` `"round"` or `"bevel"`. The old `"depth": true` / `false` still reads,
+//! spacing in em (negative tightens), `corners` `"round"` or `"bevel"`,
+//! `texture` `"none"`, `"scanlines"`, `"grid"` or `"confetti"` behind the panels,
+//! drawn in a variant's `texture` colour (and `confetti`, four hues). The old `"depth": true` / `false` still reads,
 //! as both shadows soft / none, and is reported as deprecated. Colours are
 //! `#rgb`, `#rrggbb`, `#rrggbbaa` or `oklch(L C H)` / `oklch(L C H / A)`;
 //! `ansi` overrides the first colours of the 16, and the status colours a

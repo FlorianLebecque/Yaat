@@ -6,6 +6,7 @@
 {
   "extends": "solid",
   "style": {
+    "texture": "grid",  // --surface-texture: a 32px HUD grid
     "label_tracking": 0.08,  // --label-tracking: 0.08em
     "display_tracking": 0.06,  // --heading-tracking: 0.06em
     "panel_gap": 3,           // --frame-gutter: 3px
@@ -43,6 +44,7 @@
     "success": "oklch(0.68 0.16 152)",  // --success
     "info": "oklch(0.68 0.15 245)",  // --info
     "shadow": "oklch(0.8 0.13 185 / 0.28)",     // the one glow: a teal halo
+    "texture": "oklch(0.8 0.12 185 / 0.03)",  // --hud-grid
     "origin": {
       "user": "oklch(0.66 0.235 13)",
       "agent": "oklch(0.76 0.15 55)",           // sodium orange
@@ -91,6 +93,7 @@
     "success": "oklch(0.53 0.17 150)",  // --success
     "info": "oklch(0.55 0.16 245)",  // --info
     "shadow": "oklch(0.2 0.03 210 / 0.3)",      // daylight: a crisp teal-black drop, no glow
+    "texture": "oklch(0.45 0.06 205 / 0.045)",  // --hud-grid
     "origin": {
       "user": "oklch(0.55 0.215 13)",
       "agent": "oklch(0.6 0.16 55)",

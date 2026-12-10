@@ -9,6 +9,7 @@ use gpui::{
 use yaat_ui::{
     Theme,
     Shadow,
+    texture::{self, Texture},
     components::{IconShape, ShadowSize, Shape, Surface, glass, icon_button_base, panel},
     motion::{self, Enter},
     theme::{fonts, space},
@@ -182,6 +183,8 @@ impl Render for Workspace {
                     .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedTab>, window, cx| {
                         this.on_tab_drag_move(event, window, cx)
                     }))
+                    // The style's texture, under the panels: it shows in the gutters.
+                    .when(t.style.texture != Texture::None && !t.style.flush(), |d| d.child(texture::backdrop(&t)))
                     .children(self.render_dock(&shown, DockSide::Left, window, cx))
                     .child(
                         div()

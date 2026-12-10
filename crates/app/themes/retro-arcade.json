@@ -5,6 +5,7 @@
 {
   "extends": "solid",
   "style": {
+    "texture": "confetti",  // --surface-texture: dots, rings and a diagonal stripe
     "label_tracking": 0.03,  // --label-tracking: 0.03em
     "display_tracking": 0.01,  // --heading-tracking: 0.01em
     "panel_gap": 16,          // --frame-gutter: 16px, room for the confetti and the offset
@@ -40,6 +41,8 @@
     "success": "oklch(0.72 0.16 152)",  // --success
     "info": "oklch(0.76 0.11 218)",  // --info
     "shadow": "oklch(0.55 0.11 192)",           // --memphis-offset, a colour not a shade
+    "texture": "oklch(0.95 0.015 95 / 0.018)",  // --memphis-stripe
+    "confetti": ["oklch(0.6 0.12 30 / 0.18)", "oklch(0.6 0.15 262 / 0.18)", "oklch(0.65 0.1 170 / 0.16)", "oklch(0.8 0.13 100 / 0.13)"],  // --memphis-coral, blue, mint, lemon
     "origin": {
       "user": "oklch(0.68 0.16 258)",
       "agent": "oklch(0.74 0.14 30)",           // coral
@@ -88,6 +91,8 @@
     "success": "oklch(0.5 0.13 150)",  // --success
     "info": "oklch(0.52 0.11 218)",  // --info
     "shadow": "oklch(0.66 0.12 192)",           // teal offset
+    "texture": "oklch(0.2 0.03 275 / 0.025)",  // --memphis-stripe
+    "confetti": ["oklch(0.8 0.1 30 / 0.4)", "oklch(0.7 0.13 262 / 0.3)", "oklch(0.78 0.1 170 / 0.4)", "oklch(0.88 0.13 100 / 0.5)"],  // --memphis-coral, blue, mint, lemon
     "origin": {
       "user": "oklch(0.5 0.22 262)",
       "agent": "oklch(0.6 0.17 30)",
