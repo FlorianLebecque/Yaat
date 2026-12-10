@@ -1,4 +1,4 @@
-![Yaat logo: a yacht on lines of code](crates/app/assets/logo.svg)
+![Yaat icon: a boat whose decks are lines of code](crates/app/assets/icon/yaat.svg)
 
 # Yaat
 
