@@ -15,6 +15,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use yaat_agent::{
+    AttachmentContent,
     AgentSession, Attachment, FileEdit, TaskInfo, TokenUsage,
     acp::{AcpConfig, AcpSession, McpServer},
     claude::{
@@ -46,6 +47,7 @@ mod commands;
 mod events;
 mod graph_modal;
 mod header;
+mod images;
 mod model_picker;
 mod prompt;
 mod questions;
@@ -143,12 +145,13 @@ enum PermState {
 }
 
 enum EntryKind {
-    /// A prompt and the names of the files sent with it.
-    User(SharedString, Vec<SharedString>),
+    /// A prompt, the names of the files sent with it and its images.
+    User(SharedString, Vec<SharedString>, Vec<Arc<gpui::Image>>),
     /// A reply, shown at an even pace as it streams.
     /// Rendered as Markdown; `doc` is parsed from `text` whenever it grows.
     Assistant { text: String, doc: Doc, reveal: Reveal },
-    Tool { name: SharedString, summary: SharedString, state: ToolState, output: Option<SharedString> },
+    /// `images`: those its result returned.
+    Tool { name: SharedString, summary: SharedString, state: ToolState, output: Option<SharedString>, images: Vec<Arc<gpui::Image>> },
     /// `always`: the rules "Always" saves, joined; empty when none is offered.
     Permission { request_id: String, tool: SharedString, summary: SharedString, always: SharedString, state: PermState },
     /// Claude's AskUserQuestion: answered by allowing the call with `answers` added to `input`.
@@ -428,11 +431,12 @@ impl AgentView {
     }
 
     /// A prompt of a reopened session's history.
-    fn replayed_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+    fn replayed_prompt(&mut self, text: String, images: &[yaat_agent::Image], cx: &mut Context<Self>) {
         if !self.entries.iter().any(|e| matches!(e.kind, EntryKind::User(..))) {
-            cx.emit(AgentViewEvent::Titled(text.clone().into()));
+            let title = if text.is_empty() { "Image".to_string() } else { text.clone() };
+            cx.emit(AgentViewEvent::Titled(title.into()));
         }
-        self.push(None, EntryKind::User(text.into(), Vec::new()));
+        self.push(None, EntryKind::User(text.into(), Vec::new(), images.iter().filter_map(images::image).collect()));
         self.turn += 1;
     }
 
@@ -556,8 +560,14 @@ impl AgentView {
             let title = if text.is_empty() { attachments[0].name.clone() } else { text.clone() };
             cx.emit(AgentViewEvent::Titled(title.into()));
         }
-        let files = attachments.iter().map(|a| SharedString::from(a.name.clone())).collect();
-        self.push(None, EntryKind::User(text.clone().into(), files));
+        let (mut files, mut shown) = (Vec::new(), Vec::new());
+        for a in &attachments {
+            match &a.content {
+                AttachmentContent::Image(i) if let Some(image) = images::image(i) => shown.push(image),
+                _ => files.push(SharedString::from(a.name.clone())),
+            }
+        }
+        self.push(None, EntryKind::User(text.clone().into(), files, shown));
         match self.start(cx).and_then(|s| s.prompt(&text, &attachments)) {
             Ok(()) => {
                 self.activity = THINKING.into();

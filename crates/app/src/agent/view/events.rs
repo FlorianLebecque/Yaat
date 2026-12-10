@@ -9,7 +9,7 @@ use yaat_agent::{AgentEvent, claude::ask, tasks};
 use yaat_core::rendered::markdown as md;
 use yaat_ui::motion::Reveal;
 
-use super::{AccountLimits, AgentView, AgentViewEvent, Backend, CACHE_TTL_DEFAULT, EntryKind, PermState, SlashCommands, THINKING, ToolState, truncate};
+use super::{images, AccountLimits, AgentView, AgentViewEvent, Backend, CACHE_TTL_DEFAULT, EntryKind, PermState, SlashCommands, THINKING, ToolState, truncate};
 use crate::agent::sounds::Tune;
 
 
@@ -104,14 +104,15 @@ impl AgentView {
                 let summary = tool_summary(&name, &input, &self.root);
                 let ix = self.push(
                     parent,
-                    EntryKind::Tool { name: tool_label(&name).into(), summary: summary.into(), state: ToolState::Running, output: None },
+                    EntryKind::Tool { name: tool_label(&name).into(), summary: summary.into(), state: ToolState::Running, output: None, images: Vec::new() },
                 );
                 self.tools.insert(id, ix);
             }
-            AgentEvent::ToolResult { tool_use_id, output, is_error, .. } => {
+            AgentEvent::ToolResult { tool_use_id, output, images: returned, is_error, .. } => {
                 if let Some(&ix) = self.tools.get(&tool_use_id)
-                    && let EntryKind::Tool { state, output: out, .. } = &mut self.entries[ix].kind
+                    && let EntryKind::Tool { state, output: out, images: shown, .. } = &mut self.entries[ix].kind
                 {
+                    *shown = returned.iter().filter_map(images::image).collect();
                     *state = if is_error { ToolState::Failed } else { ToolState::Done };
                     let root = format!("{}/", self.root.display());
                     let first = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().replace(&root, "");
@@ -239,7 +240,7 @@ impl AgentView {
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
             AgentEvent::PermissionMode(m) => self.mode = Some(m),
             AgentEvent::Effort(e) => self.effort = Some(e),
-            AgentEvent::UserPrompt { text, .. } => self.replayed_prompt(text, cx),
+            AgentEvent::UserPrompt { text, images } => self.replayed_prompt(text, &images, cx),
             AgentEvent::Model(m) => {
                 self.model = Some(m.into());
                 self.sync_efforts(cx);

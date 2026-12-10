@@ -13,6 +13,7 @@ use yaat_ui::{
 use super::{
     AgentView, EntryKind, PermState, ToolState,
     graph_modal::Modal,
+    images,
     questions::{CHOICE_MARK, Choice, OtherField, SUBMIT_KEY, choice_row},
 };
 use crate::{
@@ -33,7 +34,7 @@ impl AgentView {
         let tools: Vec<_> = steps
             .iter()
             .filter_map(|&ix| match &self.entries[ix].kind {
-                EntryKind::Tool { name, summary, state, output } => Some((name, summary, *state, output)),
+                EntryKind::Tool { name, summary, state, output, .. } => Some((name, summary, *state, output)),
                 _ => None,
             })
             .collect();
@@ -44,6 +45,14 @@ impl AgentView {
                 ToolState::Failed => t.warning,
             })
         };
+        // What the steps returned to see (screenshots, images read) shows whether or not they are.
+        let returned: Vec<_> = steps
+            .iter()
+            .flat_map(|&ix| match &self.entries[ix].kind {
+                EntryKind::Tool { images, .. } => images.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
         let running = tools.iter().rev().find(|x| x.2 == ToolState::Running);
         let failed = tools.iter().any(|x| x.2 == ToolState::Failed);
         let (state, label, detail): (ToolState, String, String) = match running {
@@ -132,6 +141,9 @@ impl AgentView {
                         })
                 })))
             })
+            .when(!returned.is_empty(), |d| {
+                d.child(div().pl(px(metrics::DOT + space::S6)).child(images::thumbnails(&returned, "returned", id, &t)))
+            })
             .into_any_element()
     }
 
@@ -161,7 +173,7 @@ impl AgentView {
         let e = &self.entries[ix];
         let pieces = selectable.then(|| self.select.group(e.id));
         let body: AnyElement = match &e.kind {
-            EntryKind::User(text, files) => div()
+            EntryKind::User(text, files, shown) => div()
                 .ml(px(space::S24 + space::S8))
                 .p(px(metrics::GAP))
                 .flex()
@@ -170,6 +182,7 @@ impl AgentView {
                 .rounded(px(t.style.row_radius))
                 .bg(t.card)
                 .text_color(t.text)
+                .when(!shown.is_empty(), |d| d.child(images::thumbnails(shown, "sent", e.id, &t)))
                 .when(!files.is_empty(), |d| d.child(self.render_files(files.iter().cloned(), None, cx)))
                 .when(!text.is_empty(), |d| d.child(selectable_text(pieces.as_ref(), text.clone(), Break::Block)))
                 .into_any_element(),

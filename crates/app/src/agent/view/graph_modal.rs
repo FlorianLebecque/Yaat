@@ -167,7 +167,7 @@ impl AgentView {
     fn graph_nodes(&self) -> Vec<graph::Node> {
         use graph::{Node, NodeState};
         let title = self.entries.iter().find_map(|e| match &e.kind {
-            EntryKind::User(text, _) => Some(SharedString::from(truncate(text, 60))),
+            EntryKind::User(text, ..) => Some(SharedString::from(truncate(text, 60))),
             _ => None,
         });
         let mut nodes = vec![Node {

@@ -218,7 +218,7 @@ impl AgentView {
         self.entries
             .iter()
             .filter_map(|e| match &e.kind {
-                EntryKind::User(text, _) if e.parent.is_none() && !text.is_empty() => Some(text.clone()),
+                EntryKind::User(text, ..) if e.parent.is_none() && !text.is_empty() => Some(text.clone()),
                 _ => None,
             })
             .collect()
