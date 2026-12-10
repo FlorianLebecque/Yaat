@@ -99,10 +99,12 @@ pub enum Language {
     Sql,
     Vue,
     Markdown,
+    Latex,
+    Qml,
 }
 
 impl Language {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::Rust,
         Self::Python,
         Self::JavaScript,
@@ -124,6 +126,8 @@ impl Language {
         Self::Sql,
         Self::Vue,
         Self::Markdown,
+        Self::Latex,
+        Self::Qml,
     ];
 
     /// The id settings use for per-language sections: `"[rust]"`.
@@ -150,15 +154,18 @@ impl Language {
             Self::Sql => "sql",
             Self::Vue => "vue",
             Self::Markdown => "markdown",
+            Self::Latex => "latex",
+            Self::Qml => "qml",
         }
     }
 
     /// What starts a line comment (Ctrl /). None where only block comments exist.
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Self::Rust | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Go | Self::CSharp | Self::Php => Some("//"),
+            Self::Rust | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Go | Self::CSharp | Self::Php | Self::Qml => Some("//"),
             Self::Python | Self::Bash | Self::Toml | Self::Yaml | Self::Cmake => Some("#"),
             Self::Sql => Some("--"),
+            Self::Latex => Some("%"),
             Self::Json | Self::Xml | Self::Html | Self::Css | Self::Vue | Self::Markdown => None,
         }
     }
@@ -189,6 +196,8 @@ impl Language {
             "sql" => Self::Sql,
             "vue" => Self::Vue,
             "md" | "markdown" | "mdx" => Self::Markdown,
+            "tex" | "latex" | "ltx" | "sty" | "cls" => Self::Latex,
+            "qml" => Self::Qml,
             _ => match path.file_name()?.to_str()? {
                 "Cargo.lock" => Self::Toml,
                 "CMakeLists.txt" => Self::Cmake,
@@ -247,6 +256,9 @@ impl Language {
             Self::Vue => tree_sitter_vue_next::LANGUAGE.into(),
             // Blocks only: each block's inline text is injected (`markdown_inline`).
             Self::Markdown => tree_sitter_md::LANGUAGE.into(),
+            // latex-lsp's grammar, the one editors use; published by Codebook.
+            Self::Latex => codebook_tree_sitter_latex::LANGUAGE.into(),
+            Self::Qml => tree_sitter_qmljs::LANGUAGE.into(),
         }
     }
 
@@ -310,6 +322,23 @@ impl Language {
                 markdown_block_highlights(),
                 include_str!("syntax/queries/markdown-injections.scm").into(),
                 "",
+            ),
+            Self::Latex => (
+                include_str!("syntax/queries/latex-highlights.scm").into(),
+                include_str!("syntax/queries/latex-injections.scm").into(),
+                "",
+            ),
+            // QML's grammar extends TypeScript's: its query only adds the QML
+            // parts, and comes last, as the last pattern to capture a node wins.
+            Self::Qml => (
+                format!(
+                    "{}\n{}\n{}",
+                    tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                    js::HIGHLIGHT_QUERY,
+                    tree_sitter_qmljs::HIGHLIGHTS_QUERY,
+                ),
+                js::INJECTIONS_QUERY.into(),
+                tree_sitter_qmljs::LOCALS_QUERY,
             ),
         };
         configure(self.grammar(), self.id(), &highlights, &injections, locals)
@@ -549,6 +578,9 @@ mod tests {
             (Language::Cmake, "add_executable(app main.cpp) # hi"),
             (Language::Sql, "SELECT a FROM t; -- hi"),
             (Language::Vue, "<template><a href=\"x\"></a></template>"),
+            (Language::Markdown, "# hi"),
+            (Language::Latex, "\\section{Hi} % hi"),
+            (Language::Qml, "Item { width: 10 } // hi"),
         ] {
             let lines = highlight(lang, src).unwrap();
             assert!(!lines[0].is_empty(), "{lang:?} colored nothing");
@@ -614,6 +646,38 @@ mod tests {
     fn markdown_folds_by_section() {
         let src = "# A\ntext\n## B\nmore\n# C\n";
         assert_eq!(shown(Language::Markdown, src), vec![(0, 1..4, 0), (2, 3..4, 0)]);
+    }
+
+    #[test]
+    fn latex_colors_commands_environments_and_math() {
+        let src = "\\section{Intro}\n\\begin{itemize} \\item $x^2$ \\textbf{b} \\label{l} \\end{itemize}\n\\begin{minted}{python}\ndef f(): pass\n\\end{minted}";
+        let head = colored(Language::Latex, src, 0);
+        assert!(head.contains(&("\\section".into(), Kind::Keyword)), "{head:?}");
+        assert!(head.contains(&("Intro".into(), Kind::Keyword)), "{head:?}");
+        let body = colored(Language::Latex, src, 1);
+        assert!(body.contains(&("itemize".into(), Kind::Type)), "{body:?}");
+        assert!(body.contains(&("\\textbf".into(), Kind::Function)), "{body:?}");
+        assert!(body.contains(&("l".into(), Kind::Label)), "{body:?}");
+        assert!(body.iter().any(|(t, k)| t.contains('x') && *k == Kind::String), "{body:?}");
+        // minted's code in the language it names.
+        let code = colored(Language::Latex, src, 3);
+        assert!(code.contains(&("def".into(), Kind::Keyword)), "{code:?}");
+        let def = colored(Language::Latex, "\\newcommand{\\R}{\\mathbb{R}}", 0);
+        assert!(def.contains(&("\\newcommand".into(), Kind::Keyword)), "{def:?}");
+        assert!(def.contains(&("\\R".into(), Kind::Macro)), "{def:?}");
+        assert!(def.contains(&("\\mathbb".into(), Kind::Function)), "{def:?}");
+    }
+
+    #[test]
+    fn qml_colors_objects_and_their_script() {
+        let src = "import QtQuick\nRectangle {\n    width: 10\n    function f() { return \"s\" }\n}";
+        assert!(colored(Language::Qml, src, 0).contains(&("import".into(), Kind::Keyword)));
+        assert!(colored(Language::Qml, src, 1).contains(&("Rectangle".into(), Kind::Constructor)));
+        let width = colored(Language::Qml, src, 2);
+        assert!(width.contains(&("width".into(), Kind::Property)), "{width:?}");
+        assert!(width.contains(&("10".into(), Kind::Number)), "{width:?}");
+        let script = colored(Language::Qml, src, 3);
+        assert!(script.contains(&("function".into(), Kind::Keyword)), "{script:?}");
     }
 
     #[test]

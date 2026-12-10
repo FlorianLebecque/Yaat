@@ -843,6 +843,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "codebook-tree-sitter-latex"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3ab764ede0961a43ee3121cd8a71dd01d355f836181ebf2ede04f4c24636ca0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5844,6 +5854,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-qmljs"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6ed3a7040df54fed1183801ad482139622bf9b9ec1c5f7ee36c5ece25806c58"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-rust"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7180,6 +7200,7 @@ dependencies = [
 name = "yaat-core"
 version = "0.1.0"
 dependencies = [
+ "codebook-tree-sitter-latex",
  "encoding_rs",
  "pulldown-cmark",
  "regex",
@@ -7202,6 +7223,7 @@ dependencies = [
  "tree-sitter-md",
  "tree-sitter-php",
  "tree-sitter-python",
+ "tree-sitter-qmljs",
  "tree-sitter-rust",
  "tree-sitter-sequel",
  "tree-sitter-toml-ng",
