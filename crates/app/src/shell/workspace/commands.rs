@@ -63,8 +63,8 @@ fn agent_tools(r: &mut Registry) {
     r.agent_tool(
         "open_file",
         "Open a file for the user in a tab beside yours, in Yaat's viewer for it: a .md file as its preview (its Mermaid \
-         diagrams drawn), a .c4 file as its diagram, an image as the image, else the text editor. With a line, the text \
-         editor at that line.",
+         diagrams drawn), a .c4 file as its diagram, an image (an SVG too) as the image, a PDF as its pages, else the \
+         text editor. With a line, the text editor at that line.",
         json!({
             "type": "object",
             "required": ["path"],
