@@ -46,7 +46,7 @@ fn main() -> anyhow::Result<()> {
             ),
             AgentEvent::TextDelta { .. } | AgentEvent::Log(_) | AgentEvent::Commands(_) => {}
             AgentEvent::Text { text, .. } => println!("{text}"),
-            AgentEvent::UserPrompt(p) => println!("> {p}"),
+            AgentEvent::UserPrompt { text, .. } => println!("> {text}"),
             AgentEvent::Thinking { .. } => println!("· thinking"),
             AgentEvent::ToolCall { name, input, .. } => {
                 let mut s = input.to_string();

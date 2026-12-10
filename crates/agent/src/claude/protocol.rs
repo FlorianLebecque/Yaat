@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
 
 use crate::{
-    AgentEvent, Attachment, AttachmentContent, LimitWindow, ModelChoice, PlanLimit, PlanUsage, RateLimits,
+    AgentEvent, Attachment, AttachmentContent, Image, LimitWindow, ModelChoice, PlanLimit, PlanUsage, RateLimits,
     SessionInfo, SlashCommand, TaskFinished, TaskInfo, TaskProgress, TaskStarted, TokenUsage, TurnResult,
 };
 
@@ -18,9 +18,9 @@ pub fn user_content(text: &str, attachments: &[Attachment]) -> Value {
     let mut blocks: Vec<Value> = attachments
         .iter()
         .map(|a| match &a.content {
-            AttachmentContent::Image { media_type, data } => json!({
+            AttachmentContent::Image(i) => json!({
                 "type": "image",
-                "source": { "type": "base64", "media_type": media_type, "data": BASE64.encode(data) },
+                "source": { "type": "base64", "media_type": i.media_type, "data": BASE64.encode(&i.data) },
             }),
             AttachmentContent::Pdf(data) => json!({
                 "type": "document",
@@ -122,6 +122,7 @@ pub(crate) fn to_events(m: &Value) -> Vec<AgentEvent> {
             .map(|c| AgentEvent::ToolResult {
                 tool_use_id: s(&c["tool_use_id"]),
                 output: tool_output(&c["content"]),
+                images: images(&c["content"]),
                 is_error: c["is_error"].as_bool().unwrap_or(false),
                 parent: parent.clone(),
             })
@@ -223,6 +224,16 @@ fn tool_output(v: &Value) -> String {
     }
 }
 
+/// The images among content blocks (base64 ones; Claude Code sends no others).
+pub(crate) fn images(v: &Value) -> Vec<Image> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["type"] == "image" && b["source"]["type"] == "base64")
+        .filter_map(|b| Image::from_base64(b["source"]["media_type"].as_str()?, b["source"]["data"].as_str()?))
+        .collect()
+}
+
 /// What `can_use_tool`'s `permission_suggestions` would change, readable:
 /// `Bash(cargo build:*)` for a rule, `mode acceptEdits`, `folder /x`.
 pub(crate) fn suggestion_labels(suggestions: &Value) -> Vec<String> {
@@ -307,7 +318,7 @@ mod tests {
         assert_eq!(user_content("hi", &[]), json!("hi"));
         let image = Attachment {
             name: "Pasted image".into(),
-            content: AttachmentContent::Image { media_type: "image/png".into(), data: b"png".to_vec() },
+            content: AttachmentContent::Image(Image { media_type: "image/png".into(), data: b"png".to_vec() }),
         };
         let notes = Attachment { name: "notes.txt".into(), content: AttachmentContent::Text("a".into()) };
         let c = user_content("look", &[image, notes]);
@@ -364,8 +375,18 @@ mod tests {
             {"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]}});
         assert_eq!(
             to_events(&m),
-            vec![AgentEvent::ToolResult { tool_use_id: "t1".into(), output: "a\nb".into(), is_error: false, parent: None }]
+            vec![AgentEvent::ToolResult { tool_use_id: "t1".into(), output: "a\nb".into(), images: vec![], is_error: false, parent: None }]
         );
+    }
+
+    #[test]
+    fn tool_results_keep_their_images() {
+        let m = json!({"type":"user","parent_tool_use_id":null,"message":{"content":[
+            {"type":"tool_result","tool_use_id":"t1","content":[
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"cG5n"}}]}]}});
+        let [AgentEvent::ToolResult { output, images, .. }] = &to_events(&m)[..] else { panic!() };
+        assert_eq!(output, "");
+        assert_eq!(images, &[Image { media_type: "image/png".into(), data: b"png".to_vec() }]);
     }
 
     #[test]

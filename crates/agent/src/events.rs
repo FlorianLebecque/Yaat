@@ -10,7 +10,7 @@ pub enum AgentEvent {
     /// Session metadata. Claude re-sends it at the start of every turn.
     SessionInfo(SessionInfo),
     /// A prompt of a reopened session's history, as it replays.
-    UserPrompt(String),
+    UserPrompt { text: String, images: Vec<Image> },
     /// Assistant text. `parent` is the tool-use id of the subagent that wrote
     /// it, `None` on the main thread.
     Text { text: String, parent: Option<String> },
@@ -20,7 +20,8 @@ pub enum AgentEvent {
     /// The model is thinking (content is not shown).
     Thinking { parent: Option<String> },
     ToolCall { id: String, name: String, input: Value, parent: Option<String> },
-    ToolResult { tool_use_id: String, output: String, is_error: bool, parent: Option<String> },
+    /// `images`: those the tool returned (a screenshot, `Read` on an image).
+    ToolResult { tool_use_id: String, output: String, images: Vec<Image>, is_error: bool, parent: Option<String> },
     /// A tool call waits for the user. Answer with `AgentSession::respond_permission`.
     PermissionRequest(PermissionRequest),
     /// The agent withdrew a permission request (e.g. its turn was interrupted).
@@ -76,10 +77,24 @@ pub struct Attachment {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttachmentContent {
-    /// Encoded image bytes; `media_type` such as `image/png`.
-    Image { media_type: String, data: Vec<u8> },
+    Image(Image),
     Pdf(Vec<u8>),
     Text(String),
+}
+
+/// An image in a message: encoded bytes, `media_type` such as `image/png`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+impl Image {
+    /// From base64 data, as messages carry it; `None` when it is not base64.
+    pub fn from_base64(media_type: &str, data: &str) -> Option<Self> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        Some(Self { media_type: media_type.to_string(), data: STANDARD.decode(data).ok()? })
+    }
 }
 
 /// A model an agent backend offers.

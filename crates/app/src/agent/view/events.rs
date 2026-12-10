@@ -239,7 +239,7 @@ impl AgentView {
             AgentEvent::ContextUsage { percent, .. } => self.context_percent = Some(percent),
             AgentEvent::PermissionMode(m) => self.mode = Some(m),
             AgentEvent::Effort(e) => self.effort = Some(e),
-            AgentEvent::UserPrompt(text) => self.replayed_prompt(text, cx),
+            AgentEvent::UserPrompt { text, .. } => self.replayed_prompt(text, cx),
             AgentEvent::Model(m) => {
                 self.model = Some(m.into());
                 self.sync_efforts(cx);

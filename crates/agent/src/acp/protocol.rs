@@ -11,7 +11,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AgentEvent, Attachment, AttachmentContent, ModelChoice, PermissionRequest, SlashCommand, TokenUsage, TurnResult,
+    AgentEvent, Attachment, AttachmentContent, Image, ModelChoice, PermissionRequest, SlashCommand, TokenUsage, TurnResult,
 };
 
 /// The session's config options as the agent reports them.
@@ -94,8 +94,8 @@ pub fn prompt_blocks(text: &str, attachments: &[Attachment]) -> Value {
     let mut blocks: Vec<Value> = attachments
         .iter()
         .map(|a| match &a.content {
-            AttachmentContent::Image { media_type, data } => {
-                json!({ "type": "image", "mimeType": media_type, "data": BASE64.encode(data) })
+            AttachmentContent::Image(i) => {
+                json!({ "type": "image", "mimeType": i.media_type, "data": BASE64.encode(&i.data) })
             }
             AttachmentContent::Pdf(data) => json!({ "type": "resource", "resource": {
                 "uri": format!("file:///{}", a.name), "mimeType": "application/pdf", "blob": BASE64.encode(data) } }),
@@ -242,6 +242,12 @@ fn snake_keys(input: &Value) -> Value {
     Value::Object(out)
 }
 
+/// An image content block as an image.
+fn image(block: &Value) -> Option<Image> {
+    (block["type"] == "image").then_some(())?;
+    Image::from_base64(block["mimeType"].as_str()?, block["data"].as_str()?)
+}
+
 /// The text a tool call's content holds (diffs left out).
 fn content_text(u: &Value) -> Option<String> {
     let parts: Vec<&str> = u["content"]
@@ -268,6 +274,7 @@ pub(crate) struct Mapper {
     calls: HashMap<String, Call>,
     /// A prompt of a reopened session's history, as its chunks replay.
     user: String,
+    user_images: Vec<Image>,
 }
 
 impl Mapper {
@@ -278,11 +285,17 @@ impl Mapper {
         out
     }
 
+    /// Ends the replayed prompt, if any.
+    fn flush_user(&mut self, out: &mut Vec<AgentEvent>) {
+        if !self.user.is_empty() || !self.user_images.is_empty() {
+            let (text, images) = (std::mem::take(&mut self.user), std::mem::take(&mut self.user_images));
+            out.push(AgentEvent::UserPrompt { text, images });
+        }
+    }
+
     /// Ends the assistant message streaming now, if any.
     fn flush(&mut self, out: &mut Vec<AgentEvent>) {
-        if !self.user.is_empty() {
-            out.push(AgentEvent::UserPrompt(std::mem::take(&mut self.user)));
-        }
+        self.flush_user(out);
         self.thinking = false;
         if !self.text.is_empty() {
             out.push(AgentEvent::Text {
@@ -296,14 +309,15 @@ impl Mapper {
     pub fn update(&mut self, u: &Value) -> Vec<AgentEvent> {
         let mut out = Vec::new();
         let kind = u["sessionUpdate"].as_str().unwrap_or("");
-        if kind != "user_message_chunk" && !self.user.is_empty() {
-            out.push(AgentEvent::UserPrompt(std::mem::take(&mut self.user)));
+        if kind != "user_message_chunk" {
+            self.flush_user(&mut out);
         }
         match kind {
             "user_message_chunk" => {
                 if let Some(t) = u["content"]["text"].as_str() {
                     self.user.push_str(t);
                 }
+                self.user_images.extend(image(&u["content"]));
             }
             "agent_message_chunk" => {
                 self.thinking = false;
@@ -384,9 +398,11 @@ impl Mapper {
             let output = content_text(u)
                 .or_else(|| u["rawOutput"]["output"].as_str().map(str::to_string))
                 .unwrap_or_default();
+            let images = u["content"].as_array().into_iter().flatten().filter_map(|c| image(&c["content"])).collect();
             out.push(AgentEvent::ToolResult {
                 tool_use_id: id,
                 output,
+                images,
                 is_error: status == "failed",
                 parent: None,
             });

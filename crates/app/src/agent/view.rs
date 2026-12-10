@@ -19,7 +19,7 @@ use yaat_agent::{
     acp::{AcpConfig, AcpSession, McpServer},
     claude::{
         ClaudeConfig, ClaudeSession, ask,
-        history::{self, Replay},
+        history,
     },
     tasks::Task,
 };
@@ -414,11 +414,8 @@ impl AgentView {
         cx.spawn(async move |this, cx| {
             let (replay, modified) = cx.background_spawn(async move { history::replay(&root, &id) }).await;
             this.update(cx, |this, cx| {
-                for r in replay {
-                    match r {
-                        Replay::Prompt(text) => this.replayed_prompt(text, cx),
-                        Replay::Event(e) => this.on_event(e, cx),
-                    }
+                for e in replay {
+                    this.on_event(e, cx);
                 }
                 // The cache dates from the session's last write, not from now.
                 let age = SystemTime::now().duration_since(modified).unwrap_or_default();

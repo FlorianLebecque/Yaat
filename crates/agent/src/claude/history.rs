@@ -17,13 +17,6 @@ use crate::AgentEvent;
 
 pub use crate::StoredSession;
 
-/// What a stored session replays as.
-#[derive(Debug, Clone)]
-pub enum Replay {
-    Prompt(String),
-    Event(AgentEvent),
-}
-
 fn dir(cwd: &Path) -> Option<PathBuf> {
     let config = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -41,21 +34,38 @@ fn lines(path: &Path) -> impl Iterator<Item = Value> {
         .filter(|m| m["isSidechain"] != true)
 }
 
-/// A prompt the user typed: not tool results, hook output or a slash
-/// command's wrapper.
-fn prompt(m: &Value) -> Option<String> {
+/// A prompt the user typed, as `AgentEvent::UserPrompt`, with the images
+/// sent with it: not tool results, hook output or a slash command's wrapper.
+fn prompt(m: &Value) -> Option<AgentEvent> {
     if m["type"] != "user" || m["isMeta"] == true || m["isCompactSummary"] == true {
         return None;
     }
-    let text = match &m["message"]["content"] {
+    let content = &m["message"]["content"];
+    let text = match content {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => {
+            if blocks.iter().any(|b| b["type"] == "tool_result") {
+                return None;
+            }
             blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")
         }
         _ => return None,
     };
     let text = text.trim();
-    (!text.is_empty() && !text.starts_with('<')).then(|| text.to_string())
+    let images = protocol::images(content);
+    if text.starts_with('<') || (text.is_empty() && images.is_empty()) {
+        return None;
+    }
+    Some(AgentEvent::UserPrompt { text: text.to_string(), images })
+}
+
+/// A prompt's text, to title its session by.
+fn prompt_title(m: &Value) -> Option<String> {
+    match prompt(m)? {
+        AgentEvent::UserPrompt { text, .. } if !text.is_empty() => Some(text),
+        AgentEvent::UserPrompt { .. } => Some("Image".into()),
+        _ => None,
+    }
 }
 
 /// The folder a session file says it last worked in: every line records
@@ -99,7 +109,7 @@ pub fn sessions(cwd: &Path) -> Vec<StoredSession> {
             if path.extension()? != "jsonl" {
                 return None;
             }
-            let title = lines(&path).find_map(|m| prompt(&m))?;
+            let title = lines(&path).find_map(|m| prompt_title(&m))?;
             Some(StoredSession {
                 id: path.file_stem()?.to_string_lossy().into_owned(),
                 title,
@@ -114,18 +124,18 @@ pub fn sessions(cwd: &Path) -> Vec<StoredSession> {
 
 /// Session `id`'s transcript, as it would have streamed, and when it was
 /// last written to (its last request, for how warm its cache still is).
-pub fn replay(cwd: &Path, id: &str) -> (Vec<Replay>, SystemTime) {
+pub fn replay(cwd: &Path, id: &str) -> (Vec<AgentEvent>, SystemTime) {
     let Some(path) = dir(cwd).map(|d| d.join(format!("{id}.jsonl"))) else {
         return (Vec::new(), SystemTime::UNIX_EPOCH);
     };
     let modified = std::fs::metadata(&path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
     let events = lines(&path)
         .flat_map(|m| match prompt(&m) {
-            Some(p) => vec![Replay::Prompt(p)],
+            Some(p) => vec![p],
             None if matches!(m["type"].as_str(), Some("user" | "assistant"))
                 || m["subtype"] == "compact_boundary" =>
             {
-                protocol::to_events(&m).into_iter().map(Replay::Event).collect()
+                protocol::to_events(&m)
             }
             None => vec![],
         })
@@ -146,12 +156,23 @@ mod tests {
 
     #[test]
     fn prompts_skip_meta_tool_results_and_commands() {
-        assert_eq!(prompt(&json!({"type":"user","message":{"content":"  hi "}})).as_deref(), Some("hi"));
-        assert_eq!(prompt(&json!({"type":"user","message":{"content":[{"type":"text","text":"a"}]}})).as_deref(), Some("a"));
+        assert_eq!(prompt_title(&json!({"type":"user","message":{"content":"  hi "}})).as_deref(), Some("hi"));
+        assert_eq!(prompt_title(&json!({"type":"user","message":{"content":[{"type":"text","text":"a"}]}})).as_deref(), Some("a"));
         assert!(prompt(&json!({"type":"user","isMeta":true,"message":{"content":"x"}})).is_none());
         assert!(prompt(&json!({"type":"user","message":{"content":"<command-name>/clear</command-name>"}})).is_none());
         assert!(prompt(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}})).is_none());
         assert!(prompt(&json!({"type":"assistant","message":{"content":"x"}})).is_none());
+    }
+
+    #[test]
+    fn prompts_keep_their_images() {
+        let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"cG5n"}});
+        let m = json!({"type":"user","message":{"content":[image, {"type":"text","text":"look"}]}});
+        let Some(AgentEvent::UserPrompt { text, images }) = prompt(&m) else { panic!() };
+        assert_eq!((text.as_str(), images.len(), images[0].data.as_slice()), ("look", 1, b"png".as_slice()));
+        // An image alone is a prompt too.
+        let m = json!({"type":"user","message":{"content":[image]}});
+        assert_eq!(prompt_title(&m).as_deref(), Some("Image"));
     }
 
     #[test]

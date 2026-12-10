@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use gpui::{App, Context, ElementId, ExternalPaths, Hsla, SharedString, Window, div, prelude::*, px};
-use yaat_agent::{Attachment, AttachmentContent, SlashCommand};
+use yaat_agent::{Attachment, AttachmentContent, Image, SlashCommand};
 use yaat_ui::{
     components::{ChipTone, IconShape, Surfaces, chip, icon_button_base, line, popover_row},
     theme::{fonts, metrics, space},
@@ -106,7 +106,7 @@ impl AgentView {
     pub(super) fn attach_image(&mut self, image: &gpui::Image, cx: &mut Context<Self>) {
         self.attachments.push(Attachment {
             name: "Pasted image".into(),
-            content: AttachmentContent::Image { media_type: image.format.mime_type().into(), data: image.bytes.clone() },
+            content: AttachmentContent::Image(Image { media_type: image.format.mime_type().into(), data: image.bytes.clone() }),
         });
         cx.notify();
     }
@@ -328,7 +328,7 @@ fn load_attachment(path: &std::path::Path) -> Option<Attachment> {
     }
     let data = std::fs::read(path).ok()?;
     let content = match image {
-        Some(media_type) => AttachmentContent::Image { media_type: media_type.into(), data },
+        Some(media_type) => AttachmentContent::Image(Image { media_type: media_type.into(), data }),
         None if ext == "pdf" => AttachmentContent::Pdf(data),
         None => AttachmentContent::Text(String::from_utf8(data).ok()?),
     };

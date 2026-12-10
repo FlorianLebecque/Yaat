@@ -66,6 +66,7 @@ fn a_turn_reads_like_claude_code() {
     assert!(events.contains(&AgentEvent::ToolResult {
         tool_use_id: "call_042a67ca31fe4d0abe250f8b".into(),
         output: "a.txt\n".into(),
+        images: vec![],
         is_error: false,
         parent: None,
     }));
@@ -97,7 +98,7 @@ fn a_reopened_session_replays_its_prompts() {
     events.extend(m.update(&chunk("user_message_chunk", "hi.")));
     events.extend(m.update(&chunk("agent_message_chunk", "Hi!")));
     events.extend(m.flush_all());
-    assert_eq!(events[0], AgentEvent::UserPrompt("Say hi.".into()));
+    assert_eq!(events[0], AgentEvent::UserPrompt { text: "Say hi.".into(), images: vec![] });
     assert_eq!(events.last(), Some(&AgentEvent::Text { text: "Hi!".into(), parent: None }));
 }
 
@@ -145,12 +146,26 @@ fn files_go_before_the_text() {
     );
     let png = Attachment {
         name: "x.png".into(),
-        content: AttachmentContent::Image {
+        content: AttachmentContent::Image(Image {
             media_type: "image/png".into(),
             data: b"png".to_vec(),
-        },
+        }),
     };
     let b = prompt_blocks("look", &[png]);
     assert_eq!(b[0]["type"], "image");
     assert_eq!(b[1]["text"], "look");
+}
+
+#[test]
+fn images_replay_and_come_back_from_tools() {
+    let mut m = Mapper::default();
+    let png = json!({ "type": "image", "mimeType": "image/png", "data": "cG5n" });
+    let mut events = m.update(&json!({ "sessionUpdate": "user_message_chunk", "content": png }));
+    events.extend(m.flush_all());
+    let image = Image { media_type: "image/png".into(), data: b"png".to_vec() };
+    assert_eq!(events, [AgentEvent::UserPrompt { text: String::new(), images: vec![image.clone()] }]);
+    m.update(&json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "title": "shot", "kind": "other", "status": "in_progress", "rawInput": {} }));
+    let done = m.update(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed",
+        "content": [{ "type": "content", "content": png }] }));
+    assert!(done.iter().any(|e| matches!(e, AgentEvent::ToolResult { images, .. } if images == &[image.clone()])));
 }

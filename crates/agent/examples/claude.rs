@@ -101,7 +101,7 @@ fn main() -> anyhow::Result<()> {
             AgentEvent::PermissionMode(m) => println!("· mode {m}"),
             AgentEvent::Effort(e) => println!("· effort {e}"),
             AgentEvent::Model(m) => println!("· model {m}"),
-            AgentEvent::UserPrompt(p) => println!("> {p}"),
+            AgentEvent::UserPrompt { text, .. } => println!("> {text}"),
             AgentEvent::PermissionCancelled { request_id } => println!("? cancelled {request_id}"),
             AgentEvent::Log(l) => eprintln!("log: {l}"),
             AgentEvent::Other(v) => println!("· other {}", v["type"]),
