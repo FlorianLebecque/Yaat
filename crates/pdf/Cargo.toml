@@ -1,0 +1,9 @@
+[package]
+name = "yaat-pdf"
+description = "Yaat's PDF reader: a document's pages and their sizes, a page rasterized at a scale, through hayro. No GPUI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hayro = "0.10"

@@ -17,6 +17,7 @@ yaat-mermaid.workspace = true
 yaat-graph.workspace = true
 yaat-lsp.workspace = true
 yaat-mcp.workspace = true
+yaat-pdf.workspace = true
 similar = "2"
 yaat-ui.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
