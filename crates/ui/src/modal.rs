@@ -7,8 +7,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle, FontWeight, MouseButton, NavigationDirection,
-    Point, SharedString, Window, anchored, deferred, div, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, FocusHandle, FontWeight, MouseButton,
+    NavigationDirection, Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::{
@@ -21,20 +21,40 @@ use crate::{
 /// Runs when a modal closes (or goes back).
 pub type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// What follows a modal's title: the page it shows. A page that can leave
+/// the modal (as a tab) drags out by it.
+pub struct Crumb {
+    text: SharedString,
+    drag: Option<Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>>,
+}
+
+impl Crumb {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), drag: None }
+    }
+
+    /// Drags out: `drag` adds the drag (`on_drag`) to the crumb's element.
+    pub fn draggable(self, drag: impl FnOnce(Stateful<Div>) -> Stateful<Div> + 'static) -> Self {
+        Self { drag: Some(Box::new(drag)), ..self }
+    }
+}
+
 /// How far the panel rises as it opens.
 const RISE: f32 = 16.;
 
 /// A modal's frame over the window: a scrim, and a panel with a header
 /// (‹ Back when `on_back` is given, `title`, then `crumb`) over `content`.
+/// A draggable crumb shows a grab cursor and a hover fill.
 /// `on_back` runs on ‹ Back, Escape and the mouse's back button; `on_close`
 /// on a click outside the panel, on ×, and on Escape when there is no way
 /// back. It opens with emphDecel; `closing` plays it out with emphAccel over
-/// `motion::CLOSE`. `id` names its elements.
+/// `motion::CLOSE`, no longer taking the mouse (a drag out of it drops on
+/// what is under it). `id` names its elements.
 #[allow(clippy::too_many_arguments)]
 pub fn modal(
     id: &str,
     title: &str,
-    crumb: Option<SharedString>,
+    crumb: Option<Crumb>,
     content: AnyElement,
     on_back: Option<OnClose>,
     closing: bool,
@@ -91,8 +111,23 @@ pub fn modal(
                         .font_weight(FontWeight::MEDIUM),
                 )
                 .when_some(crumb, |d, crumb| {
-                    d.child(div().flex_none().text_color(t.text_faint).child("›"))
-                        .child(line(crumb).text_color(t.text_muted))
+                    let text = line(crumb.text).text_color(t.text_muted);
+                    let crumb = match crumb.drag {
+                        Some(drag) => drag(
+                            div()
+                                .id(name("crumb"))
+                                .min_w_0()
+                                .px(px(space::S6))
+                                .mx(px(-space::S6))
+                                .rounded(px(t.style.row_radius))
+                                .cursor_grab()
+                                .hover(|d| d.bg(t.card_hover))
+                                .child(text),
+                        )
+                        .into_any_element(),
+                        None => text.into_any_element(),
+                    };
+                    d.child(div().flex_none().text_color(t.text_faint).child("›")).child(crumb)
                 })
                 .child(div().flex_1())
                 .child(
@@ -124,8 +159,9 @@ pub fn modal(
                 .items_center()
                 .justify_center()
                 .bg(t.shadow)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| on_close(window, cx))
+                .when(!closing, |d| {
+                    d.occlude().on_mouse_down(MouseButton::Left, move |_, window, cx| on_close(window, cx))
+                })
                 .child(panel)
                 .with_animation(
                     name(if closing { "out" } else { "in" }),

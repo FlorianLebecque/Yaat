@@ -49,7 +49,7 @@ const NEAR: f32 = 0.05;
 /// The cards a stack shows under its own.
 const PILE: usize = 2;
 
-pub use yaat_ui::modal::OnClose;
+pub use yaat_ui::modal::{Crumb, OnClose};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum NodeState {
@@ -769,7 +769,7 @@ fn dot(color: Hsla, running: bool, key: u64, size: f32) -> AnyElement {
 pub fn modal(
     id: &str,
     title: &str,
-    crumb: Option<SharedString>,
+    crumb: Option<Crumb>,
     drill: &Drill,
     root: Root,
     pages: Vec<(usize, AnyElement)>,

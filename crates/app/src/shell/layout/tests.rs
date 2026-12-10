@@ -214,6 +214,34 @@ fn tab_moves_into_dock_and_opens_it() {
 }
 
 #[test]
+fn a_tab_dragged_in_opens_where_it_drops() {
+    let mut l = Layout::default();
+    let a = file(&mut l, "a.rs");
+    let b = file(&mut l, "b.rs");
+    let pane = l.active_center;
+    let kind = TabKind::of("subagent").with_detail("s t");
+    // Between a and b.
+    let t = l.open_at(kind.clone(), Target::Pane { pane, index: Some(1) }).unwrap();
+    assert_eq!(l.panes[&pane].tabs, [a, t, b]);
+    assert_eq!(l.panes[&pane].active_tab(), Some(t));
+    // Dragged in again: the same tab moves, now into a new pane beside.
+    let again = l.open_at(kind.clone(), Target::Split { pane, edge: Edge::Right }).unwrap();
+    assert_eq!(again, t);
+    assert_eq!(l.panes[&pane].tabs, [a, b]);
+    assert_eq!(l.center_panes().len(), 2);
+    // The bottom dock does not stack: refused, nothing opens.
+    let before = l.clone();
+    let bottom = l.dock_pane(DockSide::Bottom);
+    let other = TabKind::of("subagent").with_detail("s u");
+    assert_eq!(l.open_at(other.clone(), Target::Split { pane: bottom, edge: Edge::Top }), None);
+    assert_eq!(l, before);
+    // Into a hidden dock, opening it.
+    let u = l.open_at(other, Target::Dock(DockSide::Bottom)).unwrap();
+    assert_eq!(l.pane_of(u), Some(bottom));
+    assert!(l.dock_visible(DockSide::Bottom));
+}
+
+#[test]
 fn reorder_within_a_strip() {
     let mut l = Layout::default();
     let a = file(&mut l, "a.rs");
