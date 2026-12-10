@@ -168,12 +168,15 @@ pub struct Rig<T> {
     /// The camera on screen, gliding to `target`; `None` until first placed.
     pub cam: Option<Camera>,
     pub transition: Option<Transition<T>>,
+    /// The fit `target` was last at; while it still is (no pan or zoom
+    /// since), it follows the fit as the view resizes.
+    fitted: Option<Camera>,
     last_frame: Option<Instant>,
 }
 
 impl<T: Default> Default for Rig<T> {
     fn default() -> Self {
-        Self { target: None, cam: None, transition: None, last_frame: None }
+        Self { target: None, cam: None, transition: None, fitted: None, last_frame: None }
     }
 }
 
@@ -236,8 +239,11 @@ impl<T: Default> Rig<T> {
     pub fn step(&mut self, now: Instant, fit: Option<Camera>) -> bool {
         let dt = self.last_frame.map_or(0., |t| (now - t).as_secs_f32().min(0.05));
         if let Some(fit) = fit {
-            if self.target.is_none() {
+            if self.target.is_none() || (self.target == self.fitted && self.transition.is_none()) {
                 self.target = Some(fit);
+            }
+            if self.target == Some(fit) {
+                self.fitted = Some(fit);
             }
             if self.cam.is_none() {
                 self.cam = self.target;
@@ -380,6 +386,21 @@ mod tests {
         assert!(rig.step(t0, Some(fit)));
         assert_eq!((rig.target, rig.cam), (Some(fit), Some(fit)));
         assert_eq!(rig.transition.as_ref().unwrap().duration, motion::OPEN);
+    }
+
+    #[test]
+    fn a_resized_view_refits_until_the_camera_is_moved() {
+        let mut rig: Rig<()> = Rig::default();
+        let t0 = Instant::now();
+        rig.step(t0, Some(Camera::fit(100., 100., 400., 400.)));
+        rig.transition = None;
+        let wider = Camera::fit(100., 100., 800., 400.);
+        rig.step(t0, Some(wider));
+        assert_eq!(rig.target, Some(wider));
+        rig.zoom_by(2., 0., 0., true);
+        let moved = rig.target;
+        rig.step(t0, Some(Camera::fit(100., 100., 400., 400.)));
+        assert_eq!(rig.target, moved, "a zoomed camera stays where it was put");
     }
 
     #[test]
