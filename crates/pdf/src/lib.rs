@@ -138,10 +138,10 @@ mod tests {
         assert_eq!(doc.pages(), &[PageSize { width: 200., height: 100. }]);
         let b = doc.render(0, 2.).unwrap();
         assert_eq!((b.width, b.height), (400, 200));
-        let px = |x: u32, y: u32| &b.rgba[((y * b.width + x) * 4) as usize..][..4];
-        assert_eq!(px(5, 5), [255, 255, 255, 255]);
+        let pixel = |x: u32, y: u32| &b.rgba[((y * b.width + x) * 4) as usize..][..4];
+        assert_eq!(pixel(5, 5), [255, 255, 255, 255]);
         // The square's centre: (75, 50) in points, y up; (150, 100) in pixels, y down.
-        assert_eq!(px(150, 100), [0, 0, 0, 255]);
+        assert_eq!(pixel(150, 100), [0, 0, 0, 255]);
         assert!(doc.render(1, 1.).is_none());
     }
 
