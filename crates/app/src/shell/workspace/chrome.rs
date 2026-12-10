@@ -2,6 +2,7 @@
 //! the activity bar, the status bar, and agent notifications, whose click
 //! brings their tab back.
 
+use yaat_ui::tracked::{label_text};
 use gpui::{App, Context, ElementId, FontWeight, MouseButton, Window, div, prelude::*, px, relative};
 use yaat_core::settings::Source;
 use yaat_ui::{
@@ -265,7 +266,7 @@ impl Workspace {
                     .overflow_hidden()
                     .child(div().h_full().w(relative(fill)).bg(t.text_muted)),
             )
-            .child(div().font_family(t.style.font_label).child(t.style.label(choice.label()).into_owned()))
+            .child(div().font_family(t.style.font_label).child(label_text(&t, choice.label())))
             // Keep the window from starting a move under the button.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {

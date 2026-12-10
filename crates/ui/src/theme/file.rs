@@ -98,6 +98,9 @@ const NUMBERS: &[(&str, Slot<Style, f32>)] = &[
     ("panel_border", |s| &mut s.panel_border),
     ("border_width", |s| &mut s.border_width),
 ];
+/// Letter spacing in em, either sign.
+const TRACKING: &[(&str, Slot<Style, f32>)] =
+    &[("label_tracking", |s| &mut s.label_tracking), ("display_tracking", |s| &mut s.display_tracking)];
 const SWITCHES: &[(&str, Slot<Style, bool>)] = &[("translucent", |s| &mut s.translucent), ("label_caps", |s| &mut s.label_caps)];
 const SHADOWS: &[(&str, Slot<Style, Shadow>)] =
     &[("panel_shadow", |s| &mut s.panel_shadow), ("raised_shadow", |s| &mut s.raised_shadow)];
@@ -190,6 +193,11 @@ pub fn apply_style(style: &mut Style, v: &Value, out: &mut Problems) {
             match v.as_f64() {
                 Some(n) if n.is_finite() && n >= 0. => *slot(style) = n as f32,
                 _ => out.push(&at, &format!("{v} is not a number ≥ 0 (ignored)")),
+            }
+        } else if let Some(slot) = find(TRACKING, key) {
+            match v.as_f64() {
+                Some(n) if n.is_finite() && n.abs() <= 1. => *slot(style) = n as f32,
+                _ => out.push(&at, &format!("{v} is not a letter spacing in em, -1 to 1 (ignored)")),
             }
         } else if let Some(slot) = find(SWITCHES, key) {
             match v.as_bool() {
@@ -309,6 +317,9 @@ pub fn commented_values(dark: Theme, light: Theme, modes: Modes) -> String {
         text += &line(key, slot(&mut style).to_string());
     }
     for (key, slot) in NUMBERS {
+        text += &line(key, Value::from(*slot(&mut style) as f64).to_string());
+    }
+    for (key, slot) in TRACKING {
         text += &line(key, Value::from(*slot(&mut style) as f64).to_string());
     }
     for (key, slot) in SHADOWS {

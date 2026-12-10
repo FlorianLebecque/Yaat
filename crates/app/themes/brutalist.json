@@ -5,6 +5,8 @@
 {
   "extends": "solid",
   "style": {
+    "label_tracking": 0.04,  // --label-tracking: 0.04em
+    "display_tracking": 0.02,  // --heading-tracking: 0.02em
     "panel_gap": 0,          // --frame-gutter: 0px, panels touch
     "panel_radius": 0,       // --panel-radius: 0px
     "raised_radius": 0,      // --radius: 0rem

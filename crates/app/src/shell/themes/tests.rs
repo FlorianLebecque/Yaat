@@ -28,6 +28,16 @@ fn shadows_and_new_style_keys_parse() {
 }
 
 #[test]
+fn letter_spacing_reads_either_sign_within_an_em() {
+    let (theme, problems) = from_text("tracked", r#"{ "style": { "label_tracking": 0.08, "display_tracking": -0.01 } }"#, true);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!((theme.style.label_tracking, theme.style.display_tracking), (0.08, -0.01));
+    let (theme, problems) = from_text("wide", r#"{ "style": { "label_tracking": 2, "display_tracking": "wide" } }"#, true);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_eq!(theme.style.label_tracking, 0.);
+}
+
+#[test]
 fn depth_still_reads_as_both_shadows_and_is_deprecated() {
     for (depth, shadow) in [(true, Shadow::Soft), (false, Shadow::None)] {
         let (theme, problems) = from_text("old", &format!(r#"{{ "extends": "glass", "style": {{ "depth": {depth} }} }}"#), true);

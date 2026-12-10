@@ -6,6 +6,8 @@
 {
   "extends": "solid",
   "style": {
+    "label_tracking": 0.08,  // --label-tracking: 0.08em
+    "display_tracking": 0.06,  // --heading-tracking: 0.06em
     "panel_gap": 3,           // --frame-gutter: 3px
     "panel_radius": 8,        // --panel-radius: 8px (a chamfer in ORMI)
     "raised_radius": 6,       // --radius: 6px

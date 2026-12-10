@@ -7,6 +7,7 @@
 
 mod scene;
 
+use yaat_ui::tracked::{display_text};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -638,7 +639,7 @@ impl C4View {
             .when(!self.back.is_empty(), |d| {
                 d.child(button("c4-back", "‹ Back").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx))))
             })
-            .child(line(title).font_family(t.style.font_display).text_color(t.text).font_weight(FontWeight::MEDIUM))
+            .child(line(display_text(&t, title)).font_family(t.style.font_display).text_color(t.text).font_weight(FontWeight::MEDIUM))
             .when(self.laying_out || self.reloading, |d| d.child(div().text_color(t.text_faint).child("laying out…")))
             .child(div().flex_1())
             .when(problems > 0, |d| {

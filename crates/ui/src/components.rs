@@ -1,5 +1,6 @@
 //! Shared building blocks.
 
+use crate::tracked::{label_text};
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -210,7 +211,7 @@ pub fn disabled_button(theme: &Theme, id: impl Into<ElementId>, size: ButtonSize
 
 /// A button whose content is a label, in the theme's label font.
 pub fn button(theme: &Theme, id: impl Into<ElementId>, kind: ButtonKind, size: ButtonSize, label: &str) -> Stateful<Div> {
-    button_base(theme, id, kind, size).font_family(theme.style.font_label).child(theme.style.label(label).into_owned())
+    button_base(theme, id, kind, size).font_family(theme.style.font_label).child(label_text(theme, label))
 }
 
 /// A row of a list in a panel (sessions, terminals, projects, files): a
@@ -290,7 +291,7 @@ pub fn section_header(theme: &Theme, label: &str) -> Div {
         .font_family(t.style.font_label)
         .text_size(px(crate::theme::fonts::BODY - 1.))
         .text_color(t.text_faint)
-        .child(t.style.label(label).into_owned())
+        .child(label_text(t, label))
 }
 
 /// What a chip says about itself.

@@ -2,6 +2,8 @@
 {
   "extends": "solid",
   "style": {
+    "label_tracking": 0.08,  // --label-tracking: 0.08em
+    "display_tracking": 0.06,  // --heading-tracking: 0.06em
     "panel_gap": 0,  // --frame-gutter 0: tiled like a multi-function display
     "panel_radius": 0,
     "raised_radius": 0,  // --radius 0: square

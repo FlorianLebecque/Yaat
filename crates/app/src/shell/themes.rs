@@ -22,7 +22,8 @@
 //! shared by both variants: sizes are numbers, `panel_shadow` and
 //! `raised_shadow` are `"none"`, `"soft"` or a hard offset `{ "x": 4, "y": 4 }`,
 //! fonts are family names (Yaat bundles Space Grotesk, Chakra Petch,
-//! Righteous and Nunito Sans). The old `"depth": true` / `false` still reads,
+//! Righteous and Nunito Sans), `label_tracking` and `display_tracking` letter
+//! spacing in em (negative tightens). The old `"depth": true` / `false` still reads,
 //! as both shadows soft / none, and is reported as deprecated. Colours are
 //! `#rgb`, `#rrggbb`, `#rrggbbaa` or `oklch(L C H)` / `oklch(L C H / A)`;
 //! `ansi` overrides the first colours of the 16, and the status colours a

@@ -2,6 +2,8 @@
 {
   "extends": "solid",
   "style": {
+    "label_tracking": 0,  // --label-tracking: 0em
+    "display_tracking": -0.01,  // --heading-tracking: -0.01em
     "panel_gap": 12,  // --frame-gutter: floating panels with room around them
     "panel_radius": 12,  // --panel-radius 0.75rem
     "raised_radius": 12,  // --radius 0.75rem

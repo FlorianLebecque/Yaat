@@ -5,6 +5,7 @@
 //! command as the user's. While a context menu is open, context keys
 //! describe its target and commands act on it.
 
+use yaat_ui::tracked::{label_text};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 use gpui::{
@@ -229,7 +230,7 @@ impl Workspace {
                         .absolute()
                         .size_full(),
                 )
-                .child(t.style.label(&entry.title).into_owned())
+                .child(label_text(&t, &entry.title))
                 // Not a window drag: the title bar's own handler must not see it.
                 .on_mouse_down(
                     MouseButton::Left,

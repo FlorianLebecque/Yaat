@@ -5,6 +5,8 @@
 {
   "extends": "solid",
   "style": {
+    "label_tracking": 0.03,  // --label-tracking: 0.03em
+    "display_tracking": 0.01,  // --heading-tracking: 0.01em
     "panel_gap": 16,          // --frame-gutter: 16px, room for the confetti and the offset
     "panel_radius": 0,        // --panel-radius: 0px, square slabs
     "raised_radius": 12,      // --radius: 0.75rem, the round objects on the slabs

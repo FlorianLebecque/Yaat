@@ -6,6 +6,7 @@
 //! and keep the file's comments and layout. `"[language]"` sections are
 //! edited as JSON.
 
+use yaat_ui::tracked::{label_text, display_text};
 use std::collections::HashMap;
 
 use gpui::{
@@ -212,7 +213,7 @@ impl SettingsView {
                 label,
                 self.source == source,
                 true,
-                div().font_family(t.style.font_label).child(t.style.label(label).into_owned()),
+                div().font_family(t.style.font_label).child(label_text(&t, label)),
                 move |_, window, cx| window.dispatch_action(Box::new(RunCommand { id: command.into() }), cx),
             )
         };
@@ -232,7 +233,7 @@ impl SettingsView {
                             .font_family(t.style.font_display)
                             .text_size(px(fonts::HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Settings"),
+                            .child(display_text(&t, "Settings")),
                     )
                     .child(
                         segmented(&t)
@@ -446,7 +447,7 @@ impl Render for SettingsView {
                             .font_family(t.style.font_label)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.text_muted)
-                            .child(t.style.label(&label(ns)).into_owned()),
+                            .child(label_text(&t, &label(ns))),
                     )
                     .child(
                         div()

@@ -120,6 +120,10 @@ pub struct Style {
     pub font_label: &'static str,
     /// Labels set in capitals.
     pub label_caps: bool,
+    /// Letter spacing of labels and of display text (titles, headings), in
+    /// em: CSS `letter-spacing`, negative to tighten.
+    pub label_tracking: f32,
+    pub display_tracking: f32,
 }
 
 impl Style {
@@ -143,6 +147,8 @@ impl Style {
             font_display: FONT_UI,
             font_label: FONT_UI,
             label_caps: false,
+            label_tracking: 0.,
+            display_tracking: 0.,
         }
     }
 
@@ -166,6 +172,8 @@ impl Style {
             font_display: FONT_UI,
             font_label: FONT_UI,
             label_caps: false,
+            label_tracking: 0.,
+            display_tracking: 0.,
         }
     }
 
@@ -224,6 +232,8 @@ impl Style {
             font_display: pick.font_display,
             font_label: pick.font_label,
             label_caps: pick.label_caps,
+            label_tracking: l(self.label_tracking, to.label_tracking),
+            display_tracking: l(self.display_tracking, to.display_tracking),
         }
     }
 }

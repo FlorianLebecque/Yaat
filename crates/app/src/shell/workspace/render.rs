@@ -1,6 +1,7 @@
 //! Drawing the workspace: the docks, the editor area's panes and their tab
 //! strips, the resize handles, and the root `Render`.
 
+use yaat_ui::tracked::{label_text, display_text};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, CursorStyle, Div, DragMoveEvent, ElementId, EmptyView,
     FontWeight, MouseButton, ScrollEvent, SharedString, Window, canvas, div, prelude::*, px, relative,
@@ -261,7 +262,7 @@ impl Workspace {
             .when_some(flash, |d, c| d.bg(c))
             .when(dragged, |d| d.opacity(0.35 * edge_dim))
             .when(mark.is_some(), |d| d.child(div().flex_none().size(px(UNSAVED_DOT)).rounded_full().bg(agent)))
-            .child(t.style.label(&title).into_owned())
+            .child(label_text(&t, &title))
             .child(
                 icon_button_base(&t, ElementId::NamedInteger("tab-close".into(), tab), TAB_CLOSE, IconShape::Square, false)
                     .relative()
@@ -377,7 +378,7 @@ impl Workspace {
                     .text_size(px(fonts::BODY))
                     .text_color(t.text_muted)
                     .opacity(l.opacity.value)
-                    .child(t.style.label(&l.title).into_owned())
+                    .child(label_text(&t, &l.title))
             }))
             .children(tabs)
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -404,7 +405,7 @@ impl Workspace {
                         .text_size(px(fonts::HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_muted)
-                        .child("Yaat"),
+                        .child(display_text(&t, "Yaat")),
                 )
                 .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child("Open a file from the tree"))
                 .into_any_element(),

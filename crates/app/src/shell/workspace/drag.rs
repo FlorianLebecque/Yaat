@@ -2,6 +2,7 @@
 //! ghost showing it, the hidden docks' edge hints, the drop, dock and split
 //! resizing, and scrolling a tab strip.
 
+use yaat_ui::tracked::{label_text};
 use gpui::{
     AnyElement, App, Context, DragMoveEvent, ElementId, ScrollEvent, SharedString, TextRun, Window, div, font,
     prelude::*, px, relative,
@@ -10,7 +11,7 @@ use yaat_ui::{
     Theme,
     components::Surfaces,
     motion::{Enter, Glide},
-    theme::{fonts, space},
+    theme::{Style, fonts, space},
 };
 
 use super::{Origin, TAB_CLOSE, TAB_H, TAB_STRIP_H, Workspace, chrome::Chrome};
@@ -71,7 +72,7 @@ impl Render for TabChip {
             .font_family(t.style.font_label)
             .text_size(px(fonts::BODY))
             .text_color(t.text)
-            .child(SharedString::from(t.style.label(&self.title).into_owned()))
+            .child(label_text(&t, &self.title))
             .rise_in("chip-lift", space::S6)
     }
 }
@@ -110,7 +111,8 @@ impl Workspace {
                     .text_system()
                     .layout_line(&title, px(fonts::BODY), &[run], None)
                     .width
-                    .as_f32();
+                    .as_f32()
+                    + Style::tracking_extra(&title, fonts::BODY, self.theme.style.label_tracking);
                 let w = (text_w + TAB_CHROME).ceil();
                 let slot = (tab, x, w);
                 x += w + TAB_GAP;

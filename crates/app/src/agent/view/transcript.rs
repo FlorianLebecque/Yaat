@@ -1,6 +1,7 @@
 //! The transcript: each entry (prompts, replies, runs of steps, subagent
 //! cards, edits, permission and question cards) and what runs now.
 
+use yaat_ui::tracked::{label_text};
 use gpui::{AnyElement, Context, ElementId, FontWeight, SharedString, div, prelude::*, px};
 use yaat_agent::claude::ask;
 use yaat_core::rendered::text_select::Break;
@@ -304,7 +305,7 @@ impl AgentView {
                                         .font_family(t.style.font_label)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.text_muted)
-                                        .child(t.style.label(&q.header).into_owned()),
+                                        .child(label_text(&t, &q.header)),
                                 )
                             })
                             .child(
@@ -384,7 +385,7 @@ impl AgentView {
                                             disabled_button(&t, id, ButtonSize::Medium)
                                         }
                                     }
-                                    .child(div().font_family(t.style.font_label).child(t.style.label("Submit").into_owned()))
+                                    .child(div().font_family(t.style.font_label).child(label_text(&t, "Submit")))
                                     .child(div().text_color(t.text_faint).child(registry::pretty_keys(SUBMIT_KEY))),
                                 )
                                 .child(
@@ -411,7 +412,7 @@ impl AgentView {
                     let request_id = request_id.clone();
                     let kind = if primary { ButtonKind::Primary } else { ButtonKind::Filled };
                     button_base(&t, ElementId::NamedInteger(id.into(), e.id), kind, ButtonSize::Medium)
-                        .child(div().font_family(t.style.font_label).child(t.style.label(label).into_owned()))
+                        .child(div().font_family(t.style.font_label).child(label_text(&t, label)))
                         .child(div().text_color(t.text_faint).child(registry::pretty_keys(key)))
                         .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), answer, cx)))
                 };

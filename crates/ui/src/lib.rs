@@ -5,5 +5,6 @@ pub mod motion;
 pub mod scroll;
 pub mod scrollbar;
 pub mod theme;
+pub mod tracked;
 
 pub use theme::{Shadow, Theme};

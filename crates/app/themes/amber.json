@@ -2,6 +2,8 @@
 {
   "extends": "solid",
   "style": {
+    "label_tracking": 0.01,  // --label-tracking: 0.01em
+    "display_tracking": 0.04,  // --heading-tracking: 0.04em
     "panel_gap": 4,  // --frame-gutter 4px: viewports in a thin bezel
     "panel_radius": 0,
     "raised_radius": 0,  // --radius 0: square

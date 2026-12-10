@@ -2,6 +2,7 @@
 //! one section per repo of the project, with its branch and its files in
 //! conflict, staged, and changed but not staged. A file opens its diff.
 
+use yaat_ui::tracked::{label_text};
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -490,7 +491,7 @@ fn fold_header(t: &Theme, id: impl Into<gpui::ElementId>, open: bool, title: &st
         .child(
             div()
                 .flex_none()
-                .child(t.style.label(title).into_owned())
+                .child(label_text(t, title))
                 .font_family(t.style.font_label)
                 .text_size(px(fonts::BODY - 1.))
                 .text_color(t.text_muted),
