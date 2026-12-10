@@ -81,32 +81,32 @@ A Cargo workspace. Apart from `app` and `ui`, no crate depends on GPUI, so they 
 
 ```mermaid
 flowchart LR
-  app[app: the yaat binary]
-  ui[ui: theme, motion, components]
-  core[core: text, git, settings, tree]
-  agent[agent: Claude Code, ACP]
-  mcp[mcp: tools agents call]
-  lsp[lsp: language servers]
-  terminal[terminal: PTY]
-  c4[c4: LikeC4]
-  mermaid[mermaid]
-  graph[graph: Graphviz]
-  pdf[pdf: hayro]
-  app --> ui
-  app --> core
-  app --> agent
-  app --> mcp
-  app --> lsp
-  app --> terminal
-  app --> c4
-  app --> mermaid
-  app --> pdf
-  app --> graph
-  agent --> mcp
-  c4 --> graph
-  c4 --> mcp
-  mermaid --> graph
-  mermaid --> mcp
+  app_crate[app: the yaat binary]
+  ui_crate[ui: theme, motion, components]
+  core_crate[core: text, git, settings, tree]
+  agent_crate[agent: Claude Code, ACP]
+  mcp_crate[mcp: tools agents call]
+  lsp_crate[lsp: language servers]
+  terminal_crate[terminal: PTY]
+  c4_crate[c4: LikeC4]
+  mermaid_crate[mermaid]
+  graph_crate[graph: Graphviz]
+  pdf_crate[pdf: hayro]
+  app_crate --> ui_crate
+  app_crate --> core_crate
+  app_crate --> agent_crate
+  app_crate --> mcp_crate
+  app_crate --> lsp_crate
+  app_crate --> terminal_crate
+  app_crate --> c4_crate
+  app_crate --> mermaid_crate
+  app_crate --> pdf_crate
+  app_crate --> graph_crate
+  agent_crate --> mcp_crate
+  c4_crate --> graph_crate
+  c4_crate --> mcp_crate
+  mermaid_crate --> graph_crate
+  mermaid_crate --> mcp_crate
 ```
 
 GPUI comes from the Zed repository at a pinned commit; the toolchain moves with it.
