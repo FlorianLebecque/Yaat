@@ -4,6 +4,10 @@
 //! draws with its theme. `direction` inside a subgraph is ignored, as `dot`
 //! lays the whole graph out one way.
 //!
+//! Yaat reads any word as a node id, but mermaid.js (GitHub, GitLab, most
+//! other renderers) fails on a diagram naming a node after one of its
+//! keywords: Yaat draws it and reports the line in `warnings`.
+//!
 //! A node belongs to the innermost subgraph whose body mentions it, even if
 //! it was first mentioned outside (Mermaid's rule). A link may end on a
 //! subgraph by naming its id.
@@ -123,13 +127,36 @@ pub struct Flowchart {
     pub edges: Vec<Edge>,
     pub subgraphs: Vec<Subgraph>,
     pub errors: Vec<ParseError>,
+    /// Lines Yaat draws but mermaid.js rejects: a keyword as a node id.
+    pub warnings: Vec<ParseError>,
 }
+
+/// Words mermaid.js's flowchart lexer reads as keywords wherever they stand,
+/// so no node may be named one (`End` or `END` is fine).
+const KEYWORDS: &[&str] = &[
+    "graph",
+    "flowchart",
+    "flowchart-elk",
+    "subgraph",
+    "end",
+    "style",
+    "linkStyle",
+    "classDef",
+    "class",
+    "click",
+    "call",
+    "href",
+    "direction",
+    "default",
+    "interpolate",
+];
 
 /// Parses `lines` (from `crate::statements`), the first being the
 /// `graph` / `flowchart` header.
 pub(crate) fn parse(lines: &[(usize, &str)]) -> Flowchart {
     let mut b = Builder::default();
     for (k, &(line, src)) in lines.iter().enumerate() {
+        b.line = line;
         for (j, stmt) in split(src).into_iter().enumerate() {
             if k == 0 && j == 0 {
                 b.direction = header(stmt);
@@ -137,7 +164,6 @@ pub(crate) fn parse(lines: &[(usize, &str)]) -> Flowchart {
                 b.errors.push(ParseError { line, message });
             }
         }
-        b.line = line;
     }
     b.finish()
 }
@@ -197,7 +223,8 @@ struct Builder {
     open: Vec<Open>,
     claimed: HashSet<String>,
     errors: Vec<ParseError>,
-    /// The line last read, for an unclosed subgraph's error.
+    warnings: Vec<ParseError>,
+    /// The line being read (the last one, once all are).
     line: usize,
 }
 
@@ -270,6 +297,7 @@ impl Builder {
         let mut ids = Vec::new();
         loop {
             let (id, shaped) = cur.node()?;
+            self.check_id(&id);
             let i = *self.index.entry(id.clone()).or_insert_with(|| {
                 self.nodes.push(Node { id: id.clone(), label: id.clone(), shape: Shape::Rect });
                 self.nodes.len() - 1
@@ -285,6 +313,18 @@ impl Builder {
                 return Ok(ids);
             }
             cur.skip_ws();
+        }
+    }
+
+    /// Warns, once per line, about an id mermaid.js reads as a keyword.
+    fn check_id(&mut self, id: &str) {
+        if !KEYWORDS.contains(&id) {
+            return;
+        }
+        let message =
+            format!("node id `{id}` is a Mermaid keyword: GitHub and mermaid.js fail on this diagram; rename it (e.g. `{id}_`)");
+        if !self.warnings.iter().any(|w| w.line == self.line && w.message == message) {
+            self.warnings.push(ParseError { line: self.line, message });
         }
     }
 
@@ -323,7 +363,14 @@ impl Builder {
         for (s, ids) in self.subgraphs.iter_mut().zip(&self.members) {
             s.nodes = ids.iter().filter_map(|id| node_of.get(id).copied()).collect();
         }
-        Flowchart { direction: self.direction, nodes, edges, subgraphs: self.subgraphs, errors: self.errors }
+        Flowchart {
+            direction: self.direction,
+            nodes,
+            edges,
+            subgraphs: self.subgraphs,
+            errors: self.errors,
+            warnings: self.warnings,
+        }
     }
 }
 

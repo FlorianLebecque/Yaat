@@ -11,14 +11,15 @@ use crate::describe;
 const INSTRUCTIONS: &str = "Yaat draws Mermaid `flowchart` (or `graph`) and `sequenceDiagram` natively: in ```mermaid \
 blocks of your replies, drawn right in the user's agent tab, and of `.md` files, drawn in their preview. Other Mermaid \
 types (gantt, pie, class, state, ER, journey…) only show as source. `mermaid_check` reads a diagram, from its source or \
-from the Mermaid blocks of a file, and says whether Yaat draws it, what it shows and which lines it could not read.";
+from the Mermaid blocks of a file, and says whether Yaat draws it, what it shows, which lines it could not read and which lines \
+GitHub's or mermaid.js's renderer would reject (rename what it names before the diagram leaves Yaat).";
 
 /// Registers `mermaid_check`.
 pub fn register(tools: &mut Tools) {
     tools.instruct(INSTRUCTIONS);
     tools.add_sync(
         "mermaid_check",
-        "Check Mermaid diagrams as Yaat draws them: whether it draws the type, the nodes, edges or messages it reads, and the lines it could not read. Give the diagram's source, or a .md file (every ```mermaid block) or a .mmd file.",
+        "Check Mermaid diagrams as Yaat draws them: whether it draws the type, the nodes, edges or messages it reads, the lines it could not read, and the lines GitHub's and mermaid.js's renderers would reject. Give the diagram's source, or a .md file (every ```mermaid block) or a .mmd file.",
         json!({
             "type": "object",
             "properties": {
