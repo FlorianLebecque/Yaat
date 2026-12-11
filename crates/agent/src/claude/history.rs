@@ -17,12 +17,17 @@ use crate::AgentEvent;
 
 pub use crate::StoredSession;
 
-fn dir(cwd: &Path) -> Option<PathBuf> {
+/// Where Claude Code keeps every project's sessions and memory.
+pub(crate) fn projects_dir() -> Option<PathBuf> {
     let config = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))?;
+    Some(config.join("projects"))
+}
+
+pub(crate) fn dir(cwd: &Path) -> Option<PathBuf> {
     let name: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    Some(config.join("projects").join(name))
+    Some(projects_dir()?.join(name))
 }
 
 fn lines(path: &Path) -> impl Iterator<Item = Value> {

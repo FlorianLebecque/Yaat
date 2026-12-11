@@ -191,6 +191,7 @@ fn register_tabs(r: &mut Registry) {
                 SessionsEvent::Focus(tab) => this.activate_tab(*tab, cx),
                 SessionsEvent::Reopen(id) => this.reopen_agent(id.clone(), cx),
                 SessionsEvent::New => this.new_agent(cx),
+                SessionsEvent::Open(path) => this.open_file(path, cx),
             });
             w.keep_subscription(tab, sub);
             Some(Item::new(&view, cx))

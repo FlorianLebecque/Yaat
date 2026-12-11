@@ -13,6 +13,7 @@ use yaat_ui::{
 
 use super::{
     AgentView, EntryKind, PermState, ToolState,
+    events::REMEMBER,
     graph_modal::Modal,
     images,
     questions::{CHOICE_MARK, Choice, OtherField, SUBMIT_KEY, choice_row},
@@ -115,13 +116,18 @@ impl AgentView {
             .when(open, |d| {
                 d.child(div().flex().flex_col().gap(px(space::S4)).pl(px(metrics::DOT + space::S6)).children(tools.iter().enumerate().map(|(i, (name, summary, state, output))| {
                     // A file's step opens it (a drag across it selects instead).
-                    let file = matches!(name.as_ref(), "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
+                    let file = matches!(name.as_ref(), "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | REMEMBER);
                     let (link, root, select) = (summary.to_string(), self.root.clone(), pieces.map(|p| p.selectable().clone()));
+                    // A memory by its name: its path is long and alike for all.
+                    let summary = match name.as_ref() {
+                        REMEMBER => std::path::Path::new(summary.as_ref()).file_stem().map_or(summary.to_string(), |s| s.to_string_lossy().into_owned()),
+                        _ => summary.to_string(),
+                    };
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .child(row(*state, name.to_string(), summary.to_string(), pieces).id(ElementId::NamedInteger(format!("step-{i}").into(), id)).when(file, |r| {
+                        .child(row(*state, name.to_string(), summary, pieces).id(ElementId::NamedInteger(format!("step-{i}").into(), id)).when(file, |r| {
                             r.cursor_pointer()
                                 .hover(|d| d.text_color(t.accent))
                                 .on_click(move |_, window, cx| {
