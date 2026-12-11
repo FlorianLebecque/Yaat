@@ -152,6 +152,29 @@ fn the_template_uncommented_is_its_base() {
     }
 }
 
+/// A theme of a few base colours meets the targets Yaat's own themes do,
+/// and what it names beside the palette still wins.
+#[test]
+fn a_palette_alone_makes_a_whole_theme() {
+    let text = r##"{
+            "dark": { "palette": { "background": "#1d1f21", "foreground": "#c5c8c6", "accent": "#81a2be" } },
+            "light": { "palette": { "background": "#fdf6e3", "foreground": "#586e75", "accent": "#d33682", "second": "#2aa198" }, "warning": "#7a5a00" },
+        }"##;
+    for dark in [true, false] {
+        let (theme, problems) = from_text("short", text, dark);
+        assert!(problems.is_empty(), "{problems:?}");
+        let failures = contrast_failures(&theme, &STRICT);
+        assert!(failures.is_empty(), "{dark}: {failures:?}");
+    }
+    let (light, _) = from_text("short", text, false);
+    assert!(close(light.warning, parse_color("#7a5a00").unwrap()), "a named value overrides the palette");
+    assert!(close(light.backdrop, parse_color("#fdf6e3").unwrap()));
+    let (_, problems) = from_text("half", r##"{ "dark": { "palette": { "background": "#000", "accent": "#f00", "hue": 3 } } }"##, true);
+    assert!(problems.iter().any(|p| p.contains("needs \"foreground\"")), "{problems:?}");
+    // The template shows it, commented out.
+    assert!(template("mine", "nord").contains("// \"palette\": { \"background\": "));
+}
+
 #[test]
 fn names_that_are_not_files_are_refused() {
     assert!(path("../evil").is_none() && path(".hidden").is_none() && path("").is_none());

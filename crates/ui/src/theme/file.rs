@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, sync::Mutex};
 use gpui::Hsla;
 use serde_json::{Map, Value};
 
-use super::{Corners, Shadow, Style, Texture, Theme, color::{format_color, parse_color}};
+use super::{Corners, Shadow, Style, Texture, Theme, color::{format_color, parse_color}, derive::{self, Palette}};
 
 /// The variants a theme has: both, or one shown in either mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,7 +263,11 @@ pub fn apply_colors(theme: &mut Theme, v: &Value, variant: &str, out: &mut Probl
         Ok(c) => *slot(theme) = c,
         Err(e) => out.push(at, &format!("{e} (ignored)")),
     };
-    for (key, v) in map {
+    // The short form first: every colour from a few, then the keys beside it.
+    if let Some(v) = map.get("palette") {
+        apply_palette(theme, v, variant, out);
+    }
+    for (key, v) in map.iter().filter(|(k, _)| *k != "palette") {
         let at = format!("{variant}.{key}");
         if let Some(slot) = find(COLORS, key) {
             set(slot, theme, v, &at, out);
@@ -317,6 +321,39 @@ pub fn apply_colors(theme: &mut Theme, v: &Value, variant: &str, out: &mut Probl
     }
 }
 
+/// A variant's `"palette"`: `background`, `foreground` and `accent`, and
+/// optionally `second`, from which every colour is derived for the variant
+/// (`derive`). Missing or bad base colours leave the theme as it was.
+fn apply_palette(theme: &mut Theme, v: &Value, variant: &str, out: &mut Problems) {
+    let at = format!("{variant}.palette");
+    let Some(map) = object(v, &at, out) else { return };
+    let mut get = |key: &str, needed: bool| match map.get(key) {
+        Some(v) => match color_of(v) {
+            Ok(c) => Some(Some(c)),
+            Err(e) => {
+                out.push(&format!("{at}.{key}"), &format!("{e} (palette ignored)"));
+                None
+            }
+        },
+        None if needed => {
+            out.push(&at, &format!("needs \"{key}\" (palette ignored)"));
+            None
+        }
+        None => Some(None),
+    };
+    let (Some(Some(background)), Some(Some(foreground)), Some(Some(accent)), Some(second)) =
+        (get("background", true), get("foreground", true), get("accent", true), get("second", false))
+    else {
+        return;
+    };
+    for key in map.keys().filter(|k| !PALETTE_KEYS.contains(&k.as_str())) {
+        out.push(&format!("{at}.{key}"), "unknown key (ignored)");
+    }
+    derive::apply(theme, &Palette { background, foreground, accent, second }, variant == "dark");
+}
+
+const PALETTE_KEYS: [&str; 4] = ["background", "foreground", "accent", "second"];
+
 /// The status colours a variant's `ansi` stands in for when it leaves them
 /// out: red, green, blue.
 const STATUS_FROM_ANSI: &[(&str, Slot<Theme, Hsla>, usize)] =
@@ -359,6 +396,14 @@ pub fn commented_values(dark: Theme, light: Theme, modes: Modes) -> String {
             continue;
         }
         text += &format!("  \"{variant}\": {{\n");
+        text += "// The short form: a palette of a few colours derives every colour below\n";
+        text += "// (\"second\", optional: a second hue); the keys beside it still win.\n";
+        text += &format!(
+            "    // \"palette\": {{ \"background\": \"{}\", \"foreground\": \"{}\", \"accent\": \"{}\" }},\n",
+            format_color(theme.backdrop),
+            format_color(theme.text),
+            format_color(theme.accent)
+        );
         for (key, slot) in COLORS {
             text += &line(key, Value::from(format_color(*slot(&mut theme))).to_string());
         }

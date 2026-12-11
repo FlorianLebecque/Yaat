@@ -85,6 +85,52 @@ fn oklch_to_srgb(l: f64, c: f64, h: f64) -> [f64; 3] {
     })
 }
 
+/// An OKLCh colour (L 0–1, C, H in degrees, alpha 0–1) as a GPUI colour,
+/// brought into sRGB as `oklch(…)` in a theme file is.
+pub fn oklch(l: f32, c: f32, h: f32, a: f32) -> Hsla {
+    let [r, g, b] = oklch_to_srgb(l.clamp(0., 1.) as f64, c.max(0.) as f64, h as f64);
+    Hsla::from(Rgba { r: r as f32, g: g as f32, b: b as f32, a: a.clamp(0., 1.) })
+}
+
+/// A colour's OKLCh: [L, C, H in degrees, alpha]. A grey's hue is 0.
+pub fn to_oklch(c: Hsla) -> [f32; 4] {
+    let c = c.to_rgb();
+    let lin = |x: f32| {
+        let x = x.clamp(0., 1.) as f64;
+        if x <= 0.040_45 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = (lin(c.r), lin(c.g), lin(c.b));
+    let l_ = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+    let m_ = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+    let s_ = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+    let l = 0.210_454_255_3 * l_ + 0.793_617_785_0 * m_ - 0.004_072_046_8 * s_;
+    let a = 1.977_998_495_1 * l_ - 2.428_592_205_0 * m_ + 0.450_593_709_9 * s_;
+    let b = 0.025_904_037_1 * l_ + 0.782_771_766_2 * m_ - 0.808_675_766_0 * s_;
+    let chroma = (a * a + b * b).sqrt();
+    let hue = if chroma < 1e-4 { 0. } else { b.atan2(a).to_degrees().rem_euclid(360.) };
+    [l as f32, chroma as f32, hue as f32, c.a]
+}
+
+/// WCAG relative luminance of a colour, its alpha ignored.
+pub fn luminance(c: Hsla) -> f32 {
+    let c = c.to_rgb();
+    let lin = |x: f32| if x <= 0.040_45 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// `top` painted over opaque `under`.
+pub fn over(top: Hsla, under: Hsla) -> Hsla {
+    let (t, u) = (top.to_rgb(), under.to_rgb());
+    let m = |a: f32, b: f32| a * t.a + b * (1. - t.a);
+    Hsla::from(Rgba { r: m(t.r, u.r), g: m(t.g, u.g), b: m(t.b, u.b), a: 1. })
+}
+
+/// WCAG contrast of `fg` painted over opaque `bg`, 1 to 21.
+pub fn contrast(fg: Hsla, bg: Hsla) -> f32 {
+    let (a, b) = (luminance(over(fg, bg)), luminance(bg));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 /// `#rrggbb`, or `#rrggbbaa` when not opaque.
 pub fn format_color(c: Hsla) -> String {
     let c = c.to_rgb();

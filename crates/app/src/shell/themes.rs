@@ -28,6 +28,9 @@
 //! drawn in a variant's `texture` colour (and `confetti`, four hues). The old `"depth": true` / `false` still reads,
 //! as both shadows soft / none, and is reported as deprecated. Colours are
 //! `#rgb`, `#rrggbb`, `#rrggbbaa` or `oklch(L C H)` / `oklch(L C H / A)`;
+//! A variant's `"palette": { "background", "foreground", "accent" }` (and an
+//! optional `"second"` hue) derives all its colours in OKLCh, meeting Yaat's
+//! contrast targets; the colours named beside it override what is derived.
 //! `ansi` overrides the first colours of the 16, and the status colours a
 //! variant leaves out (`error`, `success`, `info`) follow its red, green and
 //! blue there. A bad file falls back to the

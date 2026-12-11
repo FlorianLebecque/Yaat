@@ -5,6 +5,7 @@
 //! Interfaces look) and Solid (opaque, flush, flat).
 
 pub mod color;
+pub mod derive;
 pub mod file;
 
 use gpui::{Hsla, Rgba, rgb};
