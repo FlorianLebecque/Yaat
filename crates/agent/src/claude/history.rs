@@ -17,7 +17,7 @@ use crate::AgentEvent;
 
 pub use crate::StoredSession;
 
-fn dir(cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn dir(cwd: &Path) -> Option<PathBuf> {
     let config = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))?;

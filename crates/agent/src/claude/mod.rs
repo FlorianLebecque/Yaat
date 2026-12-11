@@ -7,6 +7,7 @@
 
 pub mod ask;
 pub mod history;
+pub mod memory;
 mod protocol;
 mod tools;
 
