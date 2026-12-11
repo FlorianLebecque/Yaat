@@ -2,6 +2,8 @@
 //! does not know becomes a `Punct`, so the parser can skip properties it
 //! does not read (URLs, icons) without understanding them.
 
+use std::ops::Range;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
     /// A name or keyword: letters, digits, `_`, `-` (not leading).
@@ -37,10 +39,16 @@ pub struct Token {
     pub tok: Tok,
     /// 1-based line where the token starts.
     pub line: u32,
+    /// Byte offsets in the source, start inclusive, end exclusive, the token
+    /// as written: a `Str` with its quotes, a `Tag` with its `#`.
+    pub span: Range<usize>,
 }
 
 pub fn lex(src: &str) -> Vec<Token> {
     let chars: Vec<char> = src.chars().collect();
+    // Byte offset of each char index, and of the end.
+    let mut offsets: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
+    offsets.push(src.len());
     let mut out = Vec::new();
     let mut i = 0;
     let mut line = 1u32;
@@ -48,7 +56,12 @@ pub fn lex(src: &str) -> Vec<Token> {
     while i < chars.len() {
         let c = chars[i];
         let start_line = line;
-        let push = |out: &mut Vec<Token>, tok| out.push(Token { tok, line: start_line });
+        let start_byte = offsets[i];
+        // `end` is the char index after the token (an unterminated string
+        // may run past the input).
+        let push = |out: &mut Vec<Token>, tok, end: usize| {
+            out.push(Token { tok, line: start_line, span: start_byte..offsets[end.min(chars.len())] })
+        };
         match c {
             '\n' => {
                 line += 1;
@@ -94,60 +107,60 @@ pub fn lex(src: &str) -> Vec<Token> {
                     i += 1;
                 }
                 i += 1;
-                push(&mut out, Tok::Str(s));
+                push(&mut out, Tok::Str(s), i);
             }
             '#' if is_ident_start(at(i + 1)) => {
                 let (name, next) = ident(&chars, i + 1);
                 i = next;
-                push(&mut out, Tok::Tag(name));
+                push(&mut out, Tok::Tag(name), i);
             }
             '-' if at(i + 1) == '>' => {
                 i += 2;
-                push(&mut out, Tok::Arrow);
+                push(&mut out, Tok::Arrow, i);
             }
             '-' if at(i + 1) == '[' => {
                 i += 2;
-                push(&mut out, Tok::KindOpen);
+                push(&mut out, Tok::KindOpen, i);
             }
             ']' if at(i + 1) == '-' && at(i + 2) == '>' => {
                 i += 3;
-                push(&mut out, Tok::KindClose);
+                push(&mut out, Tok::KindClose, i);
             }
             '<' if at(i + 1) == '-' && at(i + 2) == '>' => {
                 i += 3;
-                push(&mut out, Tok::BiArrow);
+                push(&mut out, Tok::BiArrow, i);
             }
             '<' if at(i + 1) == '-' => {
                 i += 2;
-                push(&mut out, Tok::BackArrow);
+                push(&mut out, Tok::BackArrow, i);
             }
             '.' if at(i + 1) == '*' && at(i + 2) == '*' => {
                 i += 3;
-                push(&mut out, Tok::DotStarStar);
+                push(&mut out, Tok::DotStarStar, i);
             }
             '.' if at(i + 1) == '*' => {
                 i += 2;
-                push(&mut out, Tok::DotStar);
+                push(&mut out, Tok::DotStar, i);
             }
             '.' if at(i + 1) == '_' && !is_ident_char(at(i + 2)) => {
                 i += 2;
-                push(&mut out, Tok::DotUnderscore);
+                push(&mut out, Tok::DotUnderscore, i);
             }
             c if c.is_ascii_digit() => {
                 let start = i;
                 while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
                     i += 1;
                 }
-                push(&mut out, Tok::Num(chars[start..i].iter().collect()));
+                push(&mut out, Tok::Num(chars[start..i].iter().collect()), i);
             }
             c if is_ident_start(c) => {
                 let (name, next) = ident(&chars, i);
                 i = next;
-                push(&mut out, Tok::Ident(name));
+                push(&mut out, Tok::Ident(name), i);
             }
             c => {
                 i += 1;
-                push(&mut out, Tok::Punct(c));
+                push(&mut out, Tok::Punct(c), i);
             }
         }
     }
@@ -241,9 +254,9 @@ mod tests {
     #[test]
     fn comments_escapes_lines_and_dashed_names() {
         let t = lex("// note\n/* a\nb */ x-y 'it\\'s\nfine' 15%");
-        assert_eq!(t[0], Token { tok: id("x-y"), line: 3 });
-        assert_eq!(t[1], Token { tok: Tok::Str("it's\nfine".into()), line: 3 });
-        assert_eq!(t[2], Token { tok: Tok::Num("15".into()), line: 4 });
+        assert_eq!(t[0], Token { tok: id("x-y"), line: 3, span: 18..21 });
+        assert_eq!(t[1], Token { tok: Tok::Str("it's\nfine".into()), line: 3, span: 22..34 });
+        assert_eq!(t[2], Token { tok: Tok::Num("15".into()), line: 4, span: 35..37 });
         assert_eq!(t[3].tok, Tok::Punct('%'));
     }
 
@@ -254,5 +267,19 @@ mod tests {
         assert_eq!(link.last(), Some(&Tok::Punct('}')));
         assert!(link.contains(&Tok::Str("Docs".into())));
         assert_eq!(toks("icon tech:docker"), [id("icon"), id("tech"), Tok::Punct(':'), id("docker")]);
+    }
+
+    #[test]
+    fn spans_are_byte_offsets_of_the_token_as_written() {
+        let src = "é = x 'Ünï' #tag a-b -> c <-> d\n\"q\\\"\" 1.5 .** é";
+        let t = lex(src);
+        let text: Vec<&str> = t.iter().map(|t| &src[t.span.clone()]).collect();
+        assert_eq!(
+            text,
+            ["é", "=", "x", "'Ünï'", "#tag", "a-b", "->", "c", "<->", "d", "\"q\\\"\"", "1.5", ".**", "é"]
+        );
+        // An unterminated string ends with the input.
+        let t = lex("a 'ü");
+        assert_eq!(&"a 'ü"[t[1].span.clone()], "'ü");
     }
 }
