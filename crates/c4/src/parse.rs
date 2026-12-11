@@ -6,10 +6,46 @@
 //! deployment views) and `deployment`. Properties Yaat does not read
 //! (`link`, `icon`, `metadata`, `where`, `with`…) are skipped, not errors.
 
+use std::ops::{Deref, Range};
+
 use crate::lexer::{Tok, Token, lex};
 
-/// A dotted reference as written: `a.b.c`.
-pub type Ref = Vec<String>;
+/// Where a name is written: its byte span in the source and its 1-based line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Loc {
+    pub span: Range<usize>,
+    pub line: u32,
+}
+
+/// A dotted reference as written: `a.b.c`. Reads as the slice of its names;
+/// `locs` holds where each name is written (empty for a reference made up
+/// from a scope, which is not written anywhere). Two references are equal
+/// when their names are.
+#[derive(Clone, Debug, Default)]
+pub struct Ref {
+    pub names: Vec<String>,
+    pub locs: Vec<Loc>,
+}
+
+impl Deref for Ref {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.names
+    }
+}
+
+impl PartialEq for Ref {
+    fn eq(&self, other: &Ref) -> bool {
+        self.names == other.names
+    }
+}
+
+impl FromIterator<String> for Ref {
+    fn from_iter<I: IntoIterator<Item = String>>(names: I) -> Ref {
+        Ref { names: names.into_iter().collect(), locs: Vec::new() }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
@@ -65,6 +101,8 @@ pub struct Props {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RawElement {
     pub name: String,
+    /// Where the name is written.
+    pub name_loc: Loc,
     pub kind: String,
     pub props: Props,
     pub children: Vec<RawElement>,
@@ -232,6 +270,11 @@ impl Parser {
 
     fn peek_at(&self, ahead: usize) -> Option<&Tok> {
         self.toks.get(self.pos + ahead).map(|t| &t.tok)
+    }
+
+    /// Where the token `ahead` of the next one is written.
+    fn loc_at(&self, ahead: usize) -> Loc {
+        self.toks.get(self.pos + ahead).map_or_else(Loc::default, |t| Loc { span: t.span.clone(), line: t.line })
     }
 
     fn line(&self) -> u32 {
@@ -492,13 +535,14 @@ impl Parser {
 
     /// A dotted reference; `None` (nothing eaten) if there is none here.
     fn reference(&mut self) -> Option<Ref> {
-        let mut parts = vec![self.ident()?.to_string()];
+        let mut r = Ref { names: vec![self.ident()?.to_string()], locs: vec![self.loc_at(0)] };
         self.pos += 1;
         while self.is_punct('.') && self.ident_at(1).is_some() {
-            parts.push(self.ident_at(1).unwrap().to_string());
+            r.names.push(self.ident_at(1).unwrap().to_string());
+            r.locs.push(self.loc_at(1));
             self.pos += 2;
         }
-        Some(parts)
+        Some(r)
     }
 
     /// Strings after a declaration: title, description, technology.
@@ -577,18 +621,19 @@ impl Parser {
                     self.pos += 1;
                     let target = self.reference().unwrap_or_default();
                     if self.open() {
-                        let (kids, _) = self.element_body(&target, None);
+                        let (kids, _) = self.element_body(&target.names, None);
                         self.file.extends.push(RawExtend { target, children: kids, line });
                     }
                     continue;
                 }
                 (Some(_), Some(Tok::Punct('='))) => {
                     let name = self.ident().unwrap().to_string();
+                    let name_loc = self.loc_at(0);
                     self.pos += 2;
                     match self.ident().map(str::to_string) {
                         Some(kind) => {
                             self.pos += 1;
-                            children.push(self.element_decl(scope, name, kind, line));
+                            children.push(self.element_decl(scope, name, name_loc, kind, line));
                         }
                         None => {
                             self.error(format!("expected an element kind after {name} ="));
@@ -607,8 +652,9 @@ impl Parser {
                 // `kind name 'title'`: the kind-first declaration.
                 if source.len() == 1 && self.line() == line {
                     if let Some(name) = self.ident().map(str::to_string) {
+                        let name_loc = self.loc_at(0);
                         self.pos += 1;
-                        children.push(self.element_decl(scope, name, source[0].clone(), line));
+                        children.push(self.element_decl(scope, name, name_loc, source[0].clone(), line));
                         continue;
                     }
                 }
@@ -621,7 +667,7 @@ impl Parser {
         (children, props)
     }
 
-    fn element_decl(&mut self, scope: &[String], name: String, kind: String, line: u32) -> RawElement {
+    fn element_decl(&mut self, scope: &[String], name: String, name_loc: Loc, kind: String, line: u32) -> RawElement {
         let mut props = Props::default();
         self.positional(&mut props);
         while let Some(Tok::Tag(t)) = self.peek() {
@@ -634,7 +680,7 @@ impl Parser {
             let (kids, _) = self.element_body(&inner, Some(&mut props));
             children = kids;
         }
-        RawElement { name, kind, props, children, line }
+        RawElement { name, name_loc, kind, props, children, line }
     }
 
     /// After the source: an arrow, the target, strings and a block.
@@ -680,7 +726,7 @@ impl Parser {
             // `a <-> b`: one relation each way.
             let mut back = relation.clone();
             back.source = Some(target);
-            back.target = source.unwrap_or_else(|| scope.to_vec());
+            back.target = source.unwrap_or_else(|| scope.iter().cloned().collect());
             back.scope = Vec::new();
             if relation.source.is_none() {
                 // Written inside the source: the reverse one resolves from

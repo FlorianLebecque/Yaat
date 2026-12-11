@@ -7,7 +7,7 @@
 //! innermost enclosing element outward, then as a name unique in the whole
 //! model; the rest of the dotted path descends through children.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, ops::Range, path::PathBuf};
 
 use crate::parse::{self, Direction, ElementExpr, Expr, File, KindSpec, Props, RawDeployNode, RawElement, RawViewKind, Ref, Selector, Style};
 
@@ -37,6 +37,18 @@ pub struct Source {
     pub line: u32,
 }
 
+/// A place a source names an element by its own name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Occurrence {
+    /// Index into `Model::files`.
+    pub file: usize,
+    /// Byte range of the name in that file's source: exactly the element's
+    /// own `name`.
+    pub span: Range<usize>,
+    /// 1-based line of the name.
+    pub line: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Relation {
     pub source: Id,
@@ -46,6 +58,8 @@ pub struct Relation {
     pub kind: Option<String>,
     pub tags: Vec<String>,
     pub style: Style,
+    /// Where the relation is written.
+    pub at: Source,
 }
 
 /// A predicate side: an element (with a selector), or any (`*`).
@@ -134,6 +148,8 @@ pub struct Model {
     pub colors: Vec<(String, String)>,
     pub problems: Vec<Problem>,
     by_fqn: HashMap<String, Id>,
+    /// Where each element is named, in the order found.
+    occurrences: HashMap<Id, Vec<Occurrence>>,
     deploy_by_fqn: HashMap<String, Id>,
 }
 
@@ -163,7 +179,7 @@ impl Model {
         for (i, (_, f)) in files.iter().enumerate() {
             for x in &f.extends {
                 let source = Source { file: i, line: x.line };
-                match m.resolve(&[], &x.target) {
+                match m.resolve_at(i, &[], &x.target) {
                     Some(parent) => {
                         for e in &x.children {
                             m.add_element(e, Some(parent), i, &element_kinds);
@@ -177,10 +193,10 @@ impl Model {
             for r in &f.relations {
                 let source = Source { file: i, line: r.line };
                 let from = match &r.source {
-                    Some(s) => m.resolve(&r.scope, s),
+                    Some(s) => m.resolve_at(i, &r.scope, s),
                     None => m.by_fqn.get(&r.scope.join(".")).copied(),
                 };
-                let to = m.resolve(&r.scope, &r.target);
+                let to = m.resolve_at(i, &r.scope, &r.target);
                 let (Some(from), Some(to)) = (from, to) else {
                     let name = |o: &Option<Ref>| o.as_ref().map_or_else(|| r.scope.join("."), |x| x.join("."));
                     m.problem(source, format!("relation {} -> {}: unknown element", name(&r.source), r.target.join(".")));
@@ -195,6 +211,7 @@ impl Model {
                     kind: r.kind.clone(),
                     tags: r.props.tags.clone(),
                     style: r.props.style.over(&base.style),
+                    at: source,
                 });
             }
         }
@@ -224,6 +241,7 @@ impl Model {
                     kind: r.kind.clone(),
                     tags: r.props.tags.clone(),
                     style: r.props.style.over(&base.style),
+                    at: source,
                 });
             }
         }
@@ -256,6 +274,8 @@ impl Model {
         let id = self.elements.len();
         self.elements.push(element_from(raw, fqn.clone(), parent, &spec, source));
         self.by_fqn.insert(fqn, id);
+        let name = &raw.name_loc;
+        self.occurrences.entry(id).or_default().push(Occurrence { file, span: name.span.clone(), line: name.line });
         if let Some(p) = parent {
             self.elements[p].children.push(id);
         }
@@ -275,7 +295,7 @@ impl Model {
             return;
         }
         let instance_of = match &raw.instance_of {
-            Some(r) => match self.resolve(&[], r) {
+            Some(r) => match self.resolve_at(file, &[], r) {
                 Some(e) => Some(e),
                 None => {
                     self.problem(source, format!("{fqn}: instanceOf unknown element {}", r.join(".")));
@@ -332,11 +352,12 @@ impl Model {
         let source = Source { file, line: raw.line };
         let deployment = raw.kind == RawViewKind::Deployment;
         let mut problems = Vec::new();
+        let mut found = Vec::new();
         let mut side = |m: &Model, e: &ElementExpr| -> Result<Side, ()> {
             match e {
                 ElementExpr::Wildcard => Ok(None),
                 ElementExpr::Ref(r, sel) => {
-                    let id = if deployment { m.resolve_deploy(&[], r) } else { m.resolve(&[], r) };
+                    let id = if deployment { m.resolve_deploy(&[], r) } else { m.resolve_found(file, &[], r, &mut found) };
                     match id {
                         Some(id) => Ok(Some((id, *sel))),
                         None => {
@@ -371,7 +392,7 @@ impl Model {
         let kind = match &raw.kind {
             RawViewKind::Element { of } => {
                 let of = of.as_ref().and_then(|r| {
-                    let id = self.resolve(&[], r);
+                    let id = self.resolve_at(file, &[], r);
                     if id.is_none() {
                         problems.push(format!("view {}: of unknown element {}", raw.id, r.join(".")));
                     }
@@ -382,7 +403,7 @@ impl Model {
             RawViewKind::Dynamic => {
                 let mut steps = Vec::new();
                 for s in &raw.steps {
-                    match (self.resolve(&[], &s.source), self.resolve(&[], &s.target)) {
+                    match (self.resolve_at(file, &[], &s.source), self.resolve_at(file, &[], &s.target)) {
                         (Some(a), Some(b)) => steps.push(Step { source: a, target: b, label: s.label.clone() }),
                         _ => problems.push(format!(
                             "view {}: step {} -> {}: unknown element",
@@ -396,6 +417,9 @@ impl Model {
             }
             RawViewKind::Deployment => ViewKind::Deployment,
         };
+        for (id, o) in found {
+            self.occurrences.entry(id).or_default().push(o);
+        }
         for p in problems {
             self.problem(source, p);
         }
@@ -430,6 +454,17 @@ impl Model {
         self.views.iter().find(|v| v.id == id)
     }
 
+    /// Every place a source names element `id` by its own name: its
+    /// declaration and each segment of a resolved reference that stands for
+    /// it (`a.b.c` naming `x.a.b.c` names `x.a` by `a`, `x.a.b` by `b`).
+    /// Sorted by file and position, without duplicates.
+    pub fn occurrences(&self, id: Id) -> Vec<Occurrence> {
+        let mut out = self.occurrences.get(&id).cloned().unwrap_or_default();
+        out.sort_by(|a, b| (a.file, a.span.start).cmp(&(b.file, b.span.start)));
+        out.dedup();
+        out
+    }
+
     /// `ancestor` is `id` or one of its parents.
     pub fn is_self_or_ancestor(&self, ancestor: Id, mut id: Id) -> bool {
         loop {
@@ -458,6 +493,34 @@ impl Model {
     /// Resolves a reference written inside the element `scope` (full name
     /// segments, outermost first).
     pub fn resolve(&self, scope: &[String], r: &Ref) -> Option<Id> {
+        self.resolve_path(scope, r).and_then(|p| p.last().copied())
+    }
+
+    /// Like `resolve`, and notes where the reference names each element on
+    /// its way, for [`Model::occurrences`].
+    fn resolve_at(&mut self, file: usize, scope: &[String], r: &Ref) -> Option<Id> {
+        let mut found = Vec::new();
+        let id = self.resolve_found(file, scope, r, &mut found);
+        for (id, o) in found {
+            self.occurrences.entry(id).or_default().push(o);
+        }
+        id
+    }
+
+    fn resolve_found(&self, file: usize, scope: &[String], r: &Ref, found: &mut Vec<(Id, Occurrence)>) -> Option<Id> {
+        let path = self.resolve_path(scope, r)?;
+        // `this` and `it` name the enclosing element without its name.
+        let keyword = !scope.is_empty() && r.first().is_some_and(|f| matches!(f.as_str(), "this" | "it"));
+        for (k, (id, loc)) in path.iter().zip(&r.locs).enumerate() {
+            if !(keyword && k == 0) {
+                found.push((*id, Occurrence { file, span: loc.span.clone(), line: loc.line }));
+            }
+        }
+        path.last().copied()
+    }
+
+    /// The element each name of the reference stands for, outermost first.
+    fn resolve_path(&self, scope: &[String], r: &Ref) -> Option<Vec<Id>> {
         let (first, rest) = r.split_first()?;
         let mut id = if matches!(first.as_str(), "this" | "it") && !scope.is_empty() {
             self.by_fqn.get(&scope.join(".")).copied()
@@ -470,10 +533,12 @@ impl Model {
                 })
                 .or_else(|| unique(self.elements.iter().enumerate().filter(|(_, e)| e.name == *first).map(|(i, _)| i)))
         }?;
+        let mut path = vec![id];
         for name in rest {
             id = *self.elements[id].children.iter().find(|c| self.elements[**c].name == *name)?;
+            path.push(id);
         }
-        Some(id)
+        Some(path)
     }
 
     /// Resolves a deployment reference written inside node `scope`, like
@@ -619,5 +684,27 @@ pub(crate) mod tests {
         let m = model(&["model { a = x { n = x } \n b = x { n = x } \n a -> n }"]);
         assert_eq!(m.relations.len(), 0);
         assert_eq!(m.problems.len(), 1);
+    }
+
+    #[test]
+    fn occurrences_list_the_declaration_and_each_resolved_segment() {
+        let src = "model { a = x { b = x \n -> c } \n c = x \n a.b -> c 'x' \n a -> ghost.c }";
+        let m = model(&[src]);
+        let at = |fqn: &str| -> Vec<&str> {
+            m.occurrences(m.element(fqn).unwrap()).iter().map(|o| &src[o.span.clone()]).collect()
+        };
+        assert_eq!((at("a"), at("a.b"), at("c")), (vec!["a", "a", "a"], vec!["b", "b"], vec!["c", "c", "c"]));
+        let lines: Vec<_> = m.occurrences(m.element("c").unwrap()).iter().map(|o| o.line).collect();
+        assert_eq!(lines, [2, 3, 4]);
+        assert!(m.occurrences(usize::MAX).is_empty());
+    }
+
+    #[test]
+    fn relations_know_where_they_are_written() {
+        let m = model(&[SAMPLE]);
+        let lines: Vec<_> = m.relations.iter().map(|r| r.at.line).collect();
+        assert_eq!(lines, [13, 18, 19]);
+        assert!(m.relations.iter().all(|r| r.at.file == 0));
+        assert_eq!(m.deploy_relations[0].at, Source { file: 0, line: 26 });
     }
 }
