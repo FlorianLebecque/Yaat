@@ -122,13 +122,14 @@ fn asking(window: &Window, cx: &mut App) -> Option<(Entity<AgentView>, usize)> {
     })
 }
 
-fn live_views(cx: &mut App) -> Vec<Entity<AgentView>> {
+pub(super) fn live_views(cx: &mut App) -> Vec<Entity<AgentView>> {
     let all = &mut cx.default_global::<AgentViews>().0;
     all.retain(|v| v.upgrade().is_some());
     all.iter().filter_map(WeakEntity::upgrade).collect()
 }
 
 fn register_tabs(r: &mut Registry) {
+    super::task_tab::register(r);
     r.tab_kind(TabKindDef {
         id: AGENT,
         panel: false,

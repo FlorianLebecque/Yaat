@@ -3,7 +3,7 @@
 //! resizing, and scrolling a tab strip.
 
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, ElementId, ScrollEvent, SharedString, TextRun, Window, div, font,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, ElementId, ScrollEvent, SharedString, TextRun, Window, div, font,
     prelude::*, px, relative,
 };
 use yaat_ui::{
@@ -14,7 +14,7 @@ use yaat_ui::{
 };
 
 use super::{Origin, TAB_CLOSE, TAB_H, TAB_STRIP_H, Workspace, chrome::Chrome};
-use crate::shell::layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, Target, drop_edge};
+use crate::shell::layout::{Axis, DockSide, Edge, Layout, PaneId, Rect, Region, TabId, TabKind, Target, drop_edge};
 
 const TAB_GAP: f32 = 2.;
 /// Tab width beyond its title: left padding, gap, close button, right padding.
@@ -24,11 +24,43 @@ const EDGE_HINT: f32 = 3.;
 /// How close to the window edge a dragged tab opens a hidden dock.
 const EDGE_ZONE: f32 = 44.;
 
-/// What a dragged tab carries.
+/// What a dragged tab carries: a tab of a strip, or one to open where it
+/// drops (a transcript dragged out of the agent graph).
 #[derive(Clone)]
-pub(super) struct DraggedTab {
-    pub(super) tab: TabId,
+pub(crate) struct DraggedTab {
+    pub(super) source: TabSource,
     pub(super) title: SharedString,
+}
+
+#[derive(Clone)]
+pub(super) enum TabSource {
+    Tab(TabId),
+    Open(TabKind),
+}
+
+impl DraggedTab {
+    pub(super) fn tab(tab: TabId, title: SharedString) -> Self {
+        Self { source: TabSource::Tab(tab), title }
+    }
+
+    /// A tab of `kind`, titled `title`, to open where it drops.
+    pub(crate) fn open(kind: TabKind, title: SharedString) -> Self {
+        Self { source: TabSource::Open(kind), title }
+    }
+
+    /// The tab of a strip being dragged, if it is one.
+    fn id(&self) -> Option<TabId> {
+        match self.source {
+            TabSource::Tab(tab) => Some(tab),
+            TabSource::Open(_) => None,
+        }
+    }
+
+    /// The chip under the pointer.
+    pub(crate) fn chip(&self, cx: &mut App) -> Entity<TabChip> {
+        let (title, theme) = (self.title.clone(), *cx.global::<Theme>());
+        cx.new(|_| TabChip { title, theme })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -46,15 +78,16 @@ pub(super) struct SplitResize {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum DragKind {
-    Tab(TabId),
+    /// A tab: of a strip, or `None` for one to open where it drops.
+    Tab(Option<TabId>),
     Resize,
 }
 
 /// The chip under the pointer while a tab is dragged. It lifts in: fades up
 /// from a little below, with a raised shadow.
-pub(super) struct TabChip {
-    pub(super) title: SharedString,
-    pub(super) theme: Theme,
+pub(crate) struct TabChip {
+    title: SharedString,
+    theme: Theme,
 }
 
 impl Render for TabChip {
@@ -77,11 +110,17 @@ impl Render for TabChip {
 }
 
 impl Workspace {
+    /// The tab of a strip being dragged.
     pub(super) fn dragged_tab(&self, cx: &App) -> Option<TabId> {
         match self.drag.get() {
-            Some(DragKind::Tab(tab)) if cx.has_active_drag() => Some(tab),
+            Some(DragKind::Tab(tab)) if cx.has_active_drag() => tab,
             _ => None,
         }
+    }
+
+    /// A tab is being dragged: of a strip, or one to open where it drops.
+    pub(super) fn dragging_tab(&self, cx: &App) -> bool {
+        cx.has_active_drag() && matches!(self.drag.get(), Some(DragKind::Tab(_)))
     }
 
     pub(super) fn resizing(&self, cx: &App) -> bool {
@@ -146,7 +185,8 @@ impl Workspace {
         (docks, center)
     }
 
-    fn hit_test(&self, tab: TabId, main: Rect, x: f32, y: f32, window: &Window, cx: &App) -> Option<Target> {
+    /// `tab`: the strip's tab being dragged, if it is one.
+    fn hit_test(&self, tab: Option<TabId>, main: Rect, x: f32, y: f32, window: &Window, cx: &App) -> Option<Target> {
         let l = &self.layout;
         if !main.contains(x, y) {
             return None;
@@ -173,12 +213,12 @@ impl Workspace {
                 let index = self
                     .tab_slots(l, pane, window, cx)
                     .iter()
-                    .filter(|(t, sx, w)| *t != tab && sx + w / 2. < local)
+                    .filter(|(t, sx, w)| Some(*t) != tab && sx + w / 2. < local)
                     .count();
                 // `index` counts the other tabs. In its own strip the
                 // dragged tab still holds a slot, which `move_tab` removes
                 // first: step over it when it sits before the drop point.
-                let own = l.panes[&pane].tabs.iter().position(|t| *t == tab);
+                let own = l.panes[&pane].tabs.iter().position(|t| Some(*t) == tab);
                 let index = match own {
                     Some(o) if o <= index => index + 1,
                     _ => index,
@@ -207,7 +247,10 @@ impl Workspace {
     }
 
     pub(super) fn on_tab_drag_move(&mut self, event: &DragMoveEvent<DraggedTab>, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = event.drag(cx).tab;
+        let dragged = event.drag(cx).clone();
+        let tab = dragged.id();
+        // A drag from outside the strips tells the workspace here.
+        self.drag.set(Some(DragKind::Tab(tab)));
         let b = event.bounds;
         let main = Rect {
             x: b.left().as_f32(),
@@ -221,7 +264,10 @@ impl Workspace {
         // A target that changes nothing previews nothing.
         let target = target.filter(|t| {
             let mut after = self.layout.clone();
-            after.move_tab(tab, *t);
+            match &dragged.source {
+                TabSource::Tab(tab) => after.move_tab(*tab, *t),
+                TabSource::Open(kind) => _ = after.open_at(kind.clone(), *t),
+            }
             after != self.layout
         });
         if target != self.drop_target {
@@ -245,7 +291,15 @@ impl Workspace {
                     h: g.h / area.h,
                 });
             }
-            self.layout.move_tab(dragged.tab, target);
+            match &dragged.source {
+                TabSource::Tab(tab) => self.layout.move_tab(*tab, target),
+                TabSource::Open(kind) => {
+                    if let Some(tab) = self.layout.open_at(kind.clone(), target) {
+                        self.tab_titles.insert(tab, dragged.title.clone());
+                        self.focus_tab = Some(tab);
+                    }
+                }
+            }
             self.changed(cx);
         }
     }

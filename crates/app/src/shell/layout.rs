@@ -447,6 +447,30 @@ impl Layout {
         self.cleanup();
     }
 
+    /// Opens a tab of `kind` where a tab dragged in from outside the strips
+    /// drops (`target`), as `move_tab` would move one there; the tab already
+    /// showing `kind` moves there instead. None when the target refuses it
+    /// (a split across its region's axis).
+    pub fn open_at(&mut self, kind: TabKind, target: Target) -> Option<TabId> {
+        let pane = match target {
+            Target::Pane { pane, .. } => pane,
+            Target::Split { pane, edge } => {
+                let region = self.region_of(pane)?;
+                if region.split_axis().is_some_and(|axis| axis != edge.axis()) {
+                    return None;
+                }
+                pane
+            }
+            Target::Dock(side) => self.dock_pane(side),
+        };
+        let tab = match self.find_tab(&kind) {
+            Some(tab) => tab,
+            None => self.add_tab(kind, pane),
+        };
+        self.move_tab(tab, target);
+        Some(tab)
+    }
+
     pub fn resize_dock(&mut self, side: DockSide, size: f32, max: f32) {
         self.dock_mut(side).size = size.clamp(MIN_DOCK, max.max(MIN_DOCK));
     }

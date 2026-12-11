@@ -15,7 +15,7 @@ use yaat_ui::{
 use super::{
     Origin, TAB_CLOSE, TAB_H, TAB_STRIP_H, Workspace,
     chrome::Chrome,
-    drag::{DockResize, DragKind, DraggedTab, SplitResize, TabChip},
+    drag::{DockResize, DragKind, DraggedTab, SplitResize},
     menus,
     motion::Flash,
     VIEWER,
@@ -65,8 +65,8 @@ impl Render for Workspace {
             self.drop_target = None;
         }
         let shown = self.layout.clone();
-        let ghost_target = match (self.dragged_tab(cx), self.drop_target) {
-            (Some(_), Some(target)) => self.ghost_rect(target, window, cx),
+        let ghost_target = match (self.dragging_tab(cx), self.drop_target) {
+            (true, Some(target)) => self.ghost_rect(target, window, cx),
             _ => None,
         };
 
@@ -147,7 +147,7 @@ impl Render for Workspace {
             window.request_animation_frame();
         }
 
-        let dragging = self.dragged_tab(cx).is_some();
+        let dragging = self.dragging_tab(cx);
         div()
             .track_focus(&self.focus)
             // Keybindings arrive as commands, run on the user's behalf.
@@ -308,10 +308,9 @@ impl Workspace {
                 this.origin = Origin::User;
                 this.close_tab(tab, cx)
             }))
-            .on_drag(DraggedTab { tab, title }, move |dragged, _, _, cx| {
-                flag.set(Some(DragKind::Tab(dragged.tab)));
-                let title = dragged.title.clone();
-                cx.new(|_| TabChip { title, theme: t })
+            .on_drag(DraggedTab::tab(tab, title), move |dragged, _, _, cx| {
+                flag.set(Some(DragKind::Tab(Some(tab))));
+                dragged.chip(cx)
             })
             .into_any_element()
     }
@@ -534,7 +533,7 @@ impl Workspace {
             )
         });
         let panes: Vec<_> = panes.collect();
-        let handles: Vec<AnyElement> = if self.dragged_tab(cx).is_some() {
+        let handles: Vec<AnyElement> = if self.dragging_tab(cx) {
             Vec::new()
         } else {
             shown

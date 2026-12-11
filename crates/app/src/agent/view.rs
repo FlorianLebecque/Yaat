@@ -52,6 +52,7 @@ mod model_picker;
 mod prompt;
 mod questions;
 mod settings;
+mod task_tab;
 mod transcript;
 
 pub use commands::{AGENT, AGENTS, AccountLimits, AgentModule, SlashCommands};

@@ -12,7 +12,7 @@ use yaat_ui::{
 };
 
 use super::{AgentView, EntryKind, truncate};
-use crate::agent::graph;
+use crate::agent::graph::{self, Crumb};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Modal {
@@ -83,7 +83,7 @@ impl AgentView {
     }
 
     /// Plays the modal out, then drops it (unless it was reopened meanwhile).
-    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_none() || self.modal_closing {
             return;
         }
@@ -123,7 +123,7 @@ impl AgentView {
 
     /// What a graph node did, the page it drills into: the main agent's or a
     /// subagent's transcript.
-    fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_node_transcript(&self, node: usize, cx: &mut Context<Self>) -> AnyElement {
         let task = node.checked_sub(1).and_then(|ti| self.tasks.get(ti));
         // A subagent's messages, before and after any resume; the main agent's.
         let shown = (0..self.entries.len())
@@ -150,7 +150,7 @@ impl AgentView {
     }
 
     /// A background command's output, the page its row drills into.
-    fn render_command_output(&self, ti: usize) -> AnyElement {
+    pub(super) fn render_command_output(&self, ti: usize) -> AnyElement {
         let t = self.theme;
         let text = match self.tasks.get(ti) {
             Some(Task { output: Some(text), .. }) => text.clone(),
@@ -380,11 +380,18 @@ impl AgentView {
                         View::Root => None,
                     })
                     .collect();
-                // A stacked subagent is not in the graph.
+                // A stacked subagent is not in the graph. A subagent's
+                // transcript drags out by its crumb as a tab.
                 let crumb = match view {
-                    View::Item(item) => nodes.iter().find(|n| n.item == item).map(|n| n.title.clone()).or_else(|| {
-                        item.checked_sub(1).and_then(|ti| self.tasks.get(ti)).map(|t| t.info.description.clone().into())
-                    }),
+                    View::Item(STACK_ITEM) => nodes.iter().find(|n| n.item == STACK_ITEM).map(|n| Crumb::new(n.title.clone())),
+                    View::Item(MAIN_ITEM) => nodes.first().map(|n| Crumb::new(n.title.clone())),
+                    View::Item(item) => {
+                        let ti = item - 1;
+                        let title = nodes.iter().find(|n| n.item == item).map(|n| n.title.clone());
+                        title
+                            .or_else(|| self.tasks.get(ti).map(|t| t.info.description.clone().into()))
+                            .map(|title| self.task_crumb(title, ti, cx))
+                    }
                     View::Root => None,
                 };
                 let root = Root::Graph { nodes: &nodes, layout, note };
@@ -401,7 +408,9 @@ impl AgentView {
                     })
                     .collect();
                 let crumb = match view {
-                    View::Item(ti) => self.tasks.get(ti).map(|task| SharedString::from(task.info.description.clone())),
+                    View::Item(ti) => {
+                        self.tasks.get(ti).map(|task| task.info.description.clone().into()).map(|title| self.task_crumb(title, ti, cx))
+                    }
                     View::Root => None,
                 };
                 let root = Root::Page(self.render_commands(&drill, cx));

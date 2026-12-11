@@ -54,6 +54,7 @@ pub use commands::{VIEWER, WorkspaceModule};
 pub(crate) use chrome::notification_tag;
 pub(crate) use menus::MenuTarget;
 pub(crate) use persist::state_dir;
+pub(crate) use drag::DraggedTab;
 use drag::DragKind;
 use motion::{DockAnim, Flash, Ghost, LeavingTab, PaneAnim, TabAnim};
 use persist::{load_layout, save_layout};
