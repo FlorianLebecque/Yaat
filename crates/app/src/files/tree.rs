@@ -22,6 +22,10 @@ use crate::{
 
 /// The file tree's tab kind.
 pub const FILE_TREE: &str = "file_tree";
+/// The same tree over Claude Code's memory of the project, which Claude
+/// writes on its own: the user sees each memory and can open, rename or
+/// trash it.
+pub const MEMORY: &str = "memory";
 
 /// `"file_tree"` settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -85,6 +89,35 @@ impl Module for FileTreeModule {
                     }
                     FileTreeEvent::Created { .. } => {}
                     FileTreeEvent::Renamed { from, to } => this.moved(from, to, cx),
+                });
+                w.keep_subscription(tab, sub);
+                Some(Item::new(&view, cx))
+            }),
+        });
+        r.tab_kind(TabKindDef {
+            id: MEMORY,
+            panel: true,
+            shows_file: false,
+            title: std::rc::Rc::new(|_, _, _| "Memory".into()),
+            build: std::rc::Rc::new(|w, tab, _, cx| {
+                let dir = yaat_agent::claude::memory::dir(w.root())?;
+                // Claude makes it on its first memory; made now, the tree
+                // watches it from the start.
+                let _ = std::fs::create_dir_all(&dir);
+                let theme = w.theme();
+                let view = cx.new(|cx| FileTreeView::new(dir, &[], theme, cx));
+                // Flat, so nothing to keep of what is expanded.
+                let sub = cx.subscribe(&view, |this, _, event, cx| match event {
+                    FileTreeEvent::Open(path) | FileTreeEvent::Created { path, is_dir: false } => {
+                        this.set_origin(Origin::User);
+                        this.open_file(path, cx)
+                    }
+                    FileTreeEvent::ContextMenu { path, is_dir, position } => {
+                        let target = MenuTarget::Entry { path: path.clone(), is_dir: *is_dir };
+                        this.open_context_menu(target, *position, cx);
+                    }
+                    FileTreeEvent::Renamed { from, to } => this.moved(from, to, cx),
+                    FileTreeEvent::Created { .. } | FileTreeEvent::ExpandedChanged => {}
                 });
                 w.keep_subscription(tab, sub);
                 Some(Item::new(&view, cx))
