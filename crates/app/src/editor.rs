@@ -475,6 +475,14 @@ impl Editor {
         if let Some(git) = Git::global(cx) {
             cx.observe(&git, |this, _, cx| this.read_base(cx)).detach();
         }
+        // A file type association changed: colors in the new language.
+        cx.observe_global::<registry::Registry>(|this, cx| {
+            let language = buffers::language_of(&this.buffer.read(cx).path, cx).map(Language::id);
+            if this.mode == Mode::File && language != this.language {
+                this.refresh(cx);
+            }
+        })
+        .detach();
         editor.refresh(cx);
         editor.read_base(cx);
         let me = cx.entity().downgrade();
@@ -758,7 +766,7 @@ impl Editor {
 
     /// Ctrl /: the selected lines commented out, or back in.
     pub fn toggle_comment(&mut self, cx: &mut Context<Self>) {
-        let Some(prefix) = Language::for_path(&self.buffer.read(cx).path).and_then(Language::line_comment) else {
+        let Some(prefix) = buffers::language_of(&self.buffer.read(cx).path, cx).and_then(Language::line_comment) else {
             return;
         };
         self.edit_lines(cx, |e, b| e.toggle_comment(b, Author::User, prefix));
@@ -882,12 +890,18 @@ impl Editor {
         self.hunks = hunks;
         // Measured again from what the next frame draws.
         self.remeasure = true;
-        self.language = Language::for_path(&file.path).map(Language::id);
+        // A file type association changed in the settings: parse again.
+        let language = buffers::language_of(&file.path, cx);
+        let retyped = self.language != language.map(Language::id);
+        self.language = language.map(Language::id);
+        if retyped && language.is_none() {
+            self.spans.clear();
+        }
         self.set_rows(rows, cx);
 
-        if self.parsed_version != Some(version) {
+        if self.parsed_version != Some(version) || retyped {
             self.parsed_version = Some(version);
-            if let Some(language) = Language::for_path(&file.path) {
+            if let Some(language) = language {
                 // Parse off the main thread; old colors stay until it lands.
                 cx.spawn(async move |this, cx| {
                     let (spans, blocks) = cx

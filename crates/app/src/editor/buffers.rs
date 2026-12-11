@@ -7,10 +7,14 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use gpui::App;
 use yaat_core::{
     text::buffer::{Author, Buffer, EditError, diff_changes},
+    text::syntax::{Associations, Language},
     text::text_file::{self, Format},
 };
+
+use crate::shell::registry;
 
 /// `"files"` settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -18,12 +22,20 @@ use yaat_core::{
 pub struct FilesSettings {
     /// What a file that is not UTF-8 (and has no BOM) is read as.
     pub encoding: String,
+    /// `"*.ino: cpp"`: a language for files a glob matches.
+    pub associations: Associations,
 }
 
 impl Default for FilesSettings {
     fn default() -> Self {
-        Self { encoding: "windows-1252".into() }
+        Self { encoding: "windows-1252".into(), associations: Associations::default() }
     }
+}
+
+/// The language of the file at `path`: the associations' (`files.associations`),
+/// else the one its name or extension gives.
+pub fn language_of(path: &Path, cx: &App) -> Option<Language> {
+    registry::settings::<FilesSettings>(cx, None).associations.language(path)
 }
 
 impl FilesSettings {
@@ -35,12 +47,20 @@ impl FilesSettings {
 
 impl yaat_core::settings::Settings for FilesSettings {
     const NAMESPACE: &'static str = "files";
-    const FIELDS: &'static [yaat_core::settings::Field] = &[yaat_core::settings::Field {
-        key: "encoding",
-        title: "Fallback encoding",
-        help: "What a file that is not UTF-8 is read as: windows-1252 (Latin-1), iso-8859-15, shift_jis, gbk…",
-        kind: yaat_core::settings::Kind::Text { placeholder: "windows-1252" },
-    }];
+    const FIELDS: &'static [yaat_core::settings::Field] = &[
+        yaat_core::settings::Field {
+            key: "encoding",
+            title: "Fallback encoding",
+            help: "What a file that is not UTF-8 is read as: windows-1252 (Latin-1), iso-8859-15, shift_jis, gbk…",
+            kind: yaat_core::settings::Kind::Text { placeholder: "windows-1252" },
+        },
+        yaat_core::settings::Field {
+            key: "associations",
+            title: "File types",
+            help: "A language for files a glob matches, as \"*.ino: cpp\" or \"docs/**/*.txt: markdown\"; the first that matches wins.",
+            kind: yaat_core::settings::Kind::List,
+        },
+    ];
 }
 
 pub struct FileBuffer {

@@ -1,10 +1,18 @@
 //! Syntax colors from tree-sitter (Stele: project/yaat/architecture/v1-scope).
 //! A language server can later refine these with semantic tokens; tree-sitter
 //! stays the base because it is local, instant and works without a server.
+//!
+//! A file can hold other languages: the HTML around PHP, the script and style
+//! inside HTML or a Vue component. Each grammar's injection query names them,
+//! and [`injected`] finds their configuration; only the injected ranges are
+//! parsed again in that language.
 
 use std::{ops::Range, path::Path, sync::OnceLock};
 
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
+
+mod associations;
+pub use associations::Associations;
 
 /// What a span of code is. The theme maps each kind to a color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +69,11 @@ const CAPTURES: &[(&str, Kind)] = &[
     ("type.builtin", Kind::Type),
     ("variable.builtin", Kind::VariableBuiltin),
     ("variable.parameter", Kind::Parameter),
+    // Markdown's.
+    ("text.title", Kind::Keyword),
+    ("text.literal", Kind::String),
+    ("text.reference", Kind::Function),
+    ("text.uri", Kind::Label),
 ];
 
 /// Colored spans of one line: byte ranges into that line, without its newline.
@@ -87,10 +100,14 @@ pub enum Language {
     Css,
     Cmake,
     Sql,
+    Vue,
+    Markdown,
+    Latex,
+    Qml,
 }
 
 impl Language {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 23] = [
         Self::Rust,
         Self::Python,
         Self::JavaScript,
@@ -110,6 +127,10 @@ impl Language {
         Self::Css,
         Self::Cmake,
         Self::Sql,
+        Self::Vue,
+        Self::Markdown,
+        Self::Latex,
+        Self::Qml,
     ];
 
     /// The id settings use for per-language sections: `"[rust]"`.
@@ -134,16 +155,21 @@ impl Language {
             Self::Css => "css",
             Self::Cmake => "cmake",
             Self::Sql => "sql",
+            Self::Vue => "vue",
+            Self::Markdown => "markdown",
+            Self::Latex => "latex",
+            Self::Qml => "qml",
         }
     }
 
     /// What starts a line comment (Ctrl /). None where only block comments exist.
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Self::Rust | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Go | Self::CSharp | Self::Php => Some("//"),
+            Self::Rust | Self::JavaScript | Self::TypeScript | Self::Tsx | Self::C | Self::Cpp | Self::Go | Self::CSharp | Self::Php | Self::Qml => Some("//"),
             Self::Python | Self::Bash | Self::Toml | Self::Yaml | Self::Cmake => Some("#"),
             Self::Sql => Some("--"),
-            Self::Json | Self::Xml | Self::Html | Self::Css => None,
+            Self::Latex => Some("%"),
+            Self::Json | Self::Xml | Self::Html | Self::Css | Self::Vue | Self::Markdown => None,
         }
     }
 
@@ -171,6 +197,10 @@ impl Language {
             "css" => Self::Css,
             "cmake" => Self::Cmake,
             "sql" => Self::Sql,
+            "vue" => Self::Vue,
+            "md" | "markdown" | "mdx" => Self::Markdown,
+            "tex" | "latex" | "ltx" | "sty" | "cls" => Self::Latex,
+            "qml" => Self::Qml,
             _ => match path.file_name()?.to_str()? {
                 "Cargo.lock" => Self::Toml,
                 "CMakeLists.txt" => Self::Cmake,
@@ -226,75 +256,182 @@ impl Language {
             Self::Css => tree_sitter_css::LANGUAGE.into(),
             Self::Cmake => tree_sitter_cmake::LANGUAGE.into(),
             Self::Sql => tree_sitter_sequel::LANGUAGE.into(),
+            Self::Vue => tree_sitter_vue_next::LANGUAGE.into(),
+            // Blocks only: each block's inline text is injected (`markdown_inline`).
+            Self::Markdown => tree_sitter_md::LANGUAGE.into(),
+            // latex-lsp's grammar, the one editors use; published by Codebook.
+            Self::Latex => codebook_tree_sitter_latex::LANGUAGE.into(),
+            Self::Qml => tree_sitter_qmljs::LANGUAGE.into(),
         }
     }
 
     fn build(self) -> Option<HighlightConfiguration> {
         use tree_sitter_javascript as js;
         let join = |a: &str, b: &str| format!("{a}\n{b}");
-        let (highlights, injections, locals): (String, &str, &str) =
-            match self {
-                Self::Rust => (tree_sitter_rust::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Python => (tree_sitter_python::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::JavaScript => (
-                    join(js::HIGHLIGHT_QUERY, js::JSX_HIGHLIGHT_QUERY),
-                    "",
-                    js::LOCALS_QUERY,
+        let (highlights, injections, locals): (String, String, &str) = match self {
+            Self::Rust => (tree_sitter_rust::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            Self::Python => (tree_sitter_python::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            // Tagged templates (html`…`, css`…`, sql`…`) in their language.
+            Self::JavaScript => (
+                join(js::HIGHLIGHT_QUERY, js::JSX_HIGHLIGHT_QUERY),
+                js::INJECTIONS_QUERY.into(),
+                js::LOCALS_QUERY,
+            ),
+            // The TypeScript queries only add to the JavaScript ones.
+            Self::TypeScript => (
+                join(tree_sitter_typescript::HIGHLIGHTS_QUERY, js::HIGHLIGHT_QUERY),
+                js::INJECTIONS_QUERY.into(),
+                tree_sitter_typescript::LOCALS_QUERY,
+            ),
+            Self::Tsx => (
+                format!(
+                    "{}\n{}\n{}",
+                    tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                    js::JSX_HIGHLIGHT_QUERY,
+                    js::HIGHLIGHT_QUERY
                 ),
-                // The TypeScript queries only add to the JavaScript ones.
-                Self::TypeScript => (
-                    join(tree_sitter_typescript::HIGHLIGHTS_QUERY, js::HIGHLIGHT_QUERY),
-                    "",
-                    tree_sitter_typescript::LOCALS_QUERY,
+                js::INJECTIONS_QUERY.into(),
+                tree_sitter_typescript::LOCALS_QUERY,
+            ),
+            Self::Json => (tree_sitter_json::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            Self::Toml => (tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            Self::C => (tree_sitter_c::HIGHLIGHT_QUERY.into(), String::new(), ""),
+            // The C++ query only adds to the C one.
+            Self::Cpp => (join(tree_sitter_cpp::HIGHLIGHT_QUERY, tree_sitter_c::HIGHLIGHT_QUERY), String::new(), ""),
+            Self::Go => (tree_sitter_go::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            Self::Bash => (tree_sitter_bash::HIGHLIGHT_QUERY.into(), String::new(), ""),
+            Self::CSharp => (tree_sitter_c_sharp::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            // PHP in an HTML page: the page is injected (heredocs too, by their label).
+            Self::Php => (
+                tree_sitter_php::HIGHLIGHTS_QUERY.into(),
+                join(tree_sitter_php::INJECTIONS_QUERY, include_str!("syntax/queries/php-injections.scm")),
+                "",
+            ),
+            Self::Yaml => (tree_sitter_yaml::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            Self::Xml => (tree_sitter_xml::XML_HIGHLIGHT_QUERY.into(), String::new(), ""),
+            // <script> as JavaScript, <style> as CSS.
+            Self::Html => (tree_sitter_html::HIGHLIGHTS_QUERY.into(), tree_sitter_html::INJECTIONS_QUERY.into(), ""),
+            Self::Css => (tree_sitter_css::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            Self::Cmake => (tree_sitter_cmake::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            Self::Sql => (tree_sitter_sequel::HIGHLIGHTS_QUERY.into(), String::new(), ""),
+            Self::Vue => (
+                include_str!("syntax/queries/vue-highlights.scm").into(),
+                include_str!("syntax/queries/vue-injections.scm").into(),
+                "",
+            ),
+            // Headings, lists, quotes and fences; their text comes from the
+            // inline grammar, a fence's code from the language it names.
+            Self::Markdown => (
+                markdown_block_highlights(),
+                include_str!("syntax/queries/markdown-injections.scm").into(),
+                "",
+            ),
+            Self::Latex => (
+                include_str!("syntax/queries/latex-highlights.scm").into(),
+                include_str!("syntax/queries/latex-injections.scm").into(),
+                "",
+            ),
+            // QML's grammar extends TypeScript's: its query only adds the QML
+            // parts, and comes last, as the last pattern to capture a node wins.
+            Self::Qml => (
+                format!(
+                    "{}\n{}\n{}",
+                    tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                    js::HIGHLIGHT_QUERY,
+                    tree_sitter_qmljs::HIGHLIGHTS_QUERY,
                 ),
-                Self::Tsx => (
-                    format!(
-                        "{}\n{}\n{}",
-                        tree_sitter_typescript::HIGHLIGHTS_QUERY,
-                        js::JSX_HIGHLIGHT_QUERY,
-                        js::HIGHLIGHT_QUERY
-                    ),
-                    "",
-                    tree_sitter_typescript::LOCALS_QUERY,
-                ),
-                Self::Json => (tree_sitter_json::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Toml => (tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::C => (tree_sitter_c::HIGHLIGHT_QUERY.into(), "", ""),
-                // The C++ query only adds to the C one.
-                Self::Cpp => (
-                    join(tree_sitter_cpp::HIGHLIGHT_QUERY, tree_sitter_c::HIGHLIGHT_QUERY),
-                    "",
-                    "",
-                ),
-                Self::Go => (tree_sitter_go::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Bash => (tree_sitter_bash::HIGHLIGHT_QUERY.into(), "", ""),
-                Self::CSharp => (tree_sitter_c_sharp::HIGHLIGHTS_QUERY.into(), "", ""),
-                // PHP in an HTML page; the HTML around it stays plain until injections come.
-                Self::Php => (tree_sitter_php::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Yaml => (tree_sitter_yaml::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Xml => (tree_sitter_xml::XML_HIGHLIGHT_QUERY.into(), "", ""),
-                Self::Html => (tree_sitter_html::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Css => (tree_sitter_css::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Cmake => (tree_sitter_cmake::HIGHLIGHTS_QUERY.into(), "", ""),
-                Self::Sql => (tree_sitter_sequel::HIGHLIGHTS_QUERY.into(), "", ""),
-            };
-        let mut config =
-            HighlightConfiguration::new(self.grammar(), format!("{self:?}"), &highlights, injections, locals)
-                .inspect_err(|e| eprintln!("scroll: {self:?} highlight query: {e}"))
-                .ok()?;
-        let names: Vec<&str> = CAPTURES.iter().map(|(name, _)| *name).collect();
-        config.configure(&names);
-        Some(config)
+                js::INJECTIONS_QUERY.into(),
+                tree_sitter_qmljs::LOCALS_QUERY,
+            ),
+        };
+        configure(self.grammar(), self.id(), &highlights, &injections, locals)
     }
 }
 
-/// Colors `source` line by line. Returns one entry per line of `source`
-/// (split on `\n`), or `None` when the language's grammar fails to load or
-/// the parse fails.
+/// A highlight configuration naming our captures, `None` (and a message) when
+/// a query does not fit its grammar.
+fn configure(
+    grammar: tree_sitter::Language,
+    name: &str,
+    highlights: &str,
+    injections: &str,
+    locals: &str,
+) -> Option<HighlightConfiguration> {
+    let mut config = HighlightConfiguration::new(grammar, name, highlights, injections, locals)
+        .inspect_err(|e| eprintln!("yaat: {name} highlight query: {e}"))
+        .ok()?;
+    let names: Vec<&str> = CAPTURES.iter().map(|(name, _)| *name).collect();
+    config.configure(&names);
+    Some(config)
+}
+
+/// Markdown's block query without coloring a fence as a whole: a host's color
+/// stays under the code injected into it, so a fence's code would be a string
+/// wherever its own language colors nothing. (`@none` cannot clear it: when a
+/// host capture and an injected one start at the same byte, the injected one
+/// comes first and ends up under it.)
+fn markdown_block_highlights() -> String {
+    let query = tree_sitter_md::HIGHLIGHT_QUERY_BLOCK;
+    let fence = "  (fenced_code_block)\n";
+    debug_assert!(query.contains(fence), "tree-sitter-md's block query changed");
+    query.replacen(fence, "", 1)
+}
+
+/// Markdown's inline grammar (emphasis, code spans, links), which only ever
+/// comes injected into the block grammar's paragraphs and headings.
+fn markdown_inline() -> Option<&'static HighlightConfiguration> {
+    static CONFIG: OnceLock<Option<HighlightConfiguration>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            configure(
+                tree_sitter_md::INLINE_LANGUAGE.into(),
+                "markdown_inline",
+                tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+                tree_sitter_md::INJECTION_QUERY_INLINE,
+                "",
+            )
+        })
+        .as_ref()
+}
+
+/// The configuration for a language another one injects, by the name its
+/// injection query gives: a language name or extension (`javascript`, `css`,
+/// a heredoc's `HTML`), or a whole start tag (`<script setup lang="ts">`,
+/// from the Vue query), read for its `lang`.
+fn injected(name: &str) -> Option<&'static HighlightConfiguration> {
+    if name == "markdown_inline" {
+        return markdown_inline();
+    }
+    let language = match name.strip_prefix('<') {
+        Some(tag) => tag_language(tag),
+        None => Language::for_name(name),
+    };
+    language?.config()
+}
+
+/// The language of a `<script>` or `<style>` block from its start tag (without
+/// its `<`): its `lang` attribute, else JavaScript or CSS.
+fn tag_language(tag: &str) -> Option<Language> {
+    let lang = tag.split_once("lang=").map(|(_, rest)| {
+        let rest = rest.trim_start_matches(['"', '\'']);
+        &rest[..rest.find(['"', '\'', ' ', '>']).unwrap_or(rest.len())]
+    });
+    match lang {
+        // Close enough for the colors: nesting aside, these read as CSS.
+        Some("scss" | "less" | "postcss") => Some(Language::Css),
+        Some(lang) => Language::for_name(lang),
+        None if tag.starts_with("style") => Some(Language::Css),
+        None => Some(Language::JavaScript),
+    }
+}
+
+/// Colors `source` line by line, with the languages it injects. Returns one
+/// entry per line of `source` (split on `\n`), or `None` when the language's
+/// grammar fails to load or the parse fails.
 pub fn highlight(language: Language, source: &str) -> Option<Vec<LineSpans>> {
     let config = language.config()?;
     let mut highlighter = Highlighter::new();
-    let events = highlighter.highlight(config, source.as_bytes(), None, None, |_| None).ok()?;
+    let events = highlighter.highlight(config, source.as_bytes(), None, None, |name| injected(name)).ok()?;
 
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(i, _)| i + 1))
@@ -443,10 +580,117 @@ mod tests {
             (Language::Css, "a { color: red; } /* hi */"),
             (Language::Cmake, "add_executable(app main.cpp) # hi"),
             (Language::Sql, "SELECT a FROM t; -- hi"),
+            (Language::Vue, "<template><a href=\"x\"></a></template>"),
+            (Language::Markdown, "# hi"),
+            (Language::Latex, "\\section{Hi} % hi"),
+            (Language::Qml, "Item { width: 10 } // hi"),
         ] {
             let lines = highlight(lang, src).unwrap();
             assert!(!lines[0].is_empty(), "{lang:?} colored nothing");
         }
+    }
+
+    /// The kinds colored on `line` of `src`, with the text each covers.
+    fn colored(lang: Language, src: &str, line: usize) -> Vec<(String, Kind)> {
+        let text = src.split('\n').nth(line).unwrap();
+        highlight(lang, src).unwrap()[line].iter().map(|(r, k)| (text[r.clone()].to_string(), *k)).collect()
+    }
+
+    #[test]
+    fn html_colors_its_script_and_style() {
+        let src = "<script>let x = 1;</script>\n<style>a { color: red; }</style>";
+        assert!(colored(Language::Html, src, 0).contains(&("let".into(), Kind::Keyword)));
+        assert!(colored(Language::Html, src, 0).contains(&("1".into(), Kind::Number)));
+        assert!(colored(Language::Html, src, 1).contains(&("color".into(), Kind::Property)));
+    }
+
+    #[test]
+    fn php_colors_the_page_around_it() {
+        let src = "<p class=\"a\">\n<?php echo \"x\"; ?>\n</p>\n<script>let y;</script>";
+        assert!(colored(Language::Php, src, 0).contains(&("p".into(), Kind::Tag)));
+        let php = colored(Language::Php, src, 1);
+        assert!(php.contains(&("echo".into(), Kind::Keyword)) && php.contains(&("x".into(), Kind::String)), "{php:?}");
+        assert!(colored(Language::Php, src, 2).contains(&("p".into(), Kind::Tag)));
+        // Nested: the page's script, in the page around the PHP.
+        assert!(colored(Language::Php, src, 3).contains(&("let".into(), Kind::Keyword)));
+    }
+
+    #[test]
+    fn vue_colors_each_block_in_its_language() {
+        let src = "<template>\n  <p :title=\"msg\">{{ count + 1 }}</p>\n</template>\n\
+                   <script setup lang=\"ts\">\nconst n: number = 1\n</script>\n\
+                   <style scoped>\na { color: red; }\n</style>";
+        let template = colored(Language::Vue, src, 1);
+        assert!(template.contains(&("p".into(), Kind::Tag)));
+        assert!(template.contains(&("1".into(), Kind::Number)), "{template:?}");
+        // Code in {{ }} keeps the default color where TypeScript sets none.
+        assert!(!template.iter().any(|(t, _)| t.contains("count")), "{template:?}");
+        let script = colored(Language::Vue, src, 4);
+        assert!(script.contains(&("const".into(), Kind::Keyword)));
+        assert!(script.contains(&("number".into(), Kind::Type)), "{script:?}");
+        assert!(colored(Language::Vue, src, 7).contains(&("color".into(), Kind::Property)));
+    }
+
+    #[test]
+    fn markdown_colors_blocks_inline_text_and_fences() {
+        let src = "# Title\n\nSome `code` and a [link](http://x).\n\n```rust\nfn main() {}\n```\n";
+        assert!(colored(Language::Markdown, src, 0).contains(&("Title".into(), Kind::Keyword)));
+        let para = colored(Language::Markdown, src, 2);
+        assert!(para.contains(&("code".into(), Kind::String)), "{para:?}");
+        assert!(para.contains(&("link".into(), Kind::Function)), "{para:?}");
+        assert!(para.contains(&("http://x".into(), Kind::Label)), "{para:?}");
+        let code = colored(Language::Markdown, src, 5);
+        assert!(code.contains(&("fn".into(), Kind::Keyword)), "{code:?}");
+        // The fence's code is not a string where Rust colors nothing.
+        assert!(!code.iter().any(|(t, k)| t.contains("main") && *k == Kind::String), "{code:?}");
+    }
+
+    #[test]
+    fn markdown_folds_by_section() {
+        let src = "# A\ntext\n## B\nmore\n# C\n";
+        assert_eq!(shown(Language::Markdown, src), vec![(0, 1..4, 0), (2, 3..4, 0)]);
+    }
+
+    #[test]
+    fn latex_colors_commands_environments_and_math() {
+        let src = "\\section{Intro}\n\\begin{itemize} \\item $x^2$ \\textbf{b} \\label{l} \\end{itemize}\n\\begin{minted}{python}\ndef f(): pass\n\\end{minted}";
+        let head = colored(Language::Latex, src, 0);
+        assert!(head.contains(&("\\section".into(), Kind::Keyword)), "{head:?}");
+        assert!(head.contains(&("Intro".into(), Kind::Keyword)), "{head:?}");
+        let body = colored(Language::Latex, src, 1);
+        assert!(body.contains(&("itemize".into(), Kind::Type)), "{body:?}");
+        assert!(body.contains(&("\\textbf".into(), Kind::Function)), "{body:?}");
+        assert!(body.contains(&("l".into(), Kind::Label)), "{body:?}");
+        assert!(body.iter().any(|(t, k)| t.contains('x') && *k == Kind::String), "{body:?}");
+        // minted's code in the language it names.
+        let code = colored(Language::Latex, src, 3);
+        assert!(code.contains(&("def".into(), Kind::Keyword)), "{code:?}");
+        let def = colored(Language::Latex, "\\newcommand{\\R}{\\mathbb{R}}", 0);
+        assert!(def.contains(&("\\newcommand".into(), Kind::Keyword)), "{def:?}");
+        assert!(def.contains(&("\\R".into(), Kind::Macro)), "{def:?}");
+        assert!(def.contains(&("\\mathbb".into(), Kind::Function)), "{def:?}");
+    }
+
+    #[test]
+    fn qml_colors_objects_and_their_script() {
+        let src = "import QtQuick\nRectangle {\n    width: 10\n    function f() { return \"s\" }\n}";
+        assert!(colored(Language::Qml, src, 0).contains(&("import".into(), Kind::Keyword)));
+        assert!(colored(Language::Qml, src, 1).contains(&("Rectangle".into(), Kind::Constructor)));
+        let width = colored(Language::Qml, src, 2);
+        assert!(width.contains(&("width".into(), Kind::Property)), "{width:?}");
+        assert!(width.contains(&("10".into(), Kind::Number)), "{width:?}");
+        let script = colored(Language::Qml, src, 3);
+        assert!(script.contains(&("function".into(), Kind::Keyword)), "{script:?}");
+    }
+
+    #[test]
+    fn block_languages_come_from_the_start_tag() {
+        assert_eq!(tag_language("script setup lang=\"ts\">"), Some(Language::TypeScript));
+        assert_eq!(tag_language("script lang='tsx'>"), Some(Language::Tsx));
+        assert_eq!(tag_language("script>"), Some(Language::JavaScript));
+        assert_eq!(tag_language("style scoped>"), Some(Language::Css));
+        assert_eq!(tag_language("style lang=\"scss\">"), Some(Language::Css));
+        assert_eq!(tag_language("template lang=\"pug\">"), None);
     }
 
     fn shown(lang: Language, src: &str) -> Vec<(usize, Range<usize>, usize)> {
