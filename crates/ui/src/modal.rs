@@ -4,6 +4,7 @@
 //! scrim fades, and sinks back out. The agent graph and the commands list
 //! open in it (Stele `architecture/ui-patterns-are-primitives`).
 
+use crate::tracked::{display_text};
 use std::rc::Rc;
 
 use gpui::{
@@ -105,7 +106,7 @@ pub fn modal(
                 .gap(px(space::S6))
                 .children(back_button)
                 .child(
-                    line(title.to_string())
+                    line(display_text(&t, title.to_string()))
                         .font_family(t.style.font_display)
                         .text_color(t.text)
                         .font_weight(FontWeight::MEDIUM),

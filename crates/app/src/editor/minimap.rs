@@ -59,9 +59,9 @@ impl Editor {
         let mut out = Vec::new();
         for (&line, mark) in &self.git_marks {
             let color = match mark {
-                Mark::Added => t.ansi[2],
-                Mark::Changed => t.ansi[4],
-                Mark::DeletedAbove | Mark::DeletedBelow => t.ansi[1],
+                Mark::Added => t.success,
+                Mark::Changed => t.info,
+                Mark::DeletedAbove | Mark::DeletedBelow => t.error,
             };
             out.extend(row(line).map(|r| (r, r + 1, color)));
         }

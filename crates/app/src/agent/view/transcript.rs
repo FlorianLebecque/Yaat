@@ -1,11 +1,12 @@
 //! The transcript: each entry (prompts, replies, runs of steps, subagent
 //! cards, edits, permission and question cards) and what runs now.
 
+use yaat_ui::tracked::{label_text};
 use gpui::{AnyElement, Context, ElementId, FontWeight, SharedString, div, prelude::*, px};
 use yaat_agent::claude::ask;
 use yaat_core::rendered::text_select::Break;
 use yaat_ui::{
-    components::{ButtonKind, ButtonSize, ChipTone, Clickable, Surfaces, button, button_base, chip, disabled_button, line},
+    components::{ButtonKind, ButtonSize, ChipTone, Surfaces, button, button_base, chip, disabled_button, line},
     motion::Enter,
     theme::{fonts, metrics, space},
 };
@@ -217,8 +218,7 @@ impl AgentView {
                     .gap(px(space::S4))
                     .px(px(space::S10))
                     .py(px(space::S8))
-                    .card(&t)
-                    .clickable(&t)
+                    .clickable_card(&t)
                     .text_size(px(fonts::SECONDARY))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_modal(Modal::Graph, at, window, cx)))
                     // In the graph's pages, its own page grows out of it.
@@ -304,7 +304,7 @@ impl AgentView {
                                         .font_family(t.style.font_label)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.text_muted)
-                                        .child(t.style.label(&q.header).into_owned()),
+                                        .child(label_text(&t, &q.header)),
                                 )
                             })
                             .child(
@@ -384,7 +384,7 @@ impl AgentView {
                                             disabled_button(&t, id, ButtonSize::Medium)
                                         }
                                     }
-                                    .child(div().font_family(t.style.font_label).child(t.style.label("Submit").into_owned()))
+                                    .child(div().font_family(t.style.font_label).child(label_text(&t, "Submit")))
                                     .child(div().text_color(t.text_faint).child(registry::pretty_keys(SUBMIT_KEY))),
                                 )
                                 .child(
@@ -411,7 +411,7 @@ impl AgentView {
                     let request_id = request_id.clone();
                     let kind = if primary { ButtonKind::Primary } else { ButtonKind::Filled };
                     button_base(&t, ElementId::NamedInteger(id.into(), e.id), kind, ButtonSize::Medium)
-                        .child(div().font_family(t.style.font_label).child(t.style.label(label).into_owned()))
+                        .child(div().font_family(t.style.font_label).child(label_text(&t, label)))
                         .child(div().text_color(t.text_faint).child(registry::pretty_keys(key)))
                         .on_click(cx.listener(move |this, _, _, cx| this.answer(request_id.clone(), answer, cx)))
                 };

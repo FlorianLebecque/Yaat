@@ -2,6 +2,7 @@
 //! one section per repo of the project, with its branch and its files in
 //! conflict, staged, and changed but not staged. A file opens its diff.
 
+use yaat_ui::tracked::{label_text};
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -447,9 +448,9 @@ const COMMIT_MENU: [&str; 4] = ["Commit & Push", "Amend Last Commit", "Undo Last
 fn icon(t: &Theme, id: impl Into<gpui::ElementId>, svg: &'static [u8], what: &'static str, armed: bool) -> Stateful<Div> {
     let size = t.style.icon_button_small();
     icon_button_base(t, id, size, IconShape::Square, false)
-        .when(armed, |d| d.bg(Hsla { a: 0.16, ..t.ansi[1] }))
+        .when(armed, |d| d.bg(Hsla { a: 0.16, ..t.error }))
         .child(gpui::svg().data(svg).size(px((size * metrics::ICON_SCALE).round())).text_color(if armed {
-            t.ansi[1]
+            t.error
         } else {
             t.text_muted
         }))
@@ -490,7 +491,7 @@ fn fold_header(t: &Theme, id: impl Into<gpui::ElementId>, open: bool, title: &st
         .child(
             div()
                 .flex_none()
-                .child(t.style.label(title).into_owned())
+                .child(label_text(t, title))
                 .font_family(t.style.font_label)
                 .text_size(px(fonts::BODY - 1.))
                 .text_color(t.text_muted),
@@ -502,13 +503,13 @@ fn fold_header(t: &Theme, id: impl Into<gpui::ElementId>, open: bool, title: &st
 /// A change's letter and colour, as the file tree tints it.
 fn badge(t: &Theme, change: Change) -> (&'static str, Hsla) {
     match change {
-        Change::Modified => ("M", t.ansi[3]),
-        Change::TypeChanged => ("T", t.ansi[3]),
-        Change::Added => ("A", t.ansi[2]),
-        Change::Untracked => ("U", t.ansi[2]),
-        Change::Renamed => ("R", t.ansi[2]),
-        Change::Copied => ("C", t.ansi[2]),
-        Change::Deleted => ("D", t.ansi[1]),
+        Change::Modified => ("M", t.warning),
+        Change::TypeChanged => ("T", t.warning),
+        Change::Added => ("A", t.success),
+        Change::Untracked => ("U", t.success),
+        Change::Renamed => ("R", t.success),
+        Change::Copied => ("C", t.success),
+        Change::Deleted => ("D", t.error),
         Change::Conflicted => ("!", t.ansi[5]),
         Change::Ignored => ("I", t.text_faint),
     }
@@ -690,7 +691,7 @@ impl Render for ScmView {
                         .whitespace_normal()
                         .map(|d| match busy {
                             Some(doing) => d.text_color(t.text_faint).child(format!("{doing}…")),
-                            None => d.text_color(t.ansi[1]).children(error.cloned()),
+                            None => d.text_color(t.error).children(error.cloned()),
                         })
                         .into_any_element(),
                 );
@@ -1020,7 +1021,7 @@ impl Render for ScmView {
                         let (root, name) = (root.clone(), name.clone());
                         buttons.push(
                             row_button(&t, ("scm-delete", n), if armed { "Delete?" } else { "Delete" })
-                                .when(armed, |d| d.text_color(t.ansi[1]))
+                                .when(armed, |d| d.text_color(t.error))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if this.confirm(delete_key.clone(), cx) {
@@ -1103,7 +1104,7 @@ impl Render for ScmView {
                         .child(op("scm-stash-pop", "Pop", "Popping", StashOp::Pop))
                         .child(
                             row_button(&t, ("scm-stash-drop", n), if armed { "Drop?" } else { "Drop" })
-                                .when(armed, |d| d.text_color(t.ansi[1]))
+                                .when(armed, |d| d.text_color(t.error))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if this.confirm(drop_key.clone(), cx) {
@@ -1196,7 +1197,7 @@ impl Render for ScmView {
                         .when(!w.main && !here, |d| {
                             d.child(
                                 row_button(&t, ("scm-worktree-remove", n), if armed { "Remove?" } else { "Remove" })
-                                    .when(armed, |d| d.text_color(t.ansi[1]))
+                                    .when(armed, |d| d.text_color(t.error))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.confirm(remove_key.clone(), cx) {
                                             let path = path.clone();

@@ -1,5 +1,5 @@
 use gpui::{Hsla, Rgba};
-use yaat_ui::theme::{Shadow, Style, color::{format_color, parse_color}};
+use yaat_ui::theme::{Corners, Shadow, Style, Texture, color::{format_color, parse_color}};
 
 use super::*;
 
@@ -28,6 +28,25 @@ fn shadows_and_new_style_keys_parse() {
 }
 
 #[test]
+fn letter_spacing_reads_either_sign_within_an_em() {
+    let (theme, problems) = from_text("tracked", r#"{ "style": { "label_tracking": 0.08, "display_tracking": -0.01 } }"#, true);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!((theme.style.label_tracking, theme.style.display_tracking), (0.08, -0.01));
+    let (theme, problems) = from_text("wide", r#"{ "style": { "label_tracking": 2, "display_tracking": "wide" } }"#, true);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_eq!(theme.style.label_tracking, 0.);
+}
+
+#[test]
+fn corners_are_round_or_bevelled() {
+    let (theme, problems) = from_text("cut", r#"{ "style": { "corners": "bevel" } }"#, true);
+    assert!(problems.is_empty() && theme.style.corners == Corners::Bevel, "{problems:?}");
+    let (theme, problems) = from_text("odd", r#"{ "style": { "corners": "scooped" } }"#, true);
+    assert!(problems.len() == 1 && problems[0].contains("style.corners") && theme.style.corners == Corners::Round);
+    assert_eq!(shipped("punk-runner", true).unwrap().0.style.corners, Corners::Bevel);
+}
+
+#[test]
 fn depth_still_reads_as_both_shadows_and_is_deprecated() {
     for (depth, shadow) in [(true, Shadow::Soft), (false, Shadow::None)] {
         let (theme, problems) = from_text("old", &format!(r#"{{ "extends": "glass", "style": {{ "depth": {depth} }} }}"#), true);
@@ -39,6 +58,20 @@ fn depth_still_reads_as_both_shadows_and_is_deprecated() {
     assert_eq!((theme.style.panel_shadow, theme.style.raised_shadow), (Shadow::Soft, Shadow::Hard { x: 2., y: 2. }));
     let (_, problems) = from_text("old", r#"{ "style": { "depth": 1 } }"#, true);
     assert!(problems.len() == 1 && problems[0].contains("style.depth"), "{problems:?}");
+}
+
+#[test]
+fn status_colours_follow_the_ansi_colours_unless_named() {
+    let text = r##"{ "dark": { "ansi": ["#000000", "#ff0000", "#00ff00", "#ffff00", "#0000ff"], "success": "#11aa11" } }"##;
+    let (dark, problems) = from_text("ports", text, true);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(close(dark.error, parse_color("#ff0000").unwrap()));
+    assert!(close(dark.info, parse_color("#0000ff").unwrap()));
+    assert!(close(dark.success, parse_color("#11aa11").unwrap()), "a named status colour wins");
+    assert!(close(dark.warning, Theme::solid(true).warning), "warning is not an ANSI colour");
+    // A short ansi list leaves the colours it lacks.
+    let (short, _) = from_text("short", r##"{ "dark": { "ansi": ["#000000", "#ff0000"] } }"##, true);
+    assert!(close(short.error, parse_color("#ff0000").unwrap()) && close(short.info, Theme::solid(true).info));
 }
 
 #[test]
@@ -119,6 +152,29 @@ fn the_template_uncommented_is_its_base() {
     }
 }
 
+/// A theme of a few base colours meets the targets Yaat's own themes do,
+/// and what it names beside the palette still wins.
+#[test]
+fn a_palette_alone_makes_a_whole_theme() {
+    let text = r##"{
+            "dark": { "palette": { "background": "#1d1f21", "foreground": "#c5c8c6", "accent": "#81a2be" } },
+            "light": { "palette": { "background": "#fdf6e3", "foreground": "#586e75", "accent": "#d33682", "second": "#2aa198" }, "warning": "#7a5a00" },
+        }"##;
+    for dark in [true, false] {
+        let (theme, problems) = from_text("short", text, dark);
+        assert!(problems.is_empty(), "{problems:?}");
+        let failures = contrast_failures(&theme, &STRICT);
+        assert!(failures.is_empty(), "{dark}: {failures:?}");
+    }
+    let (light, _) = from_text("short", text, false);
+    assert!(close(light.warning, parse_color("#7a5a00").unwrap()), "a named value overrides the palette");
+    assert!(close(light.backdrop, parse_color("#fdf6e3").unwrap()));
+    let (_, problems) = from_text("half", r##"{ "dark": { "palette": { "background": "#000", "accent": "#f00", "hue": 3 } } }"##, true);
+    assert!(problems.iter().any(|p| p.contains("needs \"foreground\"")), "{problems:?}");
+    // The template shows it, commented out.
+    assert!(template("mine", "nord").contains("// \"palette\": { \"background\": "));
+}
+
 #[test]
 fn names_that_are_not_files_are_refused() {
     assert!(path("../evil").is_none() && path(".hidden").is_none() && path("").is_none());
@@ -169,21 +225,22 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
 }
 
 /// Minimum contrasts: text on editor, muted on glass, faint on editor,
-/// syntax on editor, comment on editor.
+/// syntax on editor, comment on editor, status colours on editor and glass.
 struct Targets {
     text: f32,
     muted: f32,
     faint: f32,
     syntax: f32,
     comment: f32,
+    status: f32,
 }
 
 /// Yaat's own designs (Solid, Glass, the presets).
-const STRICT: Targets = Targets { text: 7., muted: 4.5, faint: 3., syntax: 3., comment: 2. };
+const STRICT: Targets = Targets { text: 7., muted: 4.5, faint: 3., syntax: 3., comment: 2., status: 3. };
 
 /// Ports of official themes keep their authors' colours, even under
 /// Yaat's targets; this floor only catches a broken file.
-const PORT_FLOOR: Targets = Targets { text: 4., muted: 2.5, faint: 1.8, syntax: 1.8, comment: 1.3 };
+const PORT_FLOOR: Targets = Targets { text: 4., muted: 2.5, faint: 1.8, syntax: 1.8, comment: 1.3, status: 1.8 };
 
 /// The embedded themes that are ports of official themes.
 const PORTS: &[&str] = &["catppuccin", "dracula", "github", "gruvbox", "nord", "one", "rose-pine", "solarized", "tokyo-night"];
@@ -218,6 +275,10 @@ fn contrast_failures(theme: &Theme, t: &Targets) -> Vec<String> {
         ("parameter", s.parameter),
     ];
     pairs.extend(syntax.map(|(k, c)| (k, c, "editor", editor, t.syntax)));
+    let status = [("warning", theme.warning), ("error", theme.error), ("success", theme.success), ("info", theme.info)];
+    for (bg_name, bg) in [("editor", editor), ("glass", glass)] {
+        pairs.extend(status.map(|(k, c)| (k, c, bg_name, bg, t.status)));
+    }
     pairs
         .into_iter()
         .filter_map(|(fg_name, fg, bg_name, bg, min)| {
@@ -247,6 +308,35 @@ fn embedded_themes_have_enough_contrast() {
         }
     }
     assert!(failures.is_empty(), "{} pairs below their contrast:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A texture's lines stay a whisper on the backdrop they lie on: they mark
+/// the gutters and never compete with anything drawn over them.
+#[test]
+fn textures_are_faint_and_read_from_files() {
+    for e in EMBEDDED {
+        for dark in [true, false] {
+            let theme = shipped(e.name, dark).unwrap().0;
+            if theme.style.texture == Texture::None {
+                continue;
+            }
+            let ground = over(theme.backdrop, if theme.is_dark { gpui::black() } else { gpui::white() });
+            let ratio = contrast(over(theme.texture, ground), ground);
+            assert!(ratio < 1.15, "{}: texture {} on the backdrop at {ratio:.2}:1", e.name, format_color(theme.texture));
+        }
+    }
+    assert_eq!(shipped("amber", true).unwrap().0.style.texture, Texture::Scanlines);
+    assert_eq!(shipped("punk-runner", false).unwrap().0.style.texture, Texture::Grid);
+    assert_eq!(shipped("retro-arcade", true).unwrap().0.style.texture, Texture::Confetti);
+    let (theme, problems) = from_text(
+        "dots",
+        r##"{ "style": { "texture": "confetti" }, "dark": { "texture": "#ffffff08", "confetti": ["#ff000040", "#00ff0040"] } }"##,
+        true,
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(close(theme.confetti[1], parse_color("#00ff0040").unwrap()) && theme.confetti[2].a == 0.);
+    let (_, problems) = from_text("bad", r#"{ "style": { "texture": "plaid" }, "dark": { "confetti": "red" } }"#, true);
+    assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
 #[test]

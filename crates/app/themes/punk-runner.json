@@ -6,12 +6,16 @@
 {
   "extends": "solid",
   "style": {
+    "texture": "grid",  // --surface-texture: a 32px HUD grid
+    "label_tracking": 0.08,  // --label-tracking: 0.08em
+    "display_tracking": 0.06,  // --heading-tracking: 0.06em
     "panel_gap": 3,           // --frame-gutter: 3px
-    "panel_radius": 8,        // --panel-radius: 8px (a chamfer in ORMI)
+    "panel_radius": 8,        // --panel-radius: 8px
     "raised_radius": 6,       // --radius: 6px
     "row_inset": 2,           // --tabstrip-inset: 2px
     "row_radius": 5,          // --radius-inner: 8 - 1 - 2, concentric
     "small_radius": 3,        // --radius-pill: 3px
+    "corners": "bevel",       // --corner-shape: bevel, every token radius cut straight
     "panel_border": 1,        // --panel-border-width: 1px, in --hud-edge
     "border_width": 1,        // --border-width (globals' 1px)
     "panel_shadow": "none",   // --panel-elevation: none
@@ -36,7 +40,11 @@
     "accent_fill": "oklch(0.66 0.235 13 / 0.14)",
     "accent_fill_strong": "oklch(0.66 0.235 13 / 0.24)",
     "warning": "oklch(0.82 0.16 82)",
+    "error": "oklch(0.575 0.2 38)",  // --destructive
+    "success": "oklch(0.68 0.16 152)",  // --success
+    "info": "oklch(0.68 0.15 245)",  // --info
     "shadow": "oklch(0.8 0.13 185 / 0.28)",     // the one glow: a teal halo
+    "texture": "oklch(0.8 0.12 185 / 0.03)",  // --hud-grid
     "origin": {
       "user": "oklch(0.66 0.235 13)",
       "agent": "oklch(0.76 0.15 55)",           // sodium orange
@@ -81,7 +89,11 @@
     "accent_fill": "oklch(0.55 0.215 13 / 0.14)",
     "accent_fill_strong": "oklch(0.55 0.215 13 / 0.24)",
     "warning": "oklch(0.52 0.13 70)",
+    "error": "oklch(0.55 0.2 38)",  // --destructive
+    "success": "oklch(0.53 0.17 150)",  // --success
+    "info": "oklch(0.55 0.16 245)",  // --info
     "shadow": "oklch(0.2 0.03 210 / 0.3)",      // daylight: a crisp teal-black drop, no glow
+    "texture": "oklch(0.45 0.06 205 / 0.045)",  // --hud-grid
     "origin": {
       "user": "oklch(0.55 0.215 13)",
       "agent": "oklch(0.6 0.16 55)",

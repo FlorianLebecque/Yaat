@@ -33,10 +33,10 @@ const GIT_MARK_HIT: f32 = 10.;
 pub(super) fn git_mark(t: &Theme, mark: Mark, line_h: f32) -> gpui::Div {
     let bar = div().absolute().left(px(0.)).w(px(GIT_MARK_W));
     let bar = match mark {
-        Mark::Added => bar.top(px(0.)).bottom(px(0.)).bg(t.ansi[2]),
-        Mark::Changed => bar.top(px(0.)).bottom(px(0.)).bg(t.ansi[4]),
-        Mark::DeletedAbove => bar.top(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.ansi[1]),
-        Mark::DeletedBelow => bar.bottom(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.ansi[1]),
+        Mark::Added => bar.top(px(0.)).bottom(px(0.)).bg(t.success),
+        Mark::Changed => bar.top(px(0.)).bottom(px(0.)).bg(t.info),
+        Mark::DeletedAbove => bar.top(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.error),
+        Mark::DeletedBelow => bar.bottom(px(-GIT_NOTCH_H / 2.)).h(px(GIT_NOTCH_H)).w(px(line_h * 0.4)).bg(t.error),
     };
     div().absolute().left(px(0.)).top(px(0.)).bottom(px(0.)).w(px(GIT_MARK_HIT)).cursor_pointer().child(bar)
 }
@@ -176,7 +176,7 @@ impl Editor {
             .gap(px(space::S6))
             .font_family(t.style.font_ui)
             .text_size(px(fonts::CAPTION))
-            .child(div().w(px(space::S4)).h(px(metrics::ICON)).rounded_full().bg(t.ansi[4]))
+            .child(div().w(px(space::S4)).h(px(metrics::ICON)).rounded_full().bg(t.info))
             .child(button("git-revert", "Revert").on_click(cx.listener(|this, _, _, cx| this.revert_git(cx))))
             .child(button("git-stage", "Stage").on_click(cx.listener(|this, _, _, cx| this.stage_git(cx))))
             .child(button("git-close", "Close").on_click(cx.listener(|this, _, _, cx| {
@@ -194,9 +194,9 @@ impl Editor {
         let t = &self.theme;
         let c = self.conflicts.iter().find(|c| (c.start..=c.end).contains(&line))?;
         Some(if c.current().contains(&line) {
-            Hsla { a: CONFLICT_TINT, ..t.ansi[2] }
+            Hsla { a: CONFLICT_TINT, ..t.success }
         } else if c.incoming().contains(&line) {
-            Hsla { a: CONFLICT_TINT, ..t.ansi[4] }
+            Hsla { a: CONFLICT_TINT, ..t.info }
         } else {
             t.hairline
         })

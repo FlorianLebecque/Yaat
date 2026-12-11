@@ -22,10 +22,18 @@
 //! shared by both variants: sizes are numbers, `panel_shadow` and
 //! `raised_shadow` are `"none"`, `"soft"` or a hard offset `{ "x": 4, "y": 4 }`,
 //! fonts are family names (Yaat bundles Space Grotesk, Chakra Petch,
-//! Righteous and Nunito Sans). The old `"depth": true` / `false` still reads,
+//! Righteous and Nunito Sans), `label_tracking` and `display_tracking` letter
+//! spacing in em (negative tightens), `corners` `"round"` or `"bevel"`,
+//! `texture` `"none"`, `"scanlines"`, `"grid"` or `"confetti"` behind the panels,
+//! drawn in a variant's `texture` colour (and `confetti`, four hues). The old `"depth": true` / `false` still reads,
 //! as both shadows soft / none, and is reported as deprecated. Colours are
 //! `#rgb`, `#rrggbb`, `#rrggbbaa` or `oklch(L C H)` / `oklch(L C H / A)`;
-//! `ansi` overrides the first colours of the 16. A bad file falls back to the
+//! A variant's `"palette": { "background", "foreground", "accent" }` (and an
+//! optional `"second"` hue) derives all its colours in OKLCh, meeting Yaat's
+//! contrast targets; the colours named beside it override what is derived.
+//! `ansi` overrides the first colours of the 16, and the status colours a
+//! variant leaves out (`error`, `success`, `info`) follow its red, green and
+//! blue there. A bad file falls back to the
 //! base (a bad value to the base's value) and says why, it never stops the app.
 
 use std::{io, path::PathBuf};

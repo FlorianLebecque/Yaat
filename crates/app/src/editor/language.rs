@@ -70,13 +70,13 @@ pub(super) struct RenameBox {
 /// Per line: its worst problem, and each problem's byte range in it.
 pub(super) type LineProblems = std::collections::HashMap<usize, (Severity, Vec<(std::ops::Range<usize>, Severity)>)>;
 
-/// A problem's colour: errors in the theme's red, warnings in its warning
-/// hue, the rest faint.
+/// A problem's colour: the theme's error, warning or info colour; hints faint.
 pub(crate) fn severity_color(t: &Theme, s: Severity) -> Hsla {
     match s {
-        Severity::Error => t.ansi[1],
+        Severity::Error => t.error,
         Severity::Warning => t.warning,
-        Severity::Info | Severity::Hint => t.text_faint,
+        Severity::Info => t.info,
+        Severity::Hint => t.text_faint,
     }
 }
 
@@ -415,7 +415,7 @@ impl Editor {
             .font_family(t.style.font_ui)
             .text_size(px(fonts::CAPTION))
             .child(r.field.clone())
-            .when_some(r.error.clone(), |d, error| d.child(div().text_color(t.ansi[1]).child(error)))
+            .when_some(r.error.clone(), |d, error| d.child(div().text_color(t.error).child(error)))
             .fade_in("rename-box");
         Some(gpui::deferred(gpui::anchored().position(r.anchor).snap_to_window().child(card)).with_priority(2))
     }

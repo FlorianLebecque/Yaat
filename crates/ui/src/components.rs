@@ -1,5 +1,6 @@
 //! Shared building blocks.
 
+use crate::tracked::{label_text};
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -10,7 +11,7 @@ use std::{
 
 use gpui::{AnimationExt as _, App, Div, ElementId, ScrollEvent, Stateful, Styled, TouchPhase, Window, canvas, div, prelude::*, px};
 
-use crate::{Shadow, Theme, motion::Unfold, scroll::SmoothScroll, scrollbar::ScrollBar, theme::{fonts, metrics, space}};
+use crate::{Shadow, Theme, motion::Unfold, scroll::SmoothScroll, scrollbar::ScrollBar, theme::{Corners, fonts, metrics, space}};
 
 /// Text in a row that stays on one line: it gives way to its neighbours and
 /// ends in "…" when there is no room. Text put straight into a flex row
@@ -210,7 +211,7 @@ pub fn disabled_button(theme: &Theme, id: impl Into<ElementId>, size: ButtonSize
 
 /// A button whose content is a label, in the theme's label font.
 pub fn button(theme: &Theme, id: impl Into<ElementId>, kind: ButtonKind, size: ButtonSize, label: &str) -> Stateful<Div> {
-    button_base(theme, id, kind, size).font_family(theme.style.font_label).child(theme.style.label(label).into_owned())
+    button_base(theme, id, kind, size).font_family(theme.style.font_label).child(label_text(theme, label))
 }
 
 /// A row of a list in a panel (sessions, terminals, projects, files): a
@@ -269,10 +270,13 @@ pub fn field_box(theme: &Theme, focused: bool) -> Div {
         .relative()
         .px(px(space::S10))
         .py(px(space::S4))
-        .rounded(px(t.style.row_radius))
-        .bg(t.card)
-        .border(px(t.style.border_width))
-        .border_color(if focused { t.accent_fill_strong } else { t.hairline })
+        .surface(t, Surface {
+            radius: t.style.row_radius,
+            fill: t.card,
+            edge: (t.style.border_width, if focused { t.accent_fill_strong } else { t.hairline }),
+            shadow: (Shadow::None, ShadowSize::Panel),
+            hover: None,
+        })
 }
 
 /// A list's heading (Open, History, Recent): a row tall, in the faint
@@ -290,7 +294,7 @@ pub fn section_header(theme: &Theme, label: &str) -> Div {
         .font_family(t.style.font_label)
         .text_size(px(crate::theme::fonts::BODY - 1.))
         .text_color(t.text_faint)
-        .child(t.style.label(label).into_owned())
+        .child(label_text(t, label))
 }
 
 /// What a chip says about itself.
@@ -544,49 +548,163 @@ pub fn number_stepper(
         .child(button("more", "+", on_more))
 }
 
+/// A surface's look: its radius, fill, edge (width, colour) and shadow.
+#[derive(Clone, Copy)]
+pub struct Surface {
+    pub radius: f32,
+    pub fill: gpui::Hsla,
+    pub edge: (f32, gpui::Hsla),
+    pub shadow: (Shadow, ShadowSize),
+    /// The fill under the pointer, for a surface to click, bevelled (a
+    /// rounded one takes it from the element's own `hover` style).
+    pub hover: Option<gpui::Hsla>,
+}
+
+/// Fills, edges and shadows shaped by the style's corners. Rounded, they
+/// are the element's own background, border and box shadow. Bevelled,
+/// GPUI having no such corner, a first child paints them as an octagon
+/// under the content (so give the surface before the children); a soft
+/// shadow stays a box shadow, a hard one is the octagon offset. Content is
+/// clipped square, so it keeps clear of the corners by the radius.
+pub trait Shape: Styled + ParentElement + Sized {
+    fn surface(self, theme: &Theme, s: Surface) -> Self {
+        let (width, edge) = s.edge;
+        match theme.style.corners {
+            Corners::Round => self
+                .rounded(px(s.radius))
+                .bg(s.fill)
+                .border(px(width))
+                .border_color(edge)
+                .shadow(shadows(theme, s.shadow.0, s.shadow.1)),
+            Corners::Bevel => {
+                let soft = if s.shadow.0 == Shadow::Soft { shadows(theme, Shadow::Soft, s.shadow.1) } else { Vec::new() };
+                let hard = match s.shadow.0 {
+                    Shadow::Hard { x, y } => Some((x, y, theme.shadow)),
+                    _ => None,
+                };
+                self.shadow(soft).child(bevel(s, hard))
+            }
+        }
+    }
+}
+
+impl<E: Styled + ParentElement> Shape for E {}
+
+/// The corners of a `w` × `h` box cut `cut` deep, inset by `inset`,
+/// clockwise from the top edge's left end.
+pub fn octagon(w: f32, h: f32, cut: f32, inset: f32) -> [(f32, f32); 8] {
+    let cut = cut.min(w / 2.).min(h / 2.).max(0.);
+    // An inset line parallel to a 45° cut moves in by inset·(√2 − 1) along each edge.
+    let c = (cut - inset * (std::f32::consts::SQRT_2 - 1.)).max(0.);
+    let (l, t, r, b) = (inset, inset, w - inset, h - inset);
+    [(l + c, t), (r - c, t), (r, t + c), (r, b - c), (r - c, b), (l + c, b), (l, b - c), (l, t + c)]
+}
+
+/// A bevelled surface's paint, filling its parent: the hard shadow, the
+/// fill, then the edge.
+fn bevel(s: Surface, hard: Option<(f32, f32, gpui::Hsla)>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+            let o = bounds.origin;
+            let at = |p: [(f32, f32); 8], dx: f32, dy: f32| p.map(|(x, y)| o + gpui::point(px(x + dx), px(y + dy)));
+            let polygon = |points: [gpui::Point<gpui::Pixels>; 8], mut builder: gpui::PathBuilder| {
+                builder.add_polygon(&points, true);
+                builder.build().ok()
+            };
+            if let Some((dx, dy, color)) = hard
+                && let Some(path) = polygon(at(octagon(w, h, s.radius, 0.), dx, dy), gpui::PathBuilder::fill())
+            {
+                window.paint_path(path, color);
+            }
+            // The element's own hover style would fill it square: the
+            // octagon takes the hover fill instead.
+            let fill = match s.hover {
+                Some(hover) if bounds.contains(&window.mouse_position()) => hover,
+                _ => s.fill,
+            };
+            if fill.a > 0.
+                && let Some(path) = polygon(at(octagon(w, h, s.radius, 0.), 0., 0.), gpui::PathBuilder::fill())
+            {
+                window.paint_path(path, fill);
+            }
+            let (width, edge) = s.edge;
+            if width > 0.
+                && edge.a > 0.
+                && let Some(path) = polygon(at(octagon(w, h, s.radius, width / 2.), 0., 0.), gpui::PathBuilder::stroke(px(width)))
+            {
+                window.paint_path(path, edge);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// The surfaces that float above the window's panels.
-pub trait Surfaces: Styled + Sized {
+pub trait Surfaces: Styled + ParentElement + Sized {
     /// A popover, tooltip, menu or modal: the raised fill, a hairline edge,
     /// the raised radius and shadow (frosted: Stele
-    /// `architecture/raised-surfaces-are-frosted`).
+    /// `architecture/raised-surfaces-are-frosted`). Give it before the children.
     fn raised(self, theme: &Theme) -> Self {
-        self.rounded(px(theme.style.raised_radius))
-            .bg(theme.glass_raised)
-            .border(px(theme.style.border_width))
-            .border_color(theme.hairline)
-            .shadow(shadows(theme, theme.style.raised_shadow, ShadowSize::Raised))
+        self.raised_edged(theme, theme.hairline)
+    }
+
+    /// A raised surface whose edge is `edge` (a dragged tab's, in the accent).
+    fn raised_edged(self, theme: &Theme, edge: gpui::Hsla) -> Self {
+        self.surface(theme, Surface {
+            radius: theme.style.raised_radius,
+            fill: theme.glass_raised,
+            edge: (theme.style.border_width, edge),
+            shadow: (theme.style.raised_shadow, ShadowSize::Raised),
+            hover: None,
+        })
     }
 
     /// A card in a view (a subagent's, a code block, a diagram's source):
     /// the card fill, a hairline edge, the row radius.
     fn card(self, theme: &Theme) -> Self {
-        self.rounded(px(theme.style.row_radius)).bg(theme.card).border(px(theme.style.border_width)).border_color(theme.hairline)
+        self.card_waiting(theme, false)
     }
 
     /// A card that waits for the user while `waiting` (a permission
     /// request, questions): raised, its edge in the accent; a card once
     /// answered.
     fn card_waiting(self, theme: &Theme, waiting: bool) -> Self {
-        if waiting {
-            self.card(theme).bg(theme.glass_raised).border_color(theme.accent_fill_strong)
-        } else {
-            self.card(theme)
-        }
+        let (fill, edge) = if waiting { (theme.glass_raised, theme.accent_fill_strong) } else { (theme.card, theme.hairline) };
+        self.surface(theme, Surface {
+            radius: theme.style.row_radius,
+            fill,
+            edge: (theme.style.border_width, edge),
+            shadow: (Shadow::None, ShadowSize::Panel),
+            hover: None,
+        })
     }
-}
 
-impl<E: Styled> Surfaces for E {}
-
-/// Something that opens or does a thing on a click (a card, a row): the
-/// pointer and the hover fill.
-pub trait Clickable: gpui::InteractiveElement + Styled + Sized {
-    fn clickable(self, theme: &Theme) -> Self {
+    /// A card that opens or does a thing on a click: the pointer and the
+    /// hover fill on the card's own shape.
+    fn clickable_card(self, theme: &Theme) -> Self
+    where
+        Self: gpui::InteractiveElement,
+    {
         let hover = theme.card_hover;
-        self.cursor_pointer().hover(move |d| d.bg(hover))
+        let d = self.cursor_pointer().surface(theme, Surface {
+            radius: theme.style.row_radius,
+            fill: theme.card,
+            edge: (theme.style.border_width, theme.hairline),
+            shadow: (Shadow::None, ShadowSize::Panel),
+            hover: Some(hover),
+        });
+        // Bevelled, an empty hover style still redraws the card as the
+        // pointer crosses it, for its octagon to take the hover fill.
+        if theme.style.corners == Corners::Round { d.hover(move |d| d.bg(hover)) } else { d.hover(|d| d) }
     }
 }
 
-impl<E: gpui::InteractiveElement + Styled> Clickable for E {}
+impl<E: Styled + ParentElement> Surfaces for E {}
 
 /// Lucide `plus` (ISC).
 pub const PLUS_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;
@@ -670,15 +788,29 @@ pub fn shadows(theme: &Theme, shadow: Shadow, size: ShadowSize) -> Vec<gpui::Box
 /// Children go inside with `.child(..)`. Its own shadow is not clipped by its
 /// `overflow_hidden`, only by an ancestor's.
 pub fn glass(theme: &Theme) -> Div {
+    panel(theme, theme.glass)
+}
+
+/// A panel filled with `fill` (the glass, or the editor's surface): the
+/// `panel_border` outline, panel radius and panel shadow, and the top
+/// highlight where the style has one. Flush panels are tiled, so never
+/// bevelled.
+pub fn panel(theme: &Theme, fill: gpui::Hsla) -> Div {
     let radius = theme.style.panel_radius;
+    let mut t = *theme;
+    if t.style.flush() {
+        t.style.corners = Corners::Round;
+    }
     div()
         .relative()
-        .rounded(px(radius))
-        .bg(theme.glass)
-        .border(px(theme.style.panel_border))
-        .border_color(theme.hairline)
+        .surface(&t, Surface {
+            radius,
+            fill,
+            edge: (theme.style.panel_border, theme.hairline),
+            shadow: (theme.style.panel_shadow, ShadowSize::Panel),
+            hover: None,
+        })
         .overflow_hidden()
-        .shadow(shadows(theme, theme.style.panel_shadow, ShadowSize::Panel))
         .when(theme.style.highlight(), |d| {
             // Top highlight: a brighter 1 px line just inside the edge.
             d.child(div().absolute().top(px(0.)).left(px(radius)).right(px(radius)).h(px(1.)).bg(theme.highlight))
@@ -799,5 +931,25 @@ impl FileGroups {
     /// file name, settling in as the group opens.
     pub fn row(&self, theme: &Theme, id: impl Into<ElementId>, path: &Path) -> Stateful<Div> {
         entering(list_row(theme, id, GROUP_CHEVRON + space::S8, false).gap(px(space::S8)), self.unfold.enter_in(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_octagon_cuts_its_corners_by_the_radius() {
+        let p = octagon(100., 40., 8., 0.);
+        assert_eq!(p[0], (8., 0.));
+        assert_eq!(p[2], (100., 8.));
+        assert_eq!(p[6], (0., 32.));
+        // An inset outline runs parallel to the cut, inside it.
+        let q = octagon(100., 40., 8., 1.);
+        assert_eq!(q[0].1, 1.);
+        let along = |(x, y): (f32, f32)| x + y;
+        assert!((along(q[7]) - along(q[0])).abs() < 1e-4 && along(q[0]) > along(p[0]));
+        // A cut never passes the middle.
+        assert_eq!(octagon(10., 6., 20., 0.)[0], (3., 0.));
     }
 }

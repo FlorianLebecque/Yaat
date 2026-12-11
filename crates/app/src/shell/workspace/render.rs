@@ -1,13 +1,16 @@
 //! Drawing the workspace: the docks, the editor area's panes and their tab
 //! strips, the resize handles, and the root `Render`.
 
+use yaat_ui::tracked::{label_text, display_text};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, CursorStyle, Div, DragMoveEvent, ElementId, EmptyView,
     FontWeight, MouseButton, ScrollEvent, SharedString, Window, canvas, div, prelude::*, px, relative,
 };
 use yaat_ui::{
     Theme,
-    components::{IconShape, ShadowSize, glass, icon_button_base, shadows},
+    Shadow,
+    texture::{self, Texture},
+    components::{IconShape, ShadowSize, Shape, Surface, glass, icon_button_base, panel},
     motion::{self, Enter},
     theme::{fonts, space},
 };
@@ -180,6 +183,8 @@ impl Render for Workspace {
                     .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedTab>, window, cx| {
                         this.on_tab_drag_move(event, window, cx)
                     }))
+                    // The style's texture, under the panels: it shows in the gutters.
+                    .when(t.style.texture != Texture::None && !t.style.flush(), |d| d.child(texture::backdrop(&t)))
                     .children(self.render_dock(&shown, DockSide::Left, window, cx))
                     .child(
                         div()
@@ -261,7 +266,7 @@ impl Workspace {
             .when_some(flash, |d, c| d.bg(c))
             .when(dragged, |d| d.opacity(0.35 * edge_dim))
             .when(mark.is_some(), |d| d.child(div().flex_none().size(px(UNSAVED_DOT)).rounded_full().bg(agent)))
-            .child(t.style.label(&title).into_owned())
+            .child(label_text(&t, &title))
             .child(
                 icon_button_base(&t, ElementId::NamedInteger("tab-close".into(), tab), TAB_CLOSE, IconShape::Square, false)
                     .relative()
@@ -357,8 +362,13 @@ impl Workspace {
                     .left(px(x.value - self.strip_offset(pane_id)))
                     .w(px(w.value))
                     .h(px(TAB_H))
-                    .rounded(px(t.style.row_radius))
-                    .bg(if accent { t.accent_fill } else { t.card })
+                    .surface(&t, Surface {
+                        radius: t.style.row_radius,
+                        fill: if accent { t.accent_fill } else { t.card },
+                        edge: (0., t.hairline),
+                        shadow: (Shadow::None, ShadowSize::Panel),
+                        hover: None,
+                    })
             }))
             .children(self.leaving_tabs.iter().filter(|l| l.pane == pane_id).map(|l| {
                 div()
@@ -376,7 +386,7 @@ impl Workspace {
                     .text_size(px(fonts::BODY))
                     .text_color(t.text_muted)
                     .opacity(l.opacity.value)
-                    .child(t.style.label(&l.title).into_owned())
+                    .child(label_text(&t, &l.title))
             }))
             .children(tabs)
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -403,7 +413,7 @@ impl Workspace {
                         .text_size(px(fonts::HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_muted)
-                        .child("Yaat"),
+                        .child(display_text(&t, "Yaat")),
                 )
                 .child(div().text_size(px(fonts::SECONDARY)).text_color(t.text_faint).child("Open a file from the tree"))
                 .into_any_element(),
@@ -413,13 +423,7 @@ impl Workspace {
         let flush = t.style.flush();
         let island = match dock {
             Some(_) => glass(&t),
-            None => div()
-                .rounded(px(t.style.panel_radius))
-                .overflow_hidden()
-                .bg(t.editor)
-                .border(px(t.style.panel_border))
-                .border_color(t.hairline)
-                .shadow(shadows(&t, t.style.panel_shadow, ShadowSize::Panel)),
+            None => panel(&t, t.editor),
         };
         // Flush, the dividers between panes are drawn by `render_region` and
         // `render_dock`, not by each pane's own border; nor do flush panes
@@ -511,12 +515,7 @@ impl Workspace {
 
         let ghosts = self.ghosts.iter().map(|g| {
             place(div(), g.rect).opacity(g.opacity.value).child(
-                div()
-                    .size_full()
-                    .rounded(px(t.style.panel_radius))
-                    .bg(t.editor)
-                    .border(divider)
-                    .border_color(t.hairline),
+                panel(&t, t.editor).size_full(),
             )
         });
         let dock = match region {

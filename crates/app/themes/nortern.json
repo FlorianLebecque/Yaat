@@ -2,6 +2,8 @@
 {
   "extends": "solid",
   "style": {
+    "label_tracking": 0,  // --label-tracking: 0em
+    "display_tracking": -0.01,  // --heading-tracking: -0.01em
     "panel_gap": 12,  // --frame-gutter: floating panels with room around them
     "panel_radius": 12,  // --panel-radius 0.75rem
     "raised_radius": 12,  // --radius 0.75rem
@@ -43,6 +45,9 @@
     "accent_fill_strong": "oklch(0.76 0.075 158 / 0.24)",
     // --warning-text
     "warning": "oklch(0.82 0.16 82)",
+    "error": "oklch(0.58 0.2 25.3)",  // --destructive
+    "success": "oklch(0.68 0.16 152)",  // --success
+    "info": "oklch(0.68 0.15 245)",  // --info
     // --nortern-shade
     "shadow": "oklch(0.1 0.03 255 / 0.4)",
     // agent: a birch-bark warm hue
@@ -109,6 +114,9 @@
     "accent_fill_strong": "oklch(0.5 0.065 158 / 0.24)",
     // --warning-text
     "warning": "oklch(0.52 0.12 70)",
+    "error": "oklch(0.577 0.245 27.325)",  // --destructive
+    "success": "oklch(0.53 0.17 150)",  // --success
+    "info": "oklch(0.55 0.16 245)",  // --info
     // --nortern-shade: warm stone, never black, at the overlay's 14 %
     "shadow": "oklch(0.35 0.02 70 / 0.14)",
     // agent: a birch-bark warm hue

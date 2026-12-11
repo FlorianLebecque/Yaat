@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, sync::Mutex};
 use gpui::Hsla;
 use serde_json::{Map, Value};
 
-use super::{Shadow, Style, Theme, color::{format_color, parse_color}};
+use super::{Corners, Shadow, Style, Texture, Theme, color::{format_color, parse_color}, derive::{self, Palette}};
 
 /// The variants a theme has: both, or one shown in either mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +98,9 @@ const NUMBERS: &[(&str, Slot<Style, f32>)] = &[
     ("panel_border", |s| &mut s.panel_border),
     ("border_width", |s| &mut s.border_width),
 ];
+/// Letter spacing in em, either sign.
+const TRACKING: &[(&str, Slot<Style, f32>)] =
+    &[("label_tracking", |s| &mut s.label_tracking), ("display_tracking", |s| &mut s.display_tracking)];
 const SWITCHES: &[(&str, Slot<Style, bool>)] = &[("translucent", |s| &mut s.translucent), ("label_caps", |s| &mut s.label_caps)];
 const SHADOWS: &[(&str, Slot<Style, Shadow>)] =
     &[("panel_shadow", |s| &mut s.panel_shadow), ("raised_shadow", |s| &mut s.raised_shadow)];
@@ -126,7 +129,11 @@ const COLORS: &[(&str, Slot<Theme, Hsla>)] = &[
     ("accent_fill", |t| &mut t.accent_fill),
     ("accent_fill_strong", |t| &mut t.accent_fill_strong),
     ("warning", |t| &mut t.warning),
+    ("error", |t| &mut t.error),
+    ("success", |t| &mut t.success),
+    ("info", |t| &mut t.info),
     ("shadow", |t| &mut t.shadow),
+    ("texture", |t| &mut t.texture),
 ];
 const SYNTAX: &[(&str, Slot<Theme, Hsla>)] = &[
     ("keyword", |t| &mut t.syntax.keyword),
@@ -178,7 +185,18 @@ pub fn apply_style(style: &mut Style, v: &Value, out: &mut Problems) {
     }
     for (key, v) in map.iter().filter(|(k, _)| *k != DEPRECATED_DEPTH) {
         let at = format!("style.{key}");
-        if let Some(slot) = find(SHADOWS, key) {
+        if key == "texture" {
+            match v.as_str().and_then(Texture::from_name) {
+                Some(texture) => style.texture = texture,
+                None => out.push(&at, &format!("{v} is not \"none\", \"scanlines\", \"grid\" or \"confetti\" (ignored)")),
+            }
+        } else if key == "corners" {
+            match v.as_str() {
+                Some("round") => style.corners = Corners::Round,
+                Some("bevel") => style.corners = Corners::Bevel,
+                _ => out.push(&at, &format!("{v} is not \"round\" or \"bevel\" (ignored)")),
+            }
+        } else if let Some(slot) = find(SHADOWS, key) {
             match shadow_of(v) {
                 Some(shadow) => *slot(style) = shadow,
                 None => out.push(&at, &format!("{v} is not \"none\", \"soft\" or {{ \"x\": n, \"y\": n }} (ignored)")),
@@ -187,6 +205,11 @@ pub fn apply_style(style: &mut Style, v: &Value, out: &mut Problems) {
             match v.as_f64() {
                 Some(n) if n.is_finite() && n >= 0. => *slot(style) = n as f32,
                 _ => out.push(&at, &format!("{v} is not a number ≥ 0 (ignored)")),
+            }
+        } else if let Some(slot) = find(TRACKING, key) {
+            match v.as_f64() {
+                Some(n) if n.is_finite() && n.abs() <= 1. => *slot(style) = n as f32,
+                _ => out.push(&at, &format!("{v} is not a letter spacing in em, -1 to 1 (ignored)")),
             }
         } else if let Some(slot) = find(SWITCHES, key) {
             match v.as_bool() {
@@ -240,7 +263,11 @@ pub fn apply_colors(theme: &mut Theme, v: &Value, variant: &str, out: &mut Probl
         Ok(c) => *slot(theme) = c,
         Err(e) => out.push(at, &format!("{e} (ignored)")),
     };
-    for (key, v) in map {
+    // The short form first: every colour from a few, then the keys beside it.
+    if let Some(v) = map.get("palette") {
+        apply_palette(theme, v, variant, out);
+    }
+    for (key, v) in map.iter().filter(|(k, _)| *k != "palette") {
         let at = format!("{variant}.{key}");
         if let Some(slot) = find(COLORS, key) {
             set(slot, theme, v, &at, out);
@@ -258,6 +285,17 @@ pub fn apply_colors(theme: &mut Theme, v: &Value, variant: &str, out: &mut Probl
                     }
                 }
             }
+            "confetti" => match v.as_array() {
+                Some(list) if list.len() <= 4 => {
+                    for (i, v) in list.iter().enumerate() {
+                        match color_of(v) {
+                            Ok(c) => theme.confetti[i] = c,
+                            Err(e) => out.push(&format!("{at}[{i}]"), &format!("{e} (ignored)")),
+                        }
+                    }
+                }
+                _ => out.push(&at, "must be a list of at most 4 colours (ignored)"),
+            },
             "ansi" => match v.as_array() {
                 Some(list) if list.len() <= 16 => {
                     for (i, v) in list.iter().enumerate() {
@@ -272,7 +310,54 @@ pub fn apply_colors(theme: &mut Theme, v: &Value, variant: &str, out: &mut Probl
             _ => out.push(&at, "unknown key (ignored)"),
         }
     }
+    // A port's terminal colours are its red, green and blue: a status
+    // colour the variant does not name follows the ANSI colour it gives.
+    if let Some(list) = map.get("ansi").and_then(Value::as_array).filter(|l| l.len() <= 16) {
+        for (key, slot, i) in STATUS_FROM_ANSI {
+            if !map.contains_key(*key) && let Some(Ok(c)) = list.get(*i).map(color_of) {
+                *slot(theme) = c;
+            }
+        }
+    }
 }
+
+/// A variant's `"palette"`: `background`, `foreground` and `accent`, and
+/// optionally `second`, from which every colour is derived for the variant
+/// (`derive`). Missing or bad base colours leave the theme as it was.
+fn apply_palette(theme: &mut Theme, v: &Value, variant: &str, out: &mut Problems) {
+    let at = format!("{variant}.palette");
+    let Some(map) = object(v, &at, out) else { return };
+    let mut get = |key: &str, needed: bool| match map.get(key) {
+        Some(v) => match color_of(v) {
+            Ok(c) => Some(Some(c)),
+            Err(e) => {
+                out.push(&format!("{at}.{key}"), &format!("{e} (palette ignored)"));
+                None
+            }
+        },
+        None if needed => {
+            out.push(&at, &format!("needs \"{key}\" (palette ignored)"));
+            None
+        }
+        None => Some(None),
+    };
+    let (Some(Some(background)), Some(Some(foreground)), Some(Some(accent)), Some(second)) =
+        (get("background", true), get("foreground", true), get("accent", true), get("second", false))
+    else {
+        return;
+    };
+    for key in map.keys().filter(|k| !PALETTE_KEYS.contains(&k.as_str())) {
+        out.push(&format!("{at}.{key}"), "unknown key (ignored)");
+    }
+    derive::apply(theme, &Palette { background, foreground, accent, second }, variant == "dark");
+}
+
+const PALETTE_KEYS: [&str; 4] = ["background", "foreground", "accent", "second"];
+
+/// The status colours a variant's `ansi` stands in for when it leaves them
+/// out: red, green, blue.
+const STATUS_FROM_ANSI: &[(&str, Slot<Theme, Hsla>, usize)] =
+    &[("error", |t| &mut t.error, 1), ("success", |t| &mut t.success, 2), ("info", |t| &mut t.info, 4)];
 
 fn color_of(v: &Value) -> Result<Hsla, String> {
     match v.as_str() {
@@ -294,9 +379,14 @@ pub fn commented_values(dark: Theme, light: Theme, modes: Modes) -> String {
     for (key, slot) in NUMBERS {
         text += &line(key, Value::from(*slot(&mut style) as f64).to_string());
     }
+    for (key, slot) in TRACKING {
+        text += &line(key, Value::from(*slot(&mut style) as f64).to_string());
+    }
     for (key, slot) in SHADOWS {
         text += &line(key, shadow_value(*slot(&mut style)).to_string());
     }
+    text += &line("corners", Value::from(if style.corners == Corners::Bevel { "bevel" } else { "round" }).to_string());
+    text += &line("texture", Value::from(style.texture.name()).to_string());
     for (key, slot) in FONTS {
         text += &line(key, Value::from(*slot(&mut style)).to_string());
     }
@@ -306,6 +396,14 @@ pub fn commented_values(dark: Theme, light: Theme, modes: Modes) -> String {
             continue;
         }
         text += &format!("  \"{variant}\": {{\n");
+        text += "// The short form: a palette of a few colours derives every colour below\n";
+        text += "// (\"second\", optional: a second hue); the keys beside it still win.\n";
+        text += &format!(
+            "    // \"palette\": {{ \"background\": \"{}\", \"foreground\": \"{}\", \"accent\": \"{}\" }},\n",
+            format_color(theme.backdrop),
+            format_color(theme.text),
+            format_color(theme.accent)
+        );
         for (key, slot) in COLORS {
             text += &line(key, Value::from(format_color(*slot(&mut theme))).to_string());
         }
@@ -316,6 +414,8 @@ pub fn commented_values(dark: Theme, light: Theme, modes: Modes) -> String {
             }
             text += "    // },\n";
         }
+        let confetti: Vec<String> = theme.confetti.iter().map(|c| format!("\"{}\"", format_color(*c))).collect();
+        text += &format!("    // \"confetti\": [{}],\n", confetti.join(", "));
         let ansi: Vec<String> = theme.ansi.iter().map(|c| format!("\"{}\"", format_color(*c))).collect();
         text += &format!("    // \"ansi\": [{}],\n  }},\n", ansi.join(", "));
     }

@@ -254,7 +254,7 @@ impl Render for DiffView {
         let char_w = settings.font_size * 0.6;
         let number_w = char_w * NUMBER_CHARS;
         let split = self.width.get() >= SPLIT_MIN_W;
-        let (removed_bg, added_bg) = (Hsla { a: TINT, ..t.ansi[1] }, Hsla { a: TINT, ..t.ansi[2] });
+        let (removed_bg, added_bg) = (Hsla { a: TINT, ..t.error }, Hsla { a: TINT, ..t.success });
 
         let number = |n: Option<usize>| {
             div()

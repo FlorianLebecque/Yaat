@@ -5,9 +5,12 @@
 //! Interfaces look) and Solid (opaque, flush, flat).
 
 pub mod color;
+pub mod derive;
 pub mod file;
 
 use gpui::{Hsla, Rgba, rgb};
+
+pub use crate::texture::Texture;
 
 fn alpha(hex: u32, a: f32) -> Hsla {
     let c: Rgba = rgb(hex);
@@ -42,10 +45,20 @@ pub struct Theme {
     /// Accent fill behind active items (16 %, strong 24 %).
     pub accent_fill: Hsla,
     pub accent_fill_strong: Hsla,
-    /// The one other hue: warnings (a nearly full context, a failed tool).
+    /// Status colours, each readable as text on the editor and the panels:
+    /// warnings (a nearly full context, a failed tool), errors (problems,
+    /// deletions, a failed sync), successes (additions, an open issue) and
+    /// information (changed lines, info problems).
     pub warning: Hsla,
+    pub error: Hsla,
+    pub success: Hsla,
+    pub info: Hsla,
     /// Neutral shadow; never tinted.
     pub shadow: Hsla,
+    /// The texture's lines (scanlines, grid, the confetti's stripes), and
+    /// the confetti's four hues: faint, it lies only in the gutters.
+    pub texture: Hsla,
+    pub confetti: [Hsla; 4],
     pub syntax: Syntax,
     /// The terminal's 16 ANSI colours, from the syntax hues.
     pub ansi: [Hsla; 16],
@@ -77,6 +90,16 @@ impl Shadow {
     }
 }
 
+/// How a surface's corners are drawn at its radius.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corners {
+    /// Rounded.
+    Round,
+    /// Cut straight across, a chamfer as long as the radius (CSS
+    /// `corner-shape: bevel`).
+    Bevel,
+}
+
 /// The design language: how surfaces are shaped, separated and raised,
 /// apart from their colours. Views read sizes from here, not from consts, so
 /// a theme can change them.
@@ -106,6 +129,11 @@ pub struct Style {
     pub panel_shadow: Shadow,
     /// Menus, popovers and modals.
     pub raised_shadow: Shadow,
+    /// Panels, raised surfaces, cards, fields and the active tab: rounded or
+    /// bevelled at their radius.
+    pub corners: Corners,
+    /// The pattern behind the panels, in the gutters between them.
+    pub texture: Texture,
     pub font_ui: &'static str,
     pub font_code: &'static str,
     /// Panel titles and headings.
@@ -114,6 +142,10 @@ pub struct Style {
     pub font_label: &'static str,
     /// Labels set in capitals.
     pub label_caps: bool,
+    /// Letter spacing of labels and of display text (titles, headings), in
+    /// em: CSS `letter-spacing`, negative to tighten.
+    pub label_tracking: f32,
+    pub display_tracking: f32,
 }
 
 impl Style {
@@ -132,11 +164,15 @@ impl Style {
             border_width: 1.,
             panel_shadow: Shadow::Soft,
             raised_shadow: Shadow::Soft,
+            corners: Corners::Round,
+            texture: Texture::None,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
             font_display: FONT_UI,
             font_label: FONT_UI,
             label_caps: false,
+            label_tracking: 0.,
+            display_tracking: 0.,
         }
     }
 
@@ -155,11 +191,15 @@ impl Style {
             border_width: 1.,
             panel_shadow: Shadow::None,
             raised_shadow: Shadow::None,
+            corners: Corners::Round,
+            texture: Texture::None,
             font_ui: FONT_UI,
             font_code: FONT_CODE,
             font_display: FONT_UI,
             font_label: FONT_UI,
             label_caps: false,
+            label_tracking: 0.,
+            display_tracking: 0.,
         }
     }
 
@@ -213,11 +253,15 @@ impl Style {
             border_width: l(self.border_width, to.border_width),
             panel_shadow: self.panel_shadow.mix(to.panel_shadow, t),
             raised_shadow: self.raised_shadow.mix(to.raised_shadow, t),
+            corners: pick.corners,
+            texture: pick.texture,
             font_ui: pick.font_ui,
             font_code: pick.font_code,
             font_display: pick.font_display,
             font_label: pick.font_label,
             label_caps: pick.label_caps,
+            label_tracking: l(self.label_tracking, to.label_tracking),
+            display_tracking: l(self.display_tracking, to.display_tracking),
         }
     }
 }
@@ -325,7 +369,12 @@ impl Theme {
             accent_fill: alpha(ACCENT, 0.16),
             accent_fill_strong: alpha(ACCENT, 0.24),
             warning: alpha(0xe0a84a, 1.),
+            error: alpha(0xf28b82, 1.),
+            success: alpha(0xb9d98c, 1.),
+            info: alpha(0x8fc8ff, 1.),
             shadow: alpha(0x000000, 0.35),
+            texture: alpha(0xffffff, 0.),
+            confetti: [alpha(0xffffff, 0.); 4],
             syntax: Syntax::dark(),
             ansi: [0x2a2c31, 0xf28b82, 0xb9d98c, 0xe6c87a, 0x8fc8ff, 0xc3a6ff, 0x7fd8c4, 0xc8ccd3, 0x5c626d, 0xffa69e, 0xcfe8a8, 0xf2d892, 0xb0d8ff, 0xd8c4ff, 0xa0ead8, 0xeceef1].map(|c| alpha(c, 1.)),
             origin: Origins {
@@ -362,7 +411,12 @@ impl Theme {
             accent_fill: alpha(ACCENT_LIGHT, 0.12),
             accent_fill_strong: alpha(ACCENT_LIGHT, 0.18),
             warning: alpha(0x9a6700, 1.),
+            error: alpha(0xb3261e, 1.),
+            success: alpha(0x4f7a1f, 1.),
+            info: alpha(0x2f6db3, 1.),
             shadow: alpha(0x000000, 0.14),
+            texture: alpha(0x000000, 0.),
+            confetti: [alpha(0x000000, 0.); 4],
             syntax: Syntax::light(),
             // "White" stays readable on the light surface.
             ansi: [0x1c1f24, 0xb3261e, 0x4f7a1f, 0x8a6a10, 0x2f6db3, 0x7a4fd0, 0x167a6a, 0x6b717c, 0x434852, 0xd0453a, 0x5f8f2a, 0x9a6700, 0x3f82cc, 0x8f62e0, 0x1d8f7c, 0x80868f].map(|c| alpha(c, 1.)),
@@ -482,7 +536,12 @@ impl Theme {
             accent_fill: m(self.accent_fill, to.accent_fill),
             accent_fill_strong: m(self.accent_fill_strong, to.accent_fill_strong),
             warning: m(self.warning, to.warning),
+            error: m(self.error, to.error),
+            success: m(self.success, to.success),
+            info: m(self.info, to.info),
             shadow: m(self.shadow, to.shadow),
+            texture: m(self.texture, to.texture),
+            confetti: std::array::from_fn(|i| m(self.confetti[i], to.confetti[i])),
             syntax: self.syntax.mix(&to.syntax, t),
             ansi: std::array::from_fn(|i| m(self.ansi[i], to.ansi[i])),
             origin: Origins {
