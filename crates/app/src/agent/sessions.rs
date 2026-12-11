@@ -1,7 +1,9 @@
 //! The Agents tab: the open agent sessions, then the project's past ones,
 //! Claude Code's and OpenCode's, newest first. A past one reopens in a new
 //! agent tab. A session working in another worktree than the project's
-//! own shows that worktree's name.
+//! own shows that worktree's name. Below them, what Claude Code keeps in
+//! the project's memory, newest first: it writes there on its own, so the
+//! user sees and can open each memory to check it.
 
 use std::{
     collections::HashMap,
@@ -10,10 +12,13 @@ use std::{
 };
 
 use gpui::{Context, ElementId, EventEmitter, ScrollEvent, SharedString, Window, div, prelude::*, px};
-use yaat_agent::{StoredSession, acp, claude::history};
+use yaat_agent::{
+    StoredSession, acp,
+    claude::{history, memory},
+};
 use yaat_ui::{
     Theme,
-    components::{ChipTone, PLUS_ICON, ScrollArea, chip, icon_button, line, list_row, section_header, tip},
+    components::{ButtonKind, ButtonSize, ChipTone, PLUS_ICON, ScrollArea, button, chip, icon_button, line, list_row, section_header, tip},
     theme::{fonts, metrics, space},
 };
 
@@ -35,6 +40,8 @@ pub enum SessionsEvent {
     Focus(TabId),
     Reopen(String),
     New,
+    /// A memory file, or the memory's index.
+    Open(PathBuf),
 }
 
 pub struct SessionsView {
@@ -44,6 +51,9 @@ pub struct SessionsView {
     stored: Vec<StoredSession>,
     /// Where each open agent works now, by session key.
     cwds: HashMap<String, PathBuf>,
+    memories: Vec<memory::Memory>,
+    /// The memory's index, when Claude wrote one.
+    index: Option<PathBuf>,
     scroll: ScrollArea,
     theme: Theme,
 }
@@ -58,12 +68,41 @@ impl SessionsView {
             open: Vec::new(),
             stored: Vec::new(),
             cwds: HashMap::new(),
+            memories: Vec::new(),
+            index: None,
             scroll: ScrollArea::new(theme.style.row_h),
             theme,
         };
         view.reload(cx);
         view.watch_cwds(cx);
+        view.read_memory(cx);
+        crate::shell::watch::watch(
+            cx,
+            |this: &mut Self, _| memory::dir(&this.root).into_iter().collect(),
+            |this, cx| this.read_memory(cx),
+        );
         view
+    }
+
+    fn read_memory(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let (memories, index) = cx
+                .background_spawn(async move {
+                    let index = memory::dir(&root).map(|d| d.join(memory::INDEX)).filter(|p| p.is_file());
+                    (memory::list(&root), index)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if (&this.memories, &this.index) != (&memories, &index) {
+                    this.memories = memories;
+                    this.index = index;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The agent tabs changed (one opened, closed, or started its session):
@@ -234,6 +273,22 @@ impl Render for SessionsView {
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SessionsEvent::Reopen(id.clone()))))
         });
         let past: Vec<_> = past.collect();
+        let memories: Vec<_> = self
+            .memories
+            .iter()
+            .map(|m| {
+                let title = m.description.clone().unwrap_or_else(|| m.name.clone());
+                let detail = match &m.kind {
+                    Some(kind) => format!("{kind} · {}", ago(m.modified)),
+                    None => ago(m.modified),
+                };
+                let path = m.path.clone();
+                self.row(ElementId::Name(format!("memory-{}", m.path.display()).into()), title.into(), None, detail.into())
+                    .tooltip(tip(m.name.clone()))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SessionsEvent::Open(path.clone()))))
+            })
+            .collect();
+        let index = self.index.clone();
         self.scroll
             .render(
                 "sessions",
@@ -251,7 +306,16 @@ impl Render for SessionsView {
                     .when(past.is_empty(), |d| {
                         d.child(div().px(px(metrics::GAP)).text_color(self.theme.text_faint).child("No past sessions"))
                     })
-                    .children(past),
+                    .children(past)
+                    .child(section_header(&self.theme, "Memory").children(index.map(|index| {
+                        button(&self.theme, "memory-index", ButtonKind::Ghost, ButtonSize::Small, "Index")
+                            .tooltip(tip("What Claude reads of its memory first"))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SessionsEvent::Open(index.clone()))))
+                    })))
+                    .when(memories.is_empty(), |d| {
+                        d.child(div().px(px(metrics::GAP)).text_color(self.theme.text_faint).child("Claude has kept nothing here yet"))
+                    })
+                    .children(memories),
             )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 this.scroll.wheel(e);
