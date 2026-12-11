@@ -24,7 +24,7 @@ use crate::{
     agent::view::{AGENT, AccountLimits, AgentSettings, AgentView, OpenIn},
     shell::appearance,
     editor::{Editor, FILE, buffers::FileBuffer},
-    files::tree::{FILE_TREE, FileTreeView},
+    files::tree::{FILE_TREE, FileTreeView, MEMORY},
     lang::lsp::{Lsp, PROBLEMS, REFERENCES},
     files::projects::{self, PROJECTS, ProjectsView},
     terminal::view::TERMINAL,
@@ -865,19 +865,22 @@ impl Workspace {
     /// its row into view.
     fn reveal_in_tree(&mut self, cx: &mut Context<Self>) {
         let Some((path, _)) = self.target_path(cx) else { return };
-        if let Some(tree) = self.show_tree(cx) {
+        if let Some(tree) = self.show_tree(&path, cx) {
             tree.update(cx, |tree, cx| tree.reveal(&path, cx));
         }
     }
 
-    /// Brings the file tree up, making one if there is none.
-    fn show_tree(&mut self, cx: &mut Context<Self>) -> Option<Entity<FileTreeView>> {
-        let tree_tab = match self.layout.find_tab(&TabKind::of(FILE_TREE)) {
+    /// Brings up the tree `path` is in (Claude's memory, else the project's
+    /// files), making one if there is none.
+    fn show_tree(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Entity<FileTreeView>> {
+        let memory = yaat_agent::claude::memory::dir(&self.root).is_some_and(|d| path.starts_with(d));
+        let kind = TabKind::of(if memory { MEMORY } else { FILE_TREE });
+        let tree_tab = match self.layout.find_tab(&kind) {
             Some(tab) => tab,
-            None => self.layout.add_tab(TabKind::of(FILE_TREE), self.layout.dock_pane(DockSide::Left)),
+            None => self.layout.add_tab(kind.clone(), self.layout.dock_pane(DockSide::Left)),
         };
         self.layout.activate(tree_tab);
-        self.ensure_item(tree_tab, &TabKind::of(FILE_TREE), cx);
+        self.ensure_item(tree_tab, &kind, cx);
         self.changed(cx);
         self.view_of::<FileTreeView>(tree_tab)
     }
@@ -890,7 +893,7 @@ impl Workspace {
             Some((path, false)) => path.parent().map_or_else(|| self.root.clone(), Path::to_path_buf),
             None => self.root.clone(),
         };
-        if let Some(tree) = self.show_tree(cx) {
+        if let Some(tree) = self.show_tree(&dir, cx) {
             tree.update(cx, |tree, cx| tree.start_new(&dir, is_dir, window, cx));
         }
     }
@@ -901,7 +904,7 @@ impl Workspace {
         if path == self.root {
             return;
         }
-        if let Some(tree) = self.show_tree(cx) {
+        if let Some(tree) = self.show_tree(&path, cx) {
             tree.update(cx, |tree, cx| tree.start_rename(&path, window, cx));
         }
     }
