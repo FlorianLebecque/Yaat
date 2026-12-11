@@ -460,7 +460,7 @@ impl Model {
     /// Sorted by file and position, without duplicates.
     pub fn occurrences(&self, id: Id) -> Vec<Occurrence> {
         let mut out = self.occurrences.get(&id).cloned().unwrap_or_default();
-        out.sort_by(|a, b| (a.file, a.span.start).cmp(&(b.file, b.span.start)));
+        out.sort_by_key(|o| (o.file, o.span.start));
         out.dedup();
         out
     }
