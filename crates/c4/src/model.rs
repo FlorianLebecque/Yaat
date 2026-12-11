@@ -150,6 +150,9 @@ pub struct Model {
     by_fqn: HashMap<String, Id>,
     /// Where each element is named, in the order found.
     occurrences: HashMap<Id, Vec<Occurrence>>,
+    /// Deployment instances written without a name: element, file, byte
+    /// offset of `instanceOf`, the name the instance takes.
+    unnamed: Vec<(Id, usize, usize, String)>,
     deploy_by_fqn: HashMap<String, Id>,
 }
 
@@ -340,6 +343,9 @@ impl Model {
             source,
         });
         self.deploy_by_fqn.insert(fqn, id);
+        if let (Some(e), Some(at)) = (instance_of, raw.unnamed_at) {
+            self.unnamed.push((e, file, at, raw.name.clone()));
+        }
         if let Some(p) = parent {
             self.deployment[p].children.push(id);
         }
@@ -463,6 +469,13 @@ impl Model {
         out.sort_by_key(|o| (o.file, o.span.start));
         out.dedup();
         out
+    }
+
+    /// The deployment instances of element `id` written without a name
+    /// (`instanceOf a.b`, which takes the element's name): `(file, byte
+    /// offset of instanceOf, the name it takes)`.
+    pub fn unnamed_instances(&self, id: Id) -> Vec<(usize, usize, String)> {
+        self.unnamed.iter().filter(|u| u.0 == id).map(|u| (u.1, u.2, u.3.clone())).collect()
     }
 
     /// `ancestor` is `id` or one of its parents.

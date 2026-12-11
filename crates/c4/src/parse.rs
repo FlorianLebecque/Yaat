@@ -212,6 +212,9 @@ pub struct RawDeployNode {
     /// The node kind; `None` for an instance.
     pub kind: Option<String>,
     pub instance_of: Option<Ref>,
+    /// Byte offset of `instanceOf` when the instance is written without a
+    /// name (`instanceOf a.b`), which then takes the element's name.
+    pub unnamed_at: Option<usize>,
     pub props: Props,
     pub children: Vec<RawDeployNode>,
     pub line: u32,
@@ -997,6 +1000,7 @@ impl Parser {
         name: String,
         kind: Option<String>,
         instance_of: Option<Ref>,
+        unnamed_at: Option<usize>,
         line: u32,
     ) -> RawDeployNode {
         let mut props = Props::default();
@@ -1021,7 +1025,7 @@ impl Parser {
                 }
             }
         }
-        RawDeployNode { name, kind, instance_of, props, children, line }
+        RawDeployNode { name, kind, instance_of, unnamed_at, props, children, line }
     }
 
     /// One nested node or instance, if one starts here. A relation is read
@@ -1029,20 +1033,21 @@ impl Parser {
     fn deployment_statement(&mut self, scope: &[String]) -> Option<RawDeployNode> {
         let line = self.line();
         if self.ident() == Some("instanceOf") {
+            let at = self.loc_at(0).span.start;
             self.pos += 1;
             let target = self.reference()?;
-            return Some(self.deploy_decl(scope, target.last().cloned().unwrap_or_default(), None, Some(target), line));
+            return Some(self.deploy_decl(scope, target.last().cloned().unwrap_or_default(), None, Some(target), Some(at), line));
         }
         if let (Some(name), Some(Tok::Punct('='))) = (self.ident().map(str::to_string), self.peek_at(1)) {
             self.pos += 2;
             if self.ident() == Some("instanceOf") {
                 self.pos += 1;
                 let target = self.reference();
-                return Some(self.deploy_decl(scope, name, None, target, line));
+                return Some(self.deploy_decl(scope, name, None, target, None, line));
             }
             let kind = self.ident().map(str::to_string)?;
             self.pos += 1;
-            return Some(self.deploy_decl(scope, name, Some(kind), None, line));
+            return Some(self.deploy_decl(scope, name, Some(kind), None, None, line));
         }
         if matches!(self.peek(), Some(Tok::Arrow | Tok::KindOpen)) && !scope.is_empty() {
             self.deploy_relation(scope, None, line);
@@ -1062,7 +1067,7 @@ impl Parser {
             && !matches!(self.peek_at(2), Some(Tok::Arrow | Tok::Punct('.')))
         {
             self.pos += 2;
-            return Some(self.deploy_decl(scope, name, Some(kind), None, line));
+            return Some(self.deploy_decl(scope, name, Some(kind), None, None, line));
         }
         None
     }

@@ -89,3 +89,47 @@ fn non_ascii_text_before_a_name_does_not_shift_the_edit() {
     apply(&mut src, changes);
     assert_eq!(src[0].1, "model { e = x 'Ünï' \n a = x 'ü' \n a -> e }");
 }
+
+#[test]
+fn an_unnamed_instance_keeps_its_name() {
+    let mut src = sources(&[
+        "model { cloud = x { api = x } \n db = x }\ndeployment { prod = node { instanceOf cloud.api \n d = instanceOf db \n api -> d } }",
+    ]);
+    let before = build(&src);
+    assert!(before.problems.is_empty(), "{:?}", before.problems);
+    let changes = rename(&src, "cloud.api", "gateway").unwrap();
+    apply(&mut src, changes);
+    assert_eq!(
+        src[0].1,
+        "model { cloud = x { gateway = x } \n db = x }\ndeployment { prod = node { api = instanceOf cloud.gateway \n d = instanceOf db \n api -> d } }"
+    );
+    let after = build(&src);
+    assert!(after.problems.is_empty(), "{:?}", after.problems);
+    assert_eq!(after.deploy_relations.len(), 1);
+    // A named instance is not touched but for the reference.
+    let changes = rename(&src, "db", "store").unwrap();
+    assert!(changes[0].1.contains("d = instanceOf store"));
+}
+
+#[test]
+fn a_rename_that_shadows_or_makes_a_name_ambiguous_changes_nothing() {
+    // `p` resolves by being the only one; a second `p` makes it ambiguous.
+    let src = sources(&["model { a = x { b = x \n -> p } \n c = x { p = x } \n d = x { q = x } }"]);
+    let Err(RenameError::Breaks(why)) = rename(&src, "d.q", "p") else { panic!("expected Breaks") };
+    assert!(why.iter().any(|m| m.contains("unknown element")), "{why:?}");
+    assert!(why.iter().any(|m| m.contains("a -> c.p")), "{why:?}");
+    // Problems the model already had do not count.
+    let src = sources(&["model { a = x \n a -> ghost \n b = x }"]);
+    assert!(rename(&src, "b", "c").is_ok());
+}
+
+#[test]
+fn a_resolved_segment_is_named_even_when_its_relation_is_dropped() {
+    let mut src = sources(&["model { a = x \n a -> ghost }"]);
+    let m = build(&src);
+    assert_eq!(m.relations.len(), 0);
+    assert_eq!(m.occurrences(m.element("a").unwrap()).len(), 2);
+    let changes = rename(&src, "a", "z").unwrap();
+    apply(&mut src, changes);
+    assert_eq!(src[0].1, "model { z = x \n z -> ghost }");
+}
