@@ -102,9 +102,10 @@ impl AgentView {
             AgentEvent::ToolCall { name, .. } if name == "ToolSearch" => {}
             AgentEvent::ToolCall { id, name, input, parent } => {
                 let summary = tool_summary(&name, &input, &self.root);
+                let label = if remembers(&name, &input) { REMEMBER.into() } else { tool_label(&name) };
                 let ix = self.push(
                     parent,
-                    EntryKind::Tool { name: tool_label(&name).into(), summary: summary.into(), state: ToolState::Running, output: None, images: Vec::new() },
+                    EntryKind::Tool { name: label.into(), summary: summary.into(), state: ToolState::Running, output: None, images: Vec::new() },
                 );
                 self.tools.insert(id, ix);
             }
@@ -265,6 +266,16 @@ impl AgentView {
         self.measure = true;
         cx.notify();
     }
+}
+
+/// A step writing into Claude's own memory (its summary still the file's path).
+pub(super) const REMEMBER: &str = "Remember";
+
+/// Whether tool `name` writes a file of Claude's memory: shown as Remember,
+/// since Claude keeps those without asking.
+fn remembers(name: &str, input: &Value) -> bool {
+    matches!(name, "Write" | "Edit" | "MultiEdit" | "mcp__yaat__write_file" | "mcp__yaat__edit_file")
+        && input["file_path"].as_str().is_some_and(|p| yaat_agent::claude::memory::is_memory(std::path::Path::new(p)))
 }
 
 fn tool_label(name: &str) -> String {
