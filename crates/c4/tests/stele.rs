@@ -729,3 +729,197 @@ fn rename_there_and_back_restores_the_texts() {
     let back = rename(&mid, "cloud.gateway", "api").unwrap();
     assert_eq!(apply(&mid, &back), srcs);
 }
+
+// ------------------------------------- D6: unnamed deployment instances
+
+const DEP: &str = "specification {
+  element x
+  deploymentNode node
+}
+model {
+  cloud = x {
+    api = x
+    db = x
+  }
+}
+deployment {
+  prod = node {
+    instanceOf cloud.api
+    store = instanceOf cloud.db
+    instanceOf cloud.db
+    api -> store 'local'
+    store -> prod.api 'back'
+  }
+}
+views {
+  deployment view dv { include prod.** }
+}
+";
+
+fn deploy_shape(m: &Model) -> Vec<(String, Option<usize>)> {
+    m.deployment.iter().map(|d| (d.fqn.clone(), d.instance_of)).collect()
+}
+
+fn deploy_rels(m: &Model) -> Vec<(String, String, Option<String>)> {
+    m.deploy_relations
+        .iter()
+        .map(|r| (m.deployment[r.source].fqn.clone(), m.deployment[r.target].fqn.clone(), r.title.clone()))
+        .collect()
+}
+
+#[test]
+fn renaming_an_element_writes_the_old_name_on_its_unnamed_instance() {
+    let srcs = sources(&[DEP]);
+    let old = build(&srcs);
+    assert!(old.problems.is_empty(), "{:?}", old.problems);
+    assert!(old.deploy_node("prod.api").is_some());
+
+    let out = rename(&srcs, "cloud.api", "gateway").unwrap();
+    assert_eq!(out.len(), 1);
+    let text = &out[0].1;
+    assert!(text.contains("api = instanceOf cloud.gateway"), "the old name is written out:\n{text}");
+    assert!(!text.contains("cloud.api"), "{text}");
+
+    let new = build(&apply(&srcs, &out));
+    assert!(new.problems.is_empty(), "{:?}", new.problems);
+    assert!(new.element("cloud.gateway").is_some());
+    // the node keeps its name, so every deployment reference still resolves
+    assert!(new.deploy_node("prod.api").is_some());
+    assert!(new.deploy_node("prod.gateway").is_none());
+    assert_eq!(deploy_shape(&new), deploy_shape(&old), "same nodes, same instanceOf ids");
+    assert_eq!(deploy_rels(&new), deploy_rels(&old));
+    assert_eq!(new.deploy_relations.len(), 2);
+    assert_eq!(new.views, old.views);
+    assert_eq!(new.relations.len(), old.relations.len());
+}
+
+#[test]
+fn only_the_unnamed_instance_changes_in_deployment() {
+    let srcs = sources(&[DEP]);
+    let out = rename(&srcs, "cloud.api", "gateway").unwrap();
+    let old_lines: Vec<&str> = DEP.lines().collect();
+    let new_lines: Vec<&str> = out[0].1.lines().collect();
+    assert_eq!(old_lines.len(), new_lines.len(), "no line added or removed");
+    let diff: Vec<usize> = (0..old_lines.len()).filter(|&i| old_lines[i] != new_lines[i]).collect();
+    // the model's `api = x` line (7) and the instance line (13)
+    assert_eq!(diff, [6, 12], "{diff:?}");
+    assert_eq!(new_lines[6], "    gateway = x");
+    assert_eq!(new_lines[12].trim(), "api = instanceOf cloud.gateway");
+    // named instances, unnamed instances of other elements and relations are untouched
+    assert_eq!(new_lines[13], "    store = instanceOf cloud.db");
+    assert_eq!(new_lines[14], "    instanceOf cloud.db");
+    assert_eq!(new_lines[15], "    api -> store 'local'");
+}
+
+#[test]
+fn renaming_an_ancestor_leaves_unnamed_instances_unnamed() {
+    let srcs = sources(&[DEP]);
+    let out = rename(&srcs, "cloud", "platform").unwrap();
+    let text = &out[0].1;
+    assert!(text.contains("    instanceOf platform.api\n"), "{text}");
+    assert!(text.contains("    instanceOf platform.db\n"), "{text}");
+    let new = build(&apply(&srcs, &out));
+    assert!(new.problems.is_empty(), "{:?}", new.problems);
+    assert!(new.deploy_node("prod.api").is_some());
+}
+
+#[test]
+fn renaming_an_element_with_a_named_instance_changes_no_node_name() {
+    let srcs = sources(&[DEP]);
+    let out = rename(&srcs, "cloud.db", "store2").unwrap();
+    let new = build(&apply(&srcs, &out));
+    assert!(new.problems.is_empty(), "{:?}", new.problems);
+    let old = build(&srcs);
+    assert_eq!(deploy_shape(&new), deploy_shape(&old));
+    assert_eq!(deploy_rels(&new), deploy_rels(&old));
+    // the second, unnamed instance of db now keeps the name `db`
+    assert!(new.deploy_node("prod.db").is_some());
+    assert!(out[0].1.contains("db = instanceOf cloud.store2"), "{}", out[0].1);
+}
+
+#[test]
+fn unnamed_instance_in_another_file_is_fixed_there() {
+    let model_src = "model { cloud = x { api = x } }\n";
+    let dep_src = "specification { element x\n deploymentNode node }\ndeployment {\n  prod = node {\n    instanceOf cloud.api\n    api -> api\n  }\n}\n";
+    let srcs = sources(&[model_src, dep_src]);
+    let out = rename(&srcs, "cloud.api", "gateway").unwrap();
+    assert_eq!(out.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1]);
+    assert!(out[1].1.contains("api = instanceOf cloud.gateway"), "{}", out[1].1);
+    let new = build(&apply(&srcs, &out));
+    assert!(new.problems.is_empty(), "{:?}", new.problems);
+    assert!(new.deploy_node("prod.api").is_some());
+    assert_eq!(new.deploy_relations.len(), 1);
+}
+
+// ---------------------------------------------------- D7: Breaks
+
+fn assert_breaks(srcs: &[(PathBuf, String)], fqn: &str, new_name: &str) -> Vec<String> {
+    let before = srcs.to_vec();
+    let r = rename(srcs, fqn, new_name);
+    assert_eq!(srcs, &before[..], "the sources are not touched");
+    match r {
+        Err(RenameError::Breaks(msgs)) => {
+            assert!(!msgs.is_empty(), "Breaks says what broke");
+            msgs
+        }
+        other => panic!("expected Breaks, got {other:?}"),
+    }
+}
+
+#[test]
+fn rename_that_shadows_a_name_breaks() {
+    // `-> w` in t means the top-level w; renaming w to n makes it mean t.n
+    let srcs = sources(&["model {\n  t = x {\n    n = x\n    -> w\n  }\n  w = x\n}\n"]);
+    assert!(build(&srcs).problems.is_empty());
+    assert_breaks(&srcs, "w", "n");
+}
+
+#[test]
+fn rename_that_shadows_in_another_file_breaks() {
+    let srcs = sources(&["model {\n  t = x { n = x }\n  w = x\n}\n", "model {\n  extend t {\n    -> w\n  }\n}\n"]);
+    assert!(build(&srcs).problems.is_empty(), "{:?}", build(&srcs).problems);
+    assert_breaks(&srcs, "w", "n");
+}
+
+#[test]
+fn rename_that_makes_a_short_name_ambiguous_breaks() {
+    let srcs = sources(&["model {\n  a = x { m = x }\n  b = x { n = x }\n  z = x\n  z -> m\n}\n"]);
+    let old = build(&srcs);
+    assert!(old.problems.is_empty(), "{:?}", old.problems);
+    assert_eq!(old.relations.len(), 1);
+    assert_breaks(&srcs, "b.n", "m");
+}
+
+#[test]
+fn rename_that_makes_a_view_reference_ambiguous_breaks() {
+    let srcs = sources(&["model {\n  a = x { m = x }\n  b = x { n = x }\n}\nviews { view v { include m } }\n"]);
+    assert!(build(&srcs).problems.is_empty());
+    assert_breaks(&srcs, "b.n", "m");
+}
+
+#[test]
+fn breaks_changes_nothing_and_the_same_sources_still_rename_to_a_good_name() {
+    let srcs = sources(&["model {\n  a = x { m = x }\n  b = x { n = x }\n  z = x\n  z -> m\n}\n"]);
+    let before = srcs.clone();
+    assert_breaks(&srcs, "b.n", "m");
+    assert_eq!(srcs, before);
+    let out = rename(&srcs, "b.n", "k").unwrap();
+    assert_eq!(out, [(0, "model {\n  a = x { m = x }\n  b = x { k = x }\n  z = x\n  z -> m\n}\n".to_string())]);
+}
+
+#[test]
+fn breaks_is_reported_after_not_found_invalid_and_collision() {
+    let srcs = sources(&["model {\n  t = x {\n    n = x\n    -> w\n  }\n  w = x\n}\n"]);
+    assert_eq!(rename(&srcs, "ghost", "n"), Err(RenameError::NotFound));
+    assert_eq!(rename(&srcs, "w", "1n"), Err(RenameError::InvalidName));
+    assert_eq!(rename(&srcs, "t", "w"), Err(RenameError::Collision));
+}
+
+#[test]
+fn old_problems_and_old_dropped_relations_do_not_count_as_breaks() {
+    let srcs = sources(&["model {\n  a = x\n  b = x\n  a -> ghost\n  b -> a\n}\nviews { view v { include nowhere } }\n"]);
+    let old = build(&srcs);
+    assert!(!old.problems.is_empty());
+    let out = rename(&srcs, "a", "alpha").unwrap();
+    assert!(out[0].1.contains("b -> alpha"), "{}", out[0].1);
+}
