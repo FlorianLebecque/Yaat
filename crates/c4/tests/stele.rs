@@ -667,7 +667,8 @@ fn rename_invalid_names() {
 fn rename_collision_with_a_sibling() {
     let srcs = sources(&[R0, R1]);
     assert_eq!(rename(&srcs, "cloud.api", "db"), Err(RenameError::Collision));
-    assert_eq!(rename(&srcs, "cloud.api", "cache").map(|_| ()), Ok(()), "cache is api's child, not its sibling");
+    // `cache` is api's child, not its sibling: no Collision; the short names it makes ambiguous break (point 7)
+    assert!(matches!(rename(&srcs, "cloud.api", "cache"), Err(RenameError::Breaks(_))));
     assert_eq!(rename(&srcs, "cloud.api.worker", "cache"), Err(RenameError::Collision), "a sibling added by extend");
 }
 
