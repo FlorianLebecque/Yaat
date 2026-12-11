@@ -31,8 +31,16 @@ pub fn dir(cwd: &Path) -> Option<PathBuf> {
 
 /// Whether `path` is a file in some project's Claude memory.
 pub fn is_memory(path: &Path) -> bool {
-    let mut parts = path.components().rev().skip(1).map(|c| c.as_os_str());
-    parts.next().is_some_and(|m| m == "memory") && parts.nth(1).is_some_and(|p| p == "projects")
+    super::history::projects_dir().is_some_and(|projects| in_memory(path, &projects))
+}
+
+/// Whether `path` is `<projects>/<project>/memory/<file>`, exactly: an
+/// agent's write elsewhere must not pass for a memory.
+fn in_memory(path: &Path, projects: &Path) -> bool {
+    use std::path::Component;
+    let Ok(rest) = path.strip_prefix(projects) else { return false };
+    let parts: Vec<_> = rest.components().collect();
+    matches!(parts.as_slice(), [Component::Normal(_), Component::Normal(m), Component::Normal(_)] if *m == "memory")
 }
 
 /// The project's memories, newest first, the index left out.
@@ -96,8 +104,12 @@ mod tests {
 
     #[test]
     fn memory_paths() {
-        assert!(is_memory(Path::new("/h/.claude/projects/-p/memory/x.md")));
-        assert!(!is_memory(Path::new("/p/src/memory/x.md")));
-        assert!(!is_memory(Path::new("/h/.claude/projects/-p/x.md")));
+        let projects = Path::new("/h/.claude/projects");
+        assert!(in_memory(Path::new("/h/.claude/projects/-p/memory/x.md"), projects));
+        // Alike in shape, but not Claude's: shown as the write it is.
+        assert!(!in_memory(Path::new("/h/code/projects/app/memory/run.rs"), projects));
+        assert!(!in_memory(Path::new("/h/.claude/projects/-p/memory/../../../../code/x.rs"), projects));
+        assert!(!in_memory(Path::new("/h/.claude/projects/-p/memory/sub/x.md"), projects));
+        assert!(!in_memory(Path::new("/h/.claude/projects/-p/x.md"), projects));
     }
 }
